@@ -32,9 +32,29 @@ mpcith = ["dep:multi-mpcith"]
 slow-tests = []
 
 [dependencies]
+multi-base = { version = "1.1", default-features = false }
+multi-codec = "1.6"
+multi-key = "2.3"
 multi-mpcith = { path = "multi-mpcith", version = "0.1", optional = true }
+multi-sig = "1.6"
+multi-trait = { version = "1.1", default-features = false }
 multi-transcript = { path = "multi-transcript", version = "0.1" }
+multi-util = "1.2"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
+thiserror = { version = "2.0" }
+
+[dev-dependencies]
+ciborium = "0.2"
+proptest = "1.11"
+serde_json = "1.0"
+serde_test = "1.0"
+
+# multi-key 2.3.0 carries the strict XEdDSA signature-component verification
+# this crate builds its XEdDSA proof family on, but multi-key publishes on
+# its own release cadence. Resolve it from the sibling checkout until the
+# crates.io release lands, then remove this patch.
+[patch.crates-io]
+multi-key = { path = "../multi-key" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

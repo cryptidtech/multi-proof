@@ -22,7 +22,19 @@ fips = ["multi-hash/fips"]
 multi-codec = "1.6"
 multi-hash = { version = "2.0", default-features = false }
 thiserror = { version = "2.0" }
-tiny-keccak = { version = "2", features = ["keccak", "shake"] }
+tiny-keccak = { version = "2", features = ["keccak"] }
+
+[dev-dependencies]
+# RustCrypto references for the sponge cross-check unit tests: sha3 for the
+# legacy Keccak-256 digest and shake for the FIPS 202 SHAKE256 XOF. The same
+# versions multi-hash depends on, so the graph gains no new compilation unit.
+hex = "0.4"
+sha3 = "0.12"
+shake = "0.1"
+
+[[test]]
+name = "transcript_kat"
+path = "tests/kat/transcript_kat.rs"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

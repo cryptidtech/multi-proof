@@ -58,13 +58,25 @@ fn test_wrong_sigil_rejected() {
     assert_eq!(err.kind(), "Multiproof");
 }
 
+/// a complete authorization statement builder: proof-role 0 with every
+/// mandatory attribute of the role set
+fn authorization(codec: Codec) -> Builder {
+    let mut freshness = [0u8; 32];
+    freshness[0] = 0xF0;
+    Builder::new(codec)
+        .with_proof_data(&[0x42u8; 64])
+        .with_proof_role(0)
+        .with_freshness(&freshness)
+        .with_scheme_suite("suite-v1")
+        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+}
+
 /// Dropping the last byte of a container truncates the final attribute
 /// frame behind its length claim: the decode is rejected, not short-read.
 #[test]
 fn test_truncated_data_rejected() {
-    let mp = Builder::new(Codec::EddsaMsig)
+    let mp = authorization(Codec::EddsaMsig)
         .with_comment("hello world")
-        .with_proof_data(&[0x42u8; 8])
         .try_build()
         .unwrap();
     let wire: Vec<u8> = mp.into();
@@ -72,8 +84,11 @@ fn test_truncated_data_rejected() {
     let truncated = &wire[..wire.len() - 1];
     match Multiproof::try_from(truncated).unwrap_err() {
         Error::Multiutil(multi_util::Error::InsufficientData { expected, actual }) => {
-            assert_eq!(expected, 8);
-            assert_eq!(actual, 7);
+            // the final attribute frame is the two-byte transcript-mode
+            // varbytes; dropping one byte leaves the length claim behind
+            // the truncated payload
+            assert_eq!(expected, 1);
+            assert_eq!(actual, 0);
         }
         e => panic!("Expected InsufficientData, got: {e:?}"),
     }
@@ -141,6 +156,27 @@ fn test_duplicate_attribute_id_rejected() {
     );
 }
 
+/// The proof-role attribute declared twice is rejected by the same generic
+/// duplicate check; canonical attribute order is irrelevant to it.
+#[test]
+fn test_duplicate_proof_role_rejected() {
+    let role_value: Vec<u8> = Vec::from(Varuint(0u64));
+    let mut bad = crafted_header(Codec::EddsaMsig, &[], 2);
+    bad.append(&mut Vec::from(AttrId::ProofRole));
+    bad.append(&mut Varbytes::new(role_value.clone()).encode_into());
+    bad.append(&mut Vec::from(AttrId::ProofRole));
+    bad.append(&mut Varbytes::new(role_value).encode_into());
+
+    let err = Multiproof::try_from(bad.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::DuplicateAttribute(0x01))
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
 /// A count claim above the attribute ceiling is rejected before any
 /// attribute is decoded.
 #[test]
@@ -202,7 +238,7 @@ fn test_total_decoded_size_cap_rejected() {
     let half = vec![0xA5u8; 8 * 1024 * 1024];
     let spill = vec![0x5Au8; 8 * 1024 * 1024 + 1024];
 
-    let mp = Builder::new(Codec::EddsaMsig)
+    let mp = authorization(Codec::EddsaMsig)
         .with_proof_data(&half)
         .with_attribute(AttrId::Context, &spill)
         .try_build()

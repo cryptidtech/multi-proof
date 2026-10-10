@@ -76,6 +76,33 @@ impl EncodingInfo for Multiproof {
     }
 }
 
+impl Multiproof {
+    /// validate the statement rules of this container
+    ///
+    /// Every non-null `Multiproof` must satisfy the cross-attribute statement
+    /// rules: a known proof role with consistent role naming, a non-empty
+    /// proof payload, the mandatory attributes of the statement's role and
+    /// proof-system codec, and a public-key attribute that decodes as a
+    /// `Multikey` matching the key-algorithm attribute. Decode and the builder
+    /// enforce the same rules, so a `Multiproof` obtained from either path is
+    /// already valid; this method exists for containers handed over from other
+    /// sources and for verifiers that (re)validate before trusting.
+    ///
+    /// The structurally null container is the zero placeholder, not a
+    /// statement: validating it reports the missing proof payload. Decode
+    /// exempts it instead, because the zero value round-trips the wire.
+    ///
+    /// # Errors
+    ///
+    /// Returns every statement-rule error as a named variant, or as its
+    /// transparent sibling error when the rule is about a byte value the
+    /// rule checks (UTF-8 role names, codec and varuint encodings, and any
+    /// `Multikey` payload the public-key attribute carries).
+    pub fn validate_statement(&self) -> Result<(), Error> {
+        crate::role::validate_statement(self)
+    }
+}
+
 impl From<Multiproof> for Vec<u8> {
     fn from(mp: Multiproof) -> Self {
         let mut v = Self::default();
@@ -154,14 +181,17 @@ impl TryDecodeFrom<'_> for Multiproof {
             }
             p = ptr;
         }
-        Ok((
-            Self {
-                codec,
-                comment,
-                attributes,
-            },
-            p,
-        ))
+        let decoded = Self {
+            codec,
+            comment,
+            attributes,
+        };
+        // the structurally null container is the zero placeholder and not a
+        // statement; everything else must satisfy the statement rules
+        if !decoded.is_null() {
+            crate::role::validate_statement(&decoded)?;
+        }
+        Ok((decoded, p))
     }
 }
 
@@ -193,6 +223,7 @@ impl fmt::Debug for Multiproof {
 mod tests {
     use super::*;
     use crate::Builder;
+    use multi_transcript::TranscriptMode;
 
     #[test]
     fn test_default_is_null() {
@@ -225,12 +256,23 @@ mod tests {
         let empty: &[u8] = &[];
         assert_eq!(rest, empty);
 
-        let bytes: Vec<u8> = Builder::new(Codec::EddsaMsig)
+        // a complete authorization statement: the last attribute on the wire
+        // is the transcript mode, and the canonical form re-decodes to the
+        // built container
+        let built = Builder::new(Codec::EddsaMsig)
             .with_comment("hello")
             .with_proof_data(&[1u8; 32])
+            .with_proof_role(0)
+            .with_freshness(&[1u8; 32])
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::Keccak)
             .try_build()
-            .unwrap()
-            .into();
-        assert_eq!(bytes.last().unwrap(), &1);
+            .unwrap();
+        let bytes: Vec<u8> = built.clone().into();
+        let (mp, rest) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+        assert!(!mp.is_null());
+        assert_eq!(mp, built);
+        let empty: &[u8] = &[];
+        assert_eq!(rest, empty);
     }
 }

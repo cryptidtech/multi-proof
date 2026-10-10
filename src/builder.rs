@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::{
-    AttrId, Attributes, Error, Multiproof,
-    error::MultiproofError,
-    multiproof::{EncodedMultiproof, MAX_ATTRIBUTES},
-};
+use crate::{AttrId, Attributes, Error, Multiproof, multiproof::EncodedMultiproof};
 use multi_base::Base;
 use multi_codec::Codec;
 use multi_transcript::TranscriptMode;
@@ -74,8 +70,12 @@ impl Builder {
 
     /// add the self-identifying proof role id
     ///
-    /// The id rides the wire as a varuint; protocol ids and the site-local
-    /// id base are defined by the role table.
+    /// The id rides the wire as a varuint; the protocol ids (0 authorization,
+    /// 1 key-publication) and the site-local id base are defined by
+    /// [`crate::ProofRole`]. Statement validation rejects ids in the
+    /// reserved range with [`crate::MultiproofError::ReservedRole`] and
+    /// non-canonical role encodings with
+    /// [`crate::MultiproofError::InvalidAttribute`].
     #[must_use]
     pub fn with_proof_role(self, role: u64) -> Self {
         self.with_attribute(AttrId::ProofRole, &Vec::from(Varuint(role)))
@@ -84,7 +84,8 @@ impl Builder {
     /// add the site-local role name
     ///
     /// Only site-local proof roles carry a role name; a protocol role with a
-    /// role name is a contradiction rejected by the statement rules.
+    /// role name is a contradiction rejected by the statement rules. The
+    /// value must be valid UTF-8, non-empty, and at most 64 bytes.
     #[must_use]
     pub fn with_role_name(self, name: &str) -> Self {
         self.with_attribute(AttrId::RoleName, name)
@@ -167,25 +168,26 @@ impl Builder {
 
     /// try to build it
     ///
+    /// The built statement is validated against the full cross-attribute
+    /// rule set of [`Multiproof::validate_statement`].
+    ///
     /// # Errors
     ///
-    /// Returns [`MultiproofError::MissingProofData`] when the statement
-    /// carries no proof-data attribute or carries an empty one: proof data
-    /// is mandatory on every statement. Additional statement rules attach to
-    /// the role and scheme-suite semantics as those arrive.
+    /// Returns [`crate::MultiproofError::MissingProofData`] when the
+    /// statement carries no proof-data attribute or carries an empty one,
+    /// and the statement-rule errors from [`Multiproof::validate_statement`]
+    /// for the role and scheme-suite semantics: a known proof role with
+    /// consistent role naming, the mandatory attributes of the statement's
+    /// role and proof-system codec, and a public-key attribute that decodes
+    /// as a `Multikey` matching the key-algorithm attribute.
     pub fn try_build(self) -> Result<Multiproof, Error> {
-        let codec = self.codec;
-        let comment = self.comment.unwrap_or_default();
-        let attributes = self.attributes.unwrap_or_default();
-        if attributes.get(&AttrId::ProofData).is_none_or(Vec::is_empty) {
-            return Err(MultiproofError::MissingProofData.into());
-        }
-        debug_assert!(attributes.len() <= MAX_ATTRIBUTES);
-        Ok(Multiproof {
-            codec,
-            comment,
-            attributes,
-        })
+        let mp = Multiproof {
+            codec: self.codec,
+            comment: self.comment.unwrap_or_default(),
+            attributes: self.attributes.unwrap_or_default(),
+        };
+        mp.validate_statement()?;
+        Ok(mp)
     }
 }
 
@@ -195,14 +197,42 @@ mod tests {
     use multi_trait::{EncodeInto, TryDecodeFrom};
     use multi_util::{CodecInfo, Varbytes};
 
-    #[test]
-    fn test_build_minimal() {
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&[0u8; 64])
+    const ROLE_NAME: &str = "site";
+
+    /// the raw wire id of a site-local role used by these tests
+    const SITE_LOCAL_ID: u64 = 1 << 32;
+
+    /// a deterministic X25519 public key in canonical `Multikey` wire form,
+    /// derived from a fixed private-key byte set
+    fn x25519_pub_multikey() -> Vec<u8> {
+        use multi_key::{Builder as MkBuilder, ViewBuilder};
+
+        let sk = MkBuilder::new(multi_codec::Codec::X25519Priv)
+            .with_key_bytes(&[0x42u8; 32])
             .try_build()
             .unwrap();
+        let conv = ViewBuilder::new(&sk).conv().build().unwrap();
+        conv.to_public_key().unwrap().into()
+    }
+
+    /// a complete authorization statement builder: every mandatory attribute
+    /// of the authorization role and a non-`Identity` proof-system codec
+    fn authorization_builder(codec: Codec) -> Builder {
+        let mut freshness = [0u8; 32];
+        freshness[..2].copy_from_slice(&[0xCA, 0xFE]);
+        Builder::new(codec)
+            .with_proof_data(&[0xA5u8; 64])
+            .with_proof_role(0)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+    }
+
+    #[test]
+    fn test_build_minimal() {
+        let mp = authorization_builder(Codec::EddsaMsig).try_build().unwrap();
         assert_eq!(mp.comment, "");
-        assert_eq!(mp.attributes.len(), 1);
+        assert_eq!(mp.attributes.len(), 5);
         assert_eq!(mp.codec(), Codec::EddsaMsig);
     }
 
@@ -215,7 +245,10 @@ mod tests {
         for b in cases.into_iter().flatten() {
             let err = b.try_build().unwrap_err();
             assert!(
-                matches!(err, Error::Multiproof(MultiproofError::MissingProofData)),
+                matches!(
+                    err,
+                    Error::Multiproof(crate::error::MultiproofError::MissingProofData)
+                ),
                 "unexpected error: {err:?}"
             );
             assert_eq!(err.kind(), "Multiproof");
@@ -226,13 +259,14 @@ mod tests {
     fn test_build_sets_every_attribute() {
         let mut freshness = [0u8; 32];
         freshness[..2].copy_from_slice(&[0xCA, 0xFE]);
+        let public_key = x25519_pub_multikey();
         let mp = Builder::new(Codec::XeddsaMsig)
             .with_comment("full")
             .with_proof_data(&[1; 16])
-            .with_proof_role(1)
-            .with_role_name("site")
+            .with_proof_role(SITE_LOCAL_ID + 7)
+            .with_role_name(ROLE_NAME)
             .with_key_algorithm(Codec::X25519Pub)
-            .with_public_key(&[2; 32])
+            .with_public_key(&public_key)
             .with_subject(&[3; 8])
             .with_key_purpose(2)
             .with_context(&b"path"[..])
@@ -247,7 +281,7 @@ mod tests {
         // every typed helper stamped its attribute with the right value form
         assert_eq!(
             mp.attributes.get(&AttrId::ProofRole).unwrap(),
-            &Vec::from(Varuint(1u64))
+            &Vec::from(Varuint(SITE_LOCAL_ID + 7))
         );
         assert_eq!(
             mp.attributes.get(&AttrId::KeyAlgorithm).unwrap(),
@@ -265,6 +299,13 @@ mod tests {
             mp.attributes.get(&AttrId::Freshness).unwrap().as_slice(),
             freshness.as_slice()
         );
+        // the public-key attribute is the real `Multikey` wire form its
+        // key-algorithm attribute names
+        let decoded_key = multi_key::Multikey::try_from(
+            mp.attributes.get(&AttrId::PublicKey).unwrap().as_slice(),
+        )
+        .unwrap();
+        assert_eq!(decoded_key.codec(), Codec::X25519Pub);
 
         // attributes re-decode through their wire framing
         let wire: Vec<u8> =
@@ -278,6 +319,10 @@ mod tests {
     #[test]
     fn test_build_overwrites_attribute() {
         let mp = Builder::new(Codec::Identity)
+            .with_proof_role(SITE_LOCAL_ID)
+            .with_role_name(ROLE_NAME)
+            .with_algorithm_name("site-local")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .with_proof_data(&[1])
             .with_proof_data(&[2, 2])
             .try_build()
@@ -287,9 +332,8 @@ mod tests {
 
     #[test]
     fn test_build_encoded_string_round_trip() {
-        let mp = Builder::new(Codec::EddsaMsig)
+        let mp = authorization_builder(Codec::EddsaMsig)
             .with_comment("encoded")
-            .with_proof_data(&[7u8; 8])
             .try_build_encoded()
             .unwrap();
         assert_eq!(mp.encoding(), Base::Base16Lower);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::AttrId;
 use multi_codec::Codec;
 
 /// errors created by this library
@@ -57,8 +58,9 @@ impl Error {
 /// container-level multiproof errors
 ///
 /// These cover the wire form and the statement rules the container enforces
-/// itself: sigil, attribute framing, and size caps from decoding; missing or
-/// contradictory statement attributes from building.
+/// itself: sigil, attribute framing, and size caps from decoding; missing,
+/// contradictory, or malformed statement attributes from both the wire
+/// decode and the builder.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -113,6 +115,19 @@ pub enum MultiproofError {
         /// the key codec carried by the public-key attribute
         public_key: Codec,
     },
+    /// a statement mandatory attribute is absent for the statement's role or codec
+    #[error("missing {0} attribute")]
+    MissingAttribute(AttrId),
+    /// the role-name attribute is empty or longer than 64 bytes; a role-name
+    /// attribute that is not valid UTF-8 surfaces as the transparent UTF-8 error
+    #[error("role-name attribute must be non-empty and at most 64 bytes")]
+    InvalidRoleName,
+    /// the scheme-suite attribute is empty, not lowercase ASCII, or longer than 64 bytes
+    #[error("scheme-suite attribute must be non-empty lowercase ASCII of at most 64 bytes")]
+    InvalidSchemeSuite,
+    /// an attribute value violates the value rules of the attribute table
+    #[error("invalid {0} attribute value: {1}")]
+    InvalidAttribute(AttrId, &'static str),
 }
 
 impl MultiproofError {
@@ -130,6 +145,10 @@ impl MultiproofError {
             Self::UnexpectedRoleName(_) => "UnexpectedRoleName",
             Self::UnsupportedProofCodec(_) => "UnsupportedProofCodec",
             Self::KeyAlgorithmMismatch { .. } => "KeyAlgorithmMismatch",
+            Self::MissingAttribute(_) => "MissingAttribute",
+            Self::InvalidRoleName => "InvalidRoleName",
+            Self::InvalidSchemeSuite => "InvalidSchemeSuite",
+            Self::InvalidAttribute(_, _) => "InvalidAttribute",
         }
     }
 }
@@ -184,6 +203,14 @@ mod tests {
             public_key: Codec::X25519Pub,
         }
         .into();
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::MissingAttribute(AttrId::ProofRole);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::InvalidRoleName;
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::InvalidSchemeSuite;
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::InvalidAttribute(AttrId::Freshness, "must be exactly 32 bytes");
         assert_ne!(err.to_string(), "");
     }
 

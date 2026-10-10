@@ -14,8 +14,11 @@ mod ser;
 #[cfg(test)]
 mod tests {
     use crate::{AttrId, Builder, Multiproof};
+    use multi_base::Base;
     use multi_codec::Codec;
     use multi_trait::Null;
+    use multi_transcript::TranscriptMode;
+    use multi_util::{Varbytes, Varuint};
     use serde::Serialize;
     use serde_test::{Configure, Token, assert_tokens};
 
@@ -34,11 +37,25 @@ mod tests {
         Box::leak(v.into_boxed_slice())
     }
 
+    /// The readable token string of an attribute value: the multibase
+    /// base16lower encoding of the attribute's varbytes wire frame,
+    /// computed at test time rather than hand-transcribed.
+    fn token_value(value: &[u8]) -> &'static str {
+        let encoded = Varbytes::encoded_new(Base::Base16Lower, value.to_vec());
+        Box::leak(encoded.to_string().into_boxed_str())
+    }
+
     #[test]
     fn test_serde_compact() {
+        let mut freshness = [0u8; 32];
+        freshness[..2].copy_from_slice(&[0x13u8, 0xe1]);
         let mp = Builder::new(Codec::EddsaMsig)
             .with_comment("test proof")
             .with_proof_data(&[0x13u8, 0xe1, 0xe6, 0xe8])
+            .with_proof_role(0)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -50,9 +67,14 @@ mod tests {
 
     #[test]
     fn test_serde_readable() {
+        let freshness = [0x11u8; 32];
         let mp = Builder::new(Codec::EddsaMsig)
             .with_comment("test proof")
             .with_proof_data(&[0x13u8, 0xe1, 0xe6, 0xe8])
+            .with_proof_role(0)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -68,10 +90,28 @@ mod tests {
                 Token::Str("comment"),
                 Token::Str("test proof"),
                 Token::Str("attributes"),
-                Token::Seq { len: Some(1) },
+                Token::Seq { len: Some(5) },
                 Token::Tuple { len: 2 },
-                Token::Str("proof-data"), // AttrId::ProofData
-                Token::Str("f0413e1e6e8"),
+                Token::Str("proof-data"),
+                Token::Str(token_value(&[0x13u8, 0xe1, 0xe6, 0xe8])),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("proof-role"),
+                Token::Str(token_value(&Vec::from(Varuint(0u64)))),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("freshness"),
+                Token::Str(token_value(&freshness)),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("scheme-suite"),
+                Token::Str(token_value(b"eddsa-msig-v1")),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("transcript-mode"),
+                Token::Str(token_value(&Vec::from(Varuint(
+                    TranscriptMode::ACTIVE.as_u8(),
+                )))),
                 Token::TupleEnd,
                 Token::SeqEnd,
                 Token::StructEnd,
@@ -81,12 +121,15 @@ mod tests {
 
     #[test]
     fn test_serde_json_roundtrip() {
+        let mut freshness = [0u8; 32];
+        freshness[..2].copy_from_slice(&[0xCA, 0xFE]);
         let mp = Builder::new(Codec::EddsaMsig)
             .with_comment("json round trip")
             .with_proof_data(&[0xAAu8; 24])
-            .with_proof_role(0x01)
-            .with_role_name("site")
-            .with_key_purpose(0)
+            .with_proof_role(0)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -97,10 +140,16 @@ mod tests {
 
     #[test]
     fn test_serde_cbor_roundtrip() {
+        let mut freshness = [0u8; 32];
+        freshness[..2].copy_from_slice(&[0x5A, 0x5A]);
         let mp = Builder::new(Codec::EddsaMsig)
             .with_comment("cbor round trip")
             .with_proof_data(&[0xA5u8; 24])
+            .with_proof_role(0)
+            .with_freshness(&freshness)
             .with_scheme_suite("xeddsa-x25519-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_key_purpose(0)
             .try_build()
             .unwrap();
 
@@ -115,8 +164,14 @@ mod tests {
 
     #[test]
     fn test_serde_cbor_corrupt_rejected() {
+        let mut freshness = [0u8; 32];
+        freshness[..2].copy_from_slice(&[0xA5, 0xA5]);
         let mp = Builder::new(Codec::EddsaMsig)
             .with_proof_data(&[0xA5u8; 24])
+            .with_proof_role(0)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
 

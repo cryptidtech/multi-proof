@@ -2,6 +2,7 @@
 use crate::{AttrId, Attributes, Multiproof, SIGIL};
 use core::fmt;
 use multi_codec::Codec;
+use multi_trait::Null;
 use multi_util::EncodedVarbytes;
 use serde::{
     Deserialize, Deserializer,
@@ -154,11 +155,18 @@ impl<'de> Deserialize<'de> for Multiproof {
                 let comment = comment.ok_or_else(|| Error::missing_field("comment"))?;
                 let attributes = attributes.ok_or_else(|| Error::missing_field("attributes"))?;
 
-                Ok(Self::Value {
+                let mp = Self::Value {
                     codec,
                     comment,
                     attributes,
-                })
+                };
+                // the structurally null container is the zero placeholder and
+                // not a statement; everything else must satisfy the statement
+                // rules
+                if !mp.is_null() {
+                    crate::role::validate_statement(&mp).map_err(Error::custom)?;
+                }
+                Ok(mp)
             }
         }
 

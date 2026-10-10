@@ -6,20 +6,44 @@ use multi_codec::Codec;
 use multi_proof::{AttrId, Builder, Multiproof};
 use multi_sig::SIG_CODECS;
 use multi_trait::{Null, TryDecodeFrom};
+use multi_transcript::TranscriptMode;
 use multi_util::CodecInfo;
+
+/// the raw wire id of a site-local role used by these tests
+const SITE_LOCAL_ID: u64 = 1 << 32;
+
+/// a deterministic X25519 public key in canonical `Multikey` wire form,
+/// derived from a fixed private-key byte set
+fn x25519_pub_multikey() -> Vec<u8> {
+    use multi_key::{Builder as MkBuilder, ViewBuilder};
+
+    let sk = MkBuilder::new(Codec::X25519Priv)
+        .with_key_bytes(&[0x42u8; 32])
+        .try_build()
+        .unwrap();
+    let conv = ViewBuilder::new(&sk).conv().build().unwrap();
+    conv.to_public_key().unwrap().into()
+}
+
+/// a complete authorization statement builder for `codec`
+fn authorization(codec: Codec, comment: &str) -> Builder {
+    let mut freshness = [0u8; 32];
+    freshness[0] = 0xF0;
+    Builder::new(codec)
+        .with_comment(comment)
+        .with_proof_data(&[0x42u8; 64])
+        .with_proof_role(0)
+        .with_freshness(&freshness)
+        .with_scheme_suite("suite-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+}
 
 /// Every built-in proof-system codec roundtrips through the wire format
 /// losslessly: identical after decode, and byte-identical when re-encoded.
 #[test]
 fn test_all_proof_codecs_wire_roundtrip() {
     for codec in SIG_CODECS {
-        let mp = Builder::new(codec)
-            .with_comment("roundtrip")
-            .with_proof_data(&[0x42u8; 64])
-            .with_proof_role(0x01)
-            .with_role_name("site")
-            .try_build()
-            .unwrap();
+        let mp = authorization(codec, "roundtrip").try_build().unwrap();
         assert_eq!(mp.codec(), codec);
 
         let bytes: Vec<u8> = mp.clone().into();
@@ -32,14 +56,20 @@ fn test_all_proof_codecs_wire_roundtrip() {
 }
 
 /// The `XEdDSA` multi-signature proof-system codec roundtrips through the
-/// wire format byte-identically.
+/// wire format byte-identically as a complete key-publication statement.
 #[test]
 fn test_xeddsa_msig_wire_roundtrip() {
+    let public_key = x25519_pub_multikey();
     let mp = Builder::new(Codec::XeddsaMsig)
         .with_comment("xeddsa")
         .with_proof_data(&[0xA5u8; 32])
+        .with_proof_role(1)
         .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&[0x13u8; 32])
+        .with_public_key(&public_key)
+        .with_context(&b"path"[..])
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
 
@@ -60,8 +90,9 @@ fn test_identity_codec_wire_roundtrip() {
         .with_comment("site-local")
         .with_proof_data(&[0xA5u8; 32])
         .with_algorithm_name("site-proof-v1")
-        .with_proof_role(0x2000_0000)
+        .with_proof_role(SITE_LOCAL_ID + 7)
         .with_role_name("signer")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
 
@@ -84,8 +115,7 @@ fn test_identity_codec_wire_roundtrip() {
 /// `TryDecodeFrom`, following the family convention.
 #[test]
 fn test_decode_trailing_data() {
-    let mp = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(b"trailing test")
+    let mp = authorization(Codec::EddsaMsig, "trailing test")
         .try_build()
         .unwrap();
 
@@ -114,17 +144,38 @@ fn test_empty_container_decode() {
     assert_eq!(reencoded, bytes);
 }
 
+/// A non-null decoded container must satisfy the statement rules: a wire
+/// form without the role attribute is rejected at decode.
+#[test]
+fn test_incomplete_statement_decode_rejected() {
+    let partial = authorization(Codec::EddsaMsig, "incomplete")
+        .try_build()
+        .unwrap();
+
+    // drop the freshness attribute from the wire form
+    let mut partial = partial;
+    partial.attributes.remove(&AttrId::Freshness);
+    let bytes: Vec<u8> = partial.into();
+
+    let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            multi_proof::Error::Multiproof(multi_proof::MultiproofError::MissingAttribute(
+                AttrId::Freshness
+            ))
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
 /// Equality is structural and clone is equal.
 #[test]
 fn test_equality_and_clone() {
-    let mp1 = Builder::new(Codec::EddsaMsig)
-        .with_comment("equality")
-        .with_proof_data(&[1u8; 16])
+    let mp1 = authorization(Codec::EddsaMsig, "equality")
         .try_build()
         .unwrap();
-    let mp2 = Builder::new(Codec::EddsaMsig)
-        .with_comment("equality")
-        .with_proof_data(&[1u8; 16])
+    let mp2 = authorization(Codec::EddsaMsig, "equality")
         .try_build()
         .unwrap();
     assert_eq!(mp1, mp2);
@@ -133,9 +184,7 @@ fn test_equality_and_clone() {
     assert_eq!(clone, mp1);
     assert_eq!(clone, mp2);
 
-    let mp3 = Builder::new(Codec::EddsaMsig)
-        .with_comment("different")
-        .with_proof_data(&[1u8; 16])
+    let mp3 = authorization(Codec::EddsaMsig, "different")
         .try_build()
         .unwrap();
     assert_ne!(mp1, mp3);
@@ -146,10 +195,7 @@ fn test_equality_and_clone() {
 #[cfg(feature = "serde")]
 #[test]
 fn test_serde_json_roundtrip() {
-    let mp = Builder::new(Codec::EddsaMsig)
-        .with_comment("integration")
-        .with_proof_data(&[0x42u8; 16])
-        .with_role_name("site")
+    let mp = authorization(Codec::EddsaMsig, "integration")
         .try_build()
         .unwrap();
 
@@ -163,16 +209,16 @@ fn test_serde_json_roundtrip() {
 #[cfg(feature = "serde")]
 #[test]
 fn test_serde_cbor_roundtrip() {
-    let mp = Builder::new(Codec::EddsaMsig)
-        .with_comment("integration")
-        .with_proof_data(&[0xA5u8; 16])
+    use ciborium::into_writer;
+
+    let mp = authorization(Codec::EddsaMsig, "integration")
         .with_key_purpose(0)
         .try_build()
         .unwrap();
 
     let wire: Vec<u8> = mp.clone().into();
     let mut buf = Vec::new();
-    ciborium::into_writer(&mp, &mut buf).unwrap();
+    into_writer(&mp, &mut buf).unwrap();
     let decoded: Multiproof = ciborium::from_reader(buf.as_slice()).unwrap();
     assert_eq!(decoded, mp);
 

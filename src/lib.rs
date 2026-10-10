@@ -31,10 +31,15 @@
 //! ```rust
 //! use multi_proof::Builder;
 //! use multi_codec::Codec;
+//! use multi_transcript::TranscriptMode;
 //!
 //! let mp = Builder::new(Codec::EddsaMsig)
 //!     .with_comment("example")
 //!     .with_proof_data(&[0u8; 64])
+//!     .with_proof_role(0)
+//!     .with_freshness(&[0u8; 32])
+//!     .with_scheme_suite("eddsa-msig-v1")
+//!     .with_transcript_mode(TranscriptMode::ACTIVE)
 //!     .try_build()
 //!     .unwrap();
 //!
@@ -57,12 +62,16 @@ mod attribute;
 mod builder;
 mod error;
 mod multiproof;
+mod role;
 
 /// Errors produced by this library
 pub use error::{AttributesError, Error, MultiproofError};
 
 /// Multi-proof attribute ids
 pub use attribute::AttrId;
+
+/// Multi-proof proof roles with their table constants
+pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX};
 
 /// Multiproof builder
 pub use builder::Builder;
@@ -83,6 +92,10 @@ pub mod serde;
 ///
 /// let mp = Builder::new(Codec::EddsaMsig)
 ///     .with_proof_data(&[0u8; 64])
+///     .with_proof_role(0)
+///     .with_freshness(&[0u8; 32])
+///     .with_scheme_suite("eddsa-msig-v1")
+///     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
 ///     .try_build()
 ///     .unwrap();
 /// ```

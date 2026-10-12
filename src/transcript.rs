@@ -16,15 +16,29 @@
 //! 8. `subject` — the subject attribute value
 //! 9. `key-purpose` — the key-purpose attribute value
 //! 10. `context` — the context attribute value
-//! 11. `attributes` — [`crate::statement::canonical_attributes`]
+//! 11. `attributes` — [`crate::statement::canonical_attributes`], which
+//!     skips the proof-data attribute
 //! 12. `freshness` — the freshness attribute value
 //! 13. `scheme-suite` — the scheme-suite attribute value
-//! 14. `statement` — [`crate::statement::canonical_statement`]
+//! 14. `statement` — [`crate::statement::canonical_statement`], which
+//!     follows the container wire production with the proof-data attribute
+//!     excluded
 //!
 //! No other label is absorbed between these steps and the first
 //! per-family step, and an attribute the statement does not carry absorbs
 //! as a zero-length value under its label, so the absorb history of a
 //! statement is fixed by the statement's own content.
+//!
+//! ## Proof-free absorb
+//!
+//! The two statement absorbs bind the proof-free statement: no step
+//! absorbs the proof payload or any function of it. A challenge over this
+//! history moves only when the statement facts move, which is what lets a
+//! prover sign the `sign-message` challenge its verifier derives from the
+//! same transcript object — a signature over those bytes could otherwise
+//! never appear in the bytes that fix the challenge. The proof payload
+//! binds at verification through the canonical re-encode rule of the proof
+//! family instead.
 //!
 //! ## Verifier-derived challenges
 //!
@@ -56,9 +70,11 @@ pub const PROTOCOL_VERSION: u64 = 1;
 ///
 /// Validates the statement first — the container rules, the registry
 /// pairing, the per-suite proof cap, and the active transcript mode — and
-/// then absorbs the fourteen protocol steps in order. Prover and verifier
-/// call the same function, so both sides replay one absorb history over
-/// one transcript object, and only that object derives challenges.
+/// then absorbs the fourteen protocol steps in order. The absorbed history
+/// binds the proof-free statement: the proof payload never enters it. Prover
+/// and verifier call the same function, so both sides replay one absorb
+/// history over one transcript object, and only that object derives
+/// challenges.
 ///
 /// # Errors
 ///
@@ -194,6 +210,49 @@ mod tests {
         a.challenge_bytes(b"challenge", &mut ca).unwrap();
         b.challenge_bytes(b"challenge", &mut cb).unwrap();
         assert_ne!(ca, cb);
+    }
+
+    #[test]
+    fn test_proof_data_never_moves_a_challenge() {
+        // the absorbed history binds the proof-free statement, so two
+        // statements that differ only in their proof data derive identical
+        // challenges under every label
+        let base = Builder::new(Codec::EddsaMsig)
+            .with_proof_data(&[0x42u8; 32])
+            .with_proof_role(0)
+            .with_freshness(&[7u8; 32])
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let other = Builder::new(Codec::EddsaMsig)
+            .with_proof_data(&[0xC7u8; 2048])
+            .with_proof_role(0)
+            .with_freshness(&[7u8; 32])
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let mut a = statement_transcript(&base).unwrap();
+        let mut b = statement_transcript(&other).unwrap();
+        let mut ca = [0u8; 32];
+        let mut cb = [0u8; 32];
+        a.challenge_bytes(b"sign-message", &mut ca).unwrap();
+        b.challenge_bytes(b"sign-message", &mut cb).unwrap();
+        assert_eq!(ca, cb);
+        // a statement fact still moves the challenge
+        let changed = Builder::new(Codec::EddsaMsig)
+            .with_proof_data(&[0x42u8; 32])
+            .with_proof_role(0)
+            .with_freshness(&[8u8; 32])
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let mut c = statement_transcript(&changed).unwrap();
+        let mut cc = [0u8; 32];
+        c.challenge_bytes(b"sign-message", &mut cc).unwrap();
+        assert_ne!(ca, cc);
     }
 
     #[test]

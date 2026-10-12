@@ -113,11 +113,20 @@ pub mod registry;
 
 mod role;
 
+/// The signature proof family framing and stateful-key rules
+pub mod signature;
+
 /// Canonical statement framings absorbed by the protocol transcript
 pub mod statement;
 
 /// The statement protocol transcript over `Multitranscript`
 pub mod transcript;
+
+/// The statement protocol's proof-of-possession verifier
+pub mod verifier;
+
+/// The statement protocol's proof-of-possession prover
+pub mod prover;
 
 /// Typed views over Multiproofs
 pub mod views;
@@ -130,6 +139,12 @@ pub use attribute::AttrId;
 
 /// Multi-proof proof roles with their table constants
 pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX};
+
+/// The statement protocol verifier entry points and the stateful-key guard
+pub use verifier::{SignStateGuard, verify_authorization_pop, verify_key_publication_pop};
+
+/// The statement protocol prover entry points and the prover result
+pub use prover::{CreatedPop, create_authorization_pop, create_key_publication_pop};
 
 /// Multiproof builder
 pub use builder::Builder;

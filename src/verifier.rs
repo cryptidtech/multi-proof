@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The statement protocol's proof-of-possession verifier.
+//!
+//! Two entry points verify the statement protocol's roles.
+//! [`verify_key_publication_pop`] verifies a key-publication entry: the
+//! statement must carry the key-publication role, its freshness attribute
+//! must equal the caller's position context, and its proof must speak for
+//! the published key. [`verify_authorization_pop`] additionally consults
+//! the build's codec allowlist before any verification work, so a
+//! post-quantum codec authorizes in every build and the six classic codecs
+//! only under the `compat` feature.
+//!
+//! Both entry points run the full statement rules first — the transcript
+//! constructor validates every rule, the registry pairing, the per-suite
+//! cap, and the active transcript mode — then derive the `sign-message`
+//! challenge from the statement transcript and hand the statement to the
+//! signature family for the proof rules.
+//!
+//! ## The stateful-key guard
+//!
+//! [`SignStateGuard`] backs the leaf consumption of the stateful signature
+//! codecs (the XMSS and Lamport-Merkle codecs). Its bookkeeping is per
+//! public-key material, not per statement or per role:
+//!
+//! - a leaf index already recorded for the key rejects as
+//!   [`MultiproofError::StatefulLeafReuse`], in any role;
+//! - a leaf index not above the highest recorded index for the key rejects
+//!   as [`MultiproofError::StatefulLeafRegression`];
+//! - a stateful signature presented without a guard rejects closed as
+//!   [`MultiproofError::StatefulKeyUnguarded`], before any key parsing or
+//!   cryptographic work.
+//!
+//! Recording precedes the cryptographic verify, and a failed verify rolls
+//! the recorded entry back: the guard's bookkeeping covers only entries the
+//! signature backs, and a rejection that never recorded leaves no trace.
+//! The guard is a plain value the caller owns and threads through every
+//! verification of stateful keys for the lifetime of the key's trust.
+
+use crate::error::MultiproofError;
+use crate::{
+    Error, Multiproof, ProofRole, ViewBuilder, allowlist, freshness, signature, transcript,
+};
+use multi_util::CodecInfo;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// the label the verifier derives the verification challenge under.
+/// Prover and verifier derive over the same transcript object, so both
+/// sides agree on this label by the protocol definition.
+const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
+
+/// verify a statement's key-publication proof-of-possession
+///
+/// The entry point for a published key's publication entry. The statement
+/// must carry the key-publication role; an authorization statement rejects
+/// with [`MultiproofError::RoleMismatch`]. The freshness attribute must
+/// equal the position context's derived digest, and the statement's proof
+/// payload must verify for the challenge the statement transcript derives
+/// against the key the statement publishes.
+///
+/// A stateful signing key (an XMSS or Lamport-Merkle codec) consumes a leaf
+/// per signature and requires the caller's [`SignStateGuard`]; a stateful
+/// statement verified without one fails closed. A stateless key verifies
+/// with or without a guard.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::RoleMismatch`] for a statement of another
+/// role, the freshness-check error for a position the freshness attribute
+/// does not match, and every statement and proof-family error of the
+/// statement rules and the signature family rules.
+pub fn verify_key_publication_pop(
+    mp: &Multiproof,
+    position: &freshness::PositionContext,
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    verify_statement(mp, ProofRole::KeyPublication, position, guard)
+}
+
+/// verify a statement's authorization proof-of-possession
+///
+/// The entry point for a key's authorization entry. The statement must
+/// carry the authorization role, and its proof-system codec must be
+/// authorized for the role in this build: the post-quantum codecs in every
+/// build, the six classic codecs under the `compat` feature. A codec the
+/// build has not authorized rejects closed with
+/// [`MultiproofError::NonPqAuthorization`] before any verification work.
+///
+/// The freshness and proof rules are the key-publication entry point's: see
+/// [`verify_key_publication_pop`].
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::NonPqAuthorization`] for a codec the build
+/// does not authorize, [`MultiproofError::RoleMismatch`] for a statement of
+/// another role, and every statement and proof-family error of the
+/// statement rules and the signature family rules.
+pub fn verify_authorization_pop(
+    mp: &Multiproof,
+    position: &freshness::PositionContext,
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    verify_statement(mp, ProofRole::Authorization, position, guard)
+}
+
+/// the shared verification flow of the two entry points
+///
+/// Rules run in the order they bind: the statement's role first, the
+/// authorization allowlist for the authorization role, the position
+/// freshness, the statement transcript (which validates the full statement
+/// and absorbs the fourteen protocol steps), and the proof rules of the
+/// signature family.
+fn verify_statement(
+    mp: &Multiproof,
+    expected: ProofRole,
+    position: &freshness::PositionContext,
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    // the role the statement claims must be the role this entry point
+    // verifies: a key-publication verifier never accepts an authorization
+    // statement, and the reverse
+    let found = ViewBuilder::new(mp).attr().build()?.role()?;
+    if found != expected {
+        return Err(MultiproofError::RoleMismatch { expected, found }.into());
+    }
+
+    // the authorization role consults the build's allowlist before any
+    // verification work happens at all
+    if expected == ProofRole::Authorization {
+        allowlist::authorize_authorization_role(mp.codec())?;
+    }
+
+    // the freshness attribute binds the statement to the caller's position
+    freshness::check_freshness(mp, position)?;
+
+    // the transcript validates the whole statement and absorbs the fourteen
+    // protocol steps over the proof-free statement
+    let mut transcript = transcript::statement_transcript(mp)?;
+    let mut challenge = [0u8; 32];
+    transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
+
+    // the proof rules bind the statement's proof payload to that challenge
+    signature::verify(mp, &challenge, guard)
+}
+
+/// the stateful-key guard of signature-family verification
+///
+/// The verifier-side bookkeeper for the leaf consumption of the XMSS and
+/// Lamport-Merkle codecs. Each stateful verification records the leaf index
+/// the signature consumed against the public-key material the statement
+/// publishes, and the guard rejects what the bookkeeping rules reject:
+///
+/// ```text
+/// already recorded for the key, any role    -> StatefulLeafReuse
+/// not above the highest recorded for a key  -> StatefulLeafRegression
+/// stateful signature without a guard at all -> StatefulKeyUnguarded
+/// ```
+///
+/// Both keyed rules apply per public-key material: two statements over two
+/// Multikey encodings of one key hold one shared consumption record.
+///
+/// A failed verification rolls its recorded entry back, so the guard only
+/// holds entries a signature backed. Rollback restores exactly the removed
+/// index: entries the key earned before it stay, and an emptied key drops
+/// out of the guard entirely. The stateless codecs never touch the guard.
+#[derive(Debug, Default)]
+pub struct SignStateGuard {
+    /// per public-key material bytes: the set of leaf indexes the verifier
+    /// has backed for that key, kept sorted so the highest backed index is
+    /// the last element
+    used: BTreeMap<Vec<u8>, BTreeSet<u64>>,
+}
+
+impl SignStateGuard {
+    /// create an empty guard
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// record a leaf consumption for a key's material
+    ///
+    /// # Errors
+    ///
+    /// Reports [`MultiproofError::StatefulLeafReuse`] when the guard
+    /// already recorded the index for the key, and
+    /// [`MultiproofError::StatefulLeafRegression`] when the index is not
+    /// above the highest index recorded for the key. A rejected index is
+    /// not recorded.
+    pub(crate) fn record(&mut self, key: Vec<u8>, index: u64) -> Result<(), MultiproofError> {
+        let consumed = self.used.entry(key).or_default();
+        if consumed.contains(&index) {
+            return Err(MultiproofError::StatefulLeafReuse(index));
+        }
+        if let Some(&highest) = consumed.iter().next_back()
+            && index < highest
+        {
+            return Err(MultiproofError::StatefulLeafRegression(index));
+        }
+        consumed.insert(index);
+        Ok(())
+    }
+
+    /// roll a recorded leaf consumption back
+    ///
+    /// A verification failure leaves the tentatively recorded index backed
+    /// by nothing, so the record drops out again. Removing the index leaves
+    /// the key's remaining entries untouched, and an emptied key drops out
+    /// of the guard entirely.
+    pub(crate) fn rollback(&mut self, key: &[u8], index: u64) {
+        if let Some(consumed) = self.used.get_mut(key) {
+            consumed.remove(&index);
+            if consumed.is_empty() {
+                self.used.remove(key);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Builder;
+    use multi_cid::Cid;
+    use multi_codec::Codec;
+    use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
+    use multi_trait::Null as _;
+    use multi_transcript::TranscriptMode;
+
+    #[test]
+    fn test_guard_records_a_leaf_once() {
+        let mut guard = SignStateGuard::new();
+        let key = vec![7u8; 32];
+        guard.record(key.clone(), 0).unwrap();
+        // the same leaf rejects as a reuse
+        assert!(matches!(
+            guard.record(key.clone(), 0),
+            Err(MultiproofError::StatefulLeafReuse(0))
+        ));
+        // a higher leaf records
+        guard.record(key.clone(), 1).unwrap();
+        // an old leaf rejects as a reuse even after newer leaves
+        assert!(matches!(
+            guard.record(key.clone(), 0),
+            Err(MultiproofError::StatefulLeafReuse(0))
+        ));
+    }
+
+    #[test]
+    fn test_guard_rejects_regression() {
+        let mut guard = SignStateGuard::new();
+        let key = vec![7u8; 32];
+        guard.record(key.clone(), 5).unwrap();
+        // below the highest backed index, unused though it may be, rejects
+        assert!(matches!(
+            guard.record(key.clone(), 3),
+            Err(MultiproofError::StatefulLeafRegression(3))
+        ));
+        // a rejected index is not recorded: the same index after the
+        // highest moves up records cleanly
+        guard.record(key.clone(), 6).unwrap();
+        let _ = guard.record(key.clone(), 3).unwrap_err();
+        assert!(matches!(
+            guard.record(key.clone(), 3),
+            Err(MultiproofError::StatefulLeafRegression(3))
+        ));
+        guard.record(key.clone(), 7).unwrap();
+        let _ = guard.record(key, 3).unwrap_err();
+    }
+
+    #[test]
+    fn test_guard_keys_are_independent() {
+        let mut guard = SignStateGuard::new();
+        let a = vec![1u8; 32];
+        let b = vec![2u8; 32];
+        guard.record(a.clone(), 5).unwrap();
+        // another key's consumption record is its own
+        guard.record(b.clone(), 0).unwrap();
+        guard.record(b, 5).unwrap();
+        let _ = guard.record(a, 5).unwrap_err();
+    }
+
+    #[test]
+    fn test_guard_rollback_restores_exactly() {
+        let mut guard = SignStateGuard::new();
+        let key = vec![9u8; 32];
+        guard.record(key.clone(), 3).unwrap();
+        guard.record(key.clone(), 8).unwrap();
+        guard.rollback(&key, 8);
+        // the rolled-back index records again: every trace of it is gone
+        guard.record(key.clone(), 8).unwrap();
+        // entries the key earned before the rollback stay
+        let _ = guard.record(key, 3).unwrap_err();
+    }
+
+    #[test]
+    fn test_guard_rollback_empties_the_key() {
+        let mut guard = SignStateGuard::new();
+        let key = vec![9u8; 32];
+        guard.record(key.clone(), 3).unwrap();
+        guard.rollback(&key, 3);
+        // with the only entry gone, the whole record for the key is gone:
+        // even the regression rule no longer applies
+        guard.record(key.clone(), 0).unwrap();
+        guard.record(key, 3).unwrap();
+    }
+
+    /// the fixed Ed25519 secret key and its public key
+    ///
+    /// The seed is a fixed fixture: Ed25519 derives its keypair purely from
+    /// the 32 seed bytes, so the keypair is the same in every build.
+    fn ed25519_keypair() -> (Multikey, Multikey) {
+        let secret = multi_key::Builder::new_from_seed(Codec::Ed25519Priv, &[0x42u8; 32])
+            .unwrap()
+            .try_build()
+            .unwrap();
+        let public = MultikeyViewBuilder::new(&secret)
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        (secret, public)
+    }
+
+    /// the fixed position context of the verifier tests
+    fn position() -> freshness::PositionContext {
+        freshness::PositionContext {
+            log_genesis_cid: Cid::null(),
+            prev_cid: Cid::null(),
+            seqno: 42,
+            lipmaa_cid: Cid::null(),
+            entry_version: 1,
+            protocol_version: 1,
+            subject: b"verifier-test-subject".to_vec(),
+        }
+    }
+
+    /// build a key-publication statement for the key pair
+    ///
+    /// The proof data is the wire bytes of `ms`; every other attribute is
+    /// fixed. The statement validates at build, which is the same validation
+    /// the verifier re-runs through the transcript constructor.
+    fn key_publication_statement(public: &Multikey, ms: &multi_sig::Multisig) -> Multiproof {
+        let key_wire = Vec::from(public.clone());
+        Builder::new(Codec::EddsaMsig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&Vec::from(ms.clone()))
+            .with_proof_role(1)
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(&key_wire)
+            .with_context(b"verifier-unit")
+            .with_subject(b"verifier-test-subject")
+            .with_freshness(&position().derive_freshness().unwrap())
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap()
+    }
+
+    /// sign the `sign-message` challenge of a proof-free statement
+    ///
+    /// The same flow the prover uses: the statement carries a placeholder
+    /// proof payload while the challenge derives, the secret key signs the
+    /// challenge, and the caller rebuilds the statement around the real
+    /// signature. The placeholder only fills the mandatory attribute slot;
+    /// the transcript binds the proof-free statement.
+    fn sign_statement_challenge(secret: &Multikey, statement: &Multiproof) -> multi_sig::Multisig {
+        let mut transcript = transcript::statement_transcript(statement).unwrap();
+        let mut challenge = [0u8; 32];
+        transcript
+            .challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)
+            .unwrap();
+        MultikeyViewBuilder::new(secret)
+            .sign()
+            .build()
+            .unwrap()
+            .sign(&challenge, false, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn test_key_publication_round_trip_ed25519() {
+        let (secret, public) = ed25519_keypair();
+        let position = position();
+
+        // a placeholder statement derives the challenge
+        let placeholder = Builder::new(Codec::EddsaMsig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(1)
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(&Vec::from(public.clone()))
+            .with_context(b"verifier-unit")
+            .with_subject(b"verifier-test-subject")
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let ms = sign_statement_challenge(&secret, &placeholder);
+
+        // the real statement carries the signed challenge as its proof
+        let statement = key_publication_statement(&public, &ms);
+        let mut guard = SignStateGuard::new();
+        verify_key_publication_pop(&statement, &position, Some(&mut guard)).unwrap();
+        // a stateless key needs no guard
+        verify_key_publication_pop(&statement, &position, None).unwrap();
+    }
+
+    #[test]
+    fn test_key_publication_rejects_a_tampered_proof() {
+        let (secret, public) = ed25519_keypair();
+        let position = position();
+        let placeholder = Builder::new(Codec::EddsaMsig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(1)
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(&Vec::from(public.clone()))
+            .with_context(b"verifier-unit")
+            .with_subject(b"verifier-test-subject")
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let mut ms = sign_statement_challenge(&secret, &placeholder);
+
+        // a flipped signature byte fails the cryptographic verify while
+        // every framing rule still holds: the tampered multisig decodes,
+        // canonically re-encodes, and matches the statement's codecs, so
+        // the failure surface is the signature check alone
+        let sig_attr = ms
+            .attributes
+            .get_mut(&multi_sig::AttrId::SigData)
+            .expect("the signature carried signature data");
+        sig_attr[10] ^= 0x01;
+        let statement = key_publication_statement(&public, &ms);
+        let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
+        assert!(
+            !matches!(err, Error::Multiproof(MultiproofError::RoleMismatch { .. }))
+                && !matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::CodecMismatch { .. })
+                ),
+            "the tampered statement reached the cryptographic verify: {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_role_mismatch() {
+        let (_, public) = ed25519_keypair();
+        let position = position();
+        // an authorization-role statement through the key-publication entry
+        // point rejects with the named role error before any further rule
+        let statement = Builder::new(Codec::EddsaMsig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(0)
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(&Vec::from(public.clone()))
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RoleMismatch {
+                    expected: ProofRole::KeyPublication,
+                    found: ProofRole::Authorization,
+                })
+            ),
+            "expected RoleMismatch, got {err:?}"
+        );
+        // and the reverse direction: a key-publication statement through the
+        // authorization entry point
+        let statement = key_publication_statement(
+            &public,
+            &multi_sig::Builder::new(Codec::EddsaMsig)
+                .with_message_bytes(&[0u8; 32])
+                .with_signature_bytes(&[0u8; 64])
+                .try_build()
+                .unwrap(),
+        );
+        let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RoleMismatch {
+                    expected: ProofRole::Authorization,
+                    found: ProofRole::KeyPublication,
+                })
+            ),
+            "expected RoleMismatch, got {err:?}"
+        );
+    }
+
+    #[cfg(not(feature = "compat"))]
+    #[test]
+    fn test_authorization_rejects_a_classic_codec_without_the_feature() {
+        let (_, public) = ed25519_keypair();
+        let position = position();
+        // the EddsaMsig codec is a compat codec: without the feature the
+        // authorization entry point rejects the statement closed, before
+        // freshness and proof rules run
+        let statement = Builder::new(Codec::EddsaMsig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(0)
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(&Vec::from(public.clone()))
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::EddsaMsig))
+            ),
+            "expected NonPqAuthorization, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_stateful_key_unguarded_fails_closed() {
+        let position = position();
+        let ms = multi_sig::Builder::new(Codec::LamportMerkleBlake3256Sig)
+            .with_message_bytes(&[0u8; 32])
+            .with_signature_bytes(&[0x01, 0x03, 0xAA])
+            .try_build()
+            .unwrap();
+        // a Lamport-Merkle public key wire of the matching codec: no key
+        // parsing happens, the unguarded rejection fires before it
+        let key = multi_key::Builder::new(Codec::LamportMerkleBlake3256Pub)
+            .with_key_bytes(&[0x01u8; 64])
+            .try_build()
+            .unwrap();
+        let key_wire = Vec::from(key);
+        let statement = Builder::new(Codec::LamportMerkleBlake3256Sig)
+            .with_comment("verifier unit statement")
+            .with_proof_data(&Vec::from(ms))
+            .with_proof_role(1)
+            .with_key_algorithm(Codec::LamportMerkleBlake3256Pub)
+            .with_public_key(&key_wire)
+            .with_context(b"verifier-unit")
+            .with_subject(b"verifier-test-subject")
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("lamport-merkle-blake3-256-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+        // no guard at all fails closed before key parsing and crypto
+        let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::StatefulKeyUnguarded(
+                    Codec::LamportMerkleBlake3256Sig
+                ))
+            ),
+            "expected StatefulKeyUnguarded, got {err:?}"
+        );
+    }
+}

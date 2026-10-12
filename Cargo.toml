@@ -47,7 +47,9 @@ thiserror = { version = "2.0" }
 
 [dev-dependencies]
 ciborium = "0.2"
+criterion = "0.8"
 proptest = "1.11"
+rand = "0.10"
 serde_json = "1.0"
 serde_test = "1.0"
 
@@ -62,6 +64,14 @@ path = "tests/kat/freshness.rs"
 [[test]]
 name = "scheme_suite_kat"
 path = "tests/kat/scheme_suite.rs"
+
+[[test]]
+name = "signature_kat"
+path = "tests/kat/signature.rs"
+
+[[bench]]
+name = "verify_cost"
+harness = false
 
 # multi-key 2.3.0 carries the strict XEdDSA signature-component verification
 # this crate builds its XEdDSA proof family on, but multi-key publishes on

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::AttrId;
+use crate::ProofRole;
 use multi_codec::Codec;
 
 /// errors created by this library
@@ -167,6 +168,37 @@ pub enum MultiproofError {
     /// consulted for the authorization role
     #[error("codec {0} is not authorized for the authorization role in this build")]
     NonPqAuthorization(Codec),
+    /// the statement's proof-system codec does not match the codec the proof
+    /// payload carries, or the proof payload does not sign for the key
+    /// algorithm the statement names
+    #[error("statement codec {statement} does not pair with the codec {signature}")]
+    CodecMismatch {
+        /// the proof-system codec of the statement
+        statement: Codec,
+        /// the codec of the proof payload, or of the key the proof must sign for
+        signature: Codec,
+    },
+    /// the entry point verified a different proof-role family than the one
+    /// the statement carries
+    #[error("statement proof role {found} does not match the expected role {expected}")]
+    RoleMismatch {
+        /// the proof role the verification entry point handles
+        expected: ProofRole,
+        /// the proof role the statement carries
+        found: ProofRole,
+    },
+    /// a stateful signature codec reached verification without the
+    /// stateful-key guard the fail-closed rule requires
+    #[error("stateful signature codec {0} requires a SignStateGuard to verify")]
+    StatefulKeyUnguarded(Codec),
+    /// a stateful signature claims a leaf index that the guard already
+    /// consumed, for the same public key in any role
+    #[error("stateful signature leaf index {0} was already consumed")]
+    StatefulLeafReuse(u64),
+    /// a stateful signature claims a leaf index that is not above the last
+    /// index verified for the same public key
+    #[error("stateful signature leaf index {0} is not above the last verified index")]
+    StatefulLeafRegression(u64),
 }
 
 impl MultiproofError {
@@ -194,6 +226,11 @@ impl MultiproofError {
             Self::FreshnessMismatch => "FreshnessMismatch",
             Self::TranscriptModeMismatch { .. } => "TranscriptModeMismatch",
             Self::NonPqAuthorization(_) => "NonPqAuthorization",
+            Self::CodecMismatch { .. } => "CodecMismatch",
+            Self::RoleMismatch { .. } => "RoleMismatch",
+            Self::StatefulKeyUnguarded(_) => "StatefulKeyUnguarded",
+            Self::StatefulLeafReuse(_) => "StatefulLeafReuse",
+            Self::StatefulLeafRegression(_) => "StatefulLeafRegression",
         }
     }
 }
@@ -235,6 +272,34 @@ mod tests {
             AttributesError::InvalidAttributeValue(0xFF).kind(),
             "InvalidAttributeValue"
         );
+        assert_eq!(
+            MultiproofError::CodecMismatch {
+                statement: Codec::EddsaMsig,
+                signature: Codec::MlDsa65Pub,
+            }
+            .kind(),
+            "CodecMismatch"
+        );
+        assert_eq!(
+            MultiproofError::RoleMismatch {
+                expected: ProofRole::KeyPublication,
+                found: ProofRole::Authorization,
+            }
+            .kind(),
+            "RoleMismatch"
+        );
+        assert_eq!(
+            MultiproofError::StatefulKeyUnguarded(Codec::LamportMerkleBlake3256Sig).kind(),
+            "StatefulKeyUnguarded"
+        );
+        assert_eq!(
+            MultiproofError::StatefulLeafReuse(1).kind(),
+            "StatefulLeafReuse"
+        );
+        assert_eq!(
+            MultiproofError::StatefulLeafRegression(1).kind(),
+            "StatefulLeafRegression"
+        );
     }
 
     #[test]
@@ -274,6 +339,22 @@ mod tests {
         };
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::NonPqAuthorization(Codec::EddsaMsig);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::CodecMismatch {
+            statement: Codec::MlDsa65Msig,
+            signature: Codec::MlDsa87Msig,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::RoleMismatch {
+            expected: ProofRole::KeyPublication,
+            found: ProofRole::Authorization,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::StatefulKeyUnguarded(Codec::XmssSha210256Msig);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::StatefulLeafReuse(7);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::StatefulLeafRegression(3);
         assert_ne!(err.to_string(), "");
     }
 

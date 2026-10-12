@@ -121,13 +121,14 @@ impl fmt::Display for ProofRole {
 ///
 /// The varuint decode accepts truncated and overlong encodings; a
 /// statement value counts exactly when its bytes are the canonical
-/// encoding of their value, with no trailing bytes after it.
+/// encoding of their value, with no trailing bytes after it. Shared by the
+/// statement rules and the views that read attribute values.
 ///
 /// # Errors
 ///
 /// Returns [`MultiproofError::InvalidAttribute`] for every encoding that
 /// is not the canonical varuint of its value.
-fn canonical_varuint<T>(
+pub(crate) fn canonical_varuint<T>(
     value: &Vec<u8>,
     id: AttrId,
     reason: &'static str,
@@ -145,12 +146,15 @@ where
 
 /// decode the canonical, complete codec encoding of an attribute value
 ///
+/// Shared by the statement rules and the views that read codec-typed
+/// attribute values.
+///
 /// # Errors
 ///
 /// Returns the multicodec error of an unknown codec, and
 /// [`MultiproofError::InvalidAttribute`] for a valid codec carried in an
 /// encoding that is not its canonical varuint.
-fn canonical_codec(value: &Vec<u8>) -> Result<Codec, Error> {
+pub(crate) fn canonical_codec(value: &Vec<u8>) -> Result<Codec, Error> {
     let (codec, rest) = Codec::try_decode_from(value)?;
     if !rest.is_empty() || Vec::from(codec) != *value {
         return Err(MultiproofError::InvalidAttribute(

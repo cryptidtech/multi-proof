@@ -58,11 +58,50 @@
 //!   alongside the post-quantum defaults
 //! - **`mpcith`** (default): the MPC-in-the-head proof engine
 
+// Pedantic/nursery lints are enabled at the workspace level via
+// `[lints.clippy]` in Cargo.toml. The following allows suppress stylistic
+// lints that would require large-scale churn for minimal security benefit.
+#![allow(
+    clippy::doc_markdown,
+    clippy::elidable_lifetime_names,
+    clippy::use_self,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::semicolon_if_nothing_returned,
+    clippy::or_fun_call,
+    clippy::missing_const_for_fn,
+    clippy::multiple_crate_versions,
+    clippy::too_many_lines,
+    clippy::option_if_let_else,
+    clippy::single_match_else,
+    clippy::uninlined_format_args,
+    clippy::cast_possible_truncation,
+    clippy::redundant_pub_crate,
+    clippy::redundant_clone,
+    clippy::items_after_statements,
+    clippy::if_not_else,
+    clippy::explicit_iter_loop,
+    clippy::enum_glob_use,
+    clippy::branches_sharing_code,
+    clippy::too_long_first_doc_paragraph,
+    clippy::useless_let_if_seq,
+    clippy::large_stack_frames,
+    clippy::match_same_arms,
+    clippy::similar_names,
+    clippy::single_char_pattern,
+    clippy::needless_pass_by_value
+)]
+
 mod attribute;
 mod builder;
 mod error;
 mod multiproof;
 mod role;
+
+/// Typed views over Multiproofs
+pub mod views;
 
 /// Errors produced by this library
 pub use error::{AttributesError, Error, MultiproofError};
@@ -75,6 +114,12 @@ pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX}
 
 /// Multiproof builder
 pub use builder::Builder;
+
+/// Typed view traits over Multiproofs
+pub use views::{AttrView, DataView, PROOF_CODECS, StatementView};
+
+/// Typed view builder over Multiproofs
+pub use views::builder::{AttrKind, DataKind, StatementKind, Unselected, ViewBuilder, ViewKind};
 
 /// Multiproof type and functions
 pub use multiproof::{

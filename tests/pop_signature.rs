@@ -437,19 +437,24 @@ fn test_prover_rejects_gate_pending_suite() {
     );
 }
 
-/// an active suite whose proof system is not the signature family fails
-/// closed at the signature-family prover
+/// an active suite outside the signature family belongs to its own proof
+/// family: the shared prover routes the call there, and the family's rules
+/// reject a key their pairing does not admit — the `XEdDSA` suite's prover
+/// rejects an Ed25519 secret as a codec mismatch, not an unsupported codec
 #[test]
-fn test_prover_rejects_non_signature_suite() {
+fn test_prover_routes_a_non_signature_suite_to_its_family() {
     let err =
         create_key_publication_pop(&ed25519_secret(), "xeddsa-x25519-v1", CONTEXT, &position())
-            .expect_err("a non-signature suite fails closed");
+            .expect_err("an Ed25519 secret fails the XEdDSA pairing");
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::UnsupportedProofCodec(Codec::XeddsaMsig))
+            Error::Multiproof(MultiproofError::CodecMismatch {
+                statement: Codec::XeddsaMsig,
+                signature: Codec::Ed25519Pub,
+            })
         ),
-        "expected UnsupportedProofCodec, got {err:?}"
+        "expected CodecMismatch, got {err:?}"
     );
 }
 

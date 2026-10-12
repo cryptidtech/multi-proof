@@ -8,9 +8,9 @@
 //! [`create_authorization_pop`] builds an authorization statement. Both
 //! share one flow:
 //!
-//! 1. the scheme suite resolves through the registry to an active signature
-//!    suite, and an unknown or gate-pending suite fails closed before any
-//!    signature work;
+//! 1. the scheme suite resolves through the registry to an active suite,
+//!    and an unknown or gate-pending suite fails closed before any proof
+//!    work;
 //! 2. the authorization role additionally consults the build's codec
 //!    allowlist, so the prover never emits a statement this build cannot
 //!    verify;
@@ -33,7 +33,9 @@
 
 use crate::error::MultiproofError;
 use crate::freshness::PositionContext;
-use crate::{Builder, Error, Multiproof, ProofRole, allowlist, registry, signature, transcript};
+use crate::{
+    Builder, Error, Multiproof, ProofRole, allowlist, registry, signature, transcript, xeddsa,
+};
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
@@ -135,16 +137,21 @@ fn create_pop(
     let proof_codec = row
         .proof_codec
         .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.to_string()))?;
-    // the signature family owns the codecs it signs for; another family's
-    // active suite (the XEdDSA suite) holds its own prover
-    if !signature::is_signature_codec(proof_codec) {
-        return Err(MultiproofError::UnsupportedProofCodec(proof_codec).into());
-    }
 
-    // the authorization role consults the build's allowlist, so the prover
-    // never emits a statement this build cannot verify
+    // the authorization role consults the build's allowlist before any
+    // family work starts, so the prover never emits a statement this build
+    // cannot verify
     if role == ProofRole::Authorization {
         allowlist::authorize_authorization_role(proof_codec)?;
+    }
+
+    // each family owns the codecs it signs for: the XEdDSA suite holds its
+    // own prover, the rest belong to the signature family
+    if xeddsa::is_xeddsa_codec(proof_codec) {
+        return xeddsa::create_pop(secret_key, suite, context, position);
+    }
+    if !signature::is_signature_codec(proof_codec) {
+        return Err(MultiproofError::UnsupportedProofCodec(proof_codec).into());
     }
 
     // the statement speaks for the public key the secret key derives, and

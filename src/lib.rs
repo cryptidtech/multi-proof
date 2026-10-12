@@ -116,6 +116,9 @@ mod role;
 /// The signature proof family framing and stateful-key rules
 pub mod signature;
 
+/// The XEdDSA proof family framing and point rules
+pub mod xeddsa;
+
 /// Canonical statement framings absorbed by the protocol transcript
 pub mod statement;
 

@@ -14,8 +14,8 @@
 //! Both entry points run the full statement rules first — the transcript
 //! constructor validates every rule, the registry pairing, the per-suite
 //! cap, and the active transcript mode — then derive the `sign-message`
-//! challenge from the statement transcript and hand the statement to the
-//! signature family for the proof rules.
+//! challenge from the statement transcript and hand the statement to its
+//! proof family for the proof rules.
 //!
 //! ## The stateful-key guard
 //!
@@ -39,8 +39,9 @@
 
 use crate::error::MultiproofError;
 use crate::{
-    Error, Multiproof, ProofRole, ViewBuilder, allowlist, freshness, signature, transcript,
+    Error, Multiproof, ProofRole, ViewBuilder, allowlist, freshness, signature, transcript, xeddsa,
 };
+use multi_transcript::Multitranscript;
 use multi_util::CodecInfo;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,7 +110,7 @@ pub fn verify_authorization_pop(
 /// authorization allowlist for the authorization role, the position
 /// freshness, the statement transcript (which validates the full statement
 /// and absorbs the fourteen protocol steps), and the proof rules of the
-/// signature family.
+/// statement's proof family.
 fn verify_statement(
     mp: &Multiproof,
     expected: ProofRole,
@@ -136,11 +137,40 @@ fn verify_statement(
     // the transcript validates the whole statement and absorbs the fourteen
     // protocol steps over the proof-free statement
     let mut transcript = transcript::statement_transcript(mp)?;
-    let mut challenge = [0u8; 32];
-    transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
+
+    // the `sign-message` challenge derives over that absorb history,
+    // specialized where the statement's proof family defines its steps
+    let challenge = challenge_of(mp, &mut transcript)?;
 
     // the proof rules bind the statement's proof payload to that challenge
-    signature::verify(mp, &challenge, guard)
+    if xeddsa::is_xeddsa_codec(mp.codec()) {
+        xeddsa::verify(mp, &challenge)
+    } else {
+        signature::verify(mp, &challenge, guard)
+    }
+}
+
+/// the `sign-message` challenge of a statement
+///
+/// The base transcript absorbs the fourteen protocol steps; the XEdDSA
+/// family absorbs its two key-point specialization steps after them, so the
+/// transcript binds the statement's key in both its Montgomery and Edwards
+/// forms. Each derivation replays the absorb history of
+/// [`transcript::statement_transcript`]'s result, which binds the
+/// proof-free statement.
+///
+/// # Errors
+///
+/// Reports the statement-rule errors of the base transcript constructor,
+/// the point-validation errors of the family's lift, and the transparent
+/// multitranscript error of a failed squeeze.
+fn challenge_of(mp: &Multiproof, transcript: &mut Multitranscript) -> Result<[u8; 32], Error> {
+    if xeddsa::is_xeddsa_codec(mp.codec()) {
+        xeddsa::absorb_specialization(transcript, mp)?;
+    }
+    let mut challenge = [0u8; 32];
+    transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
+    Ok(challenge)
 }
 
 /// the stateful-key guard of signature-family verification

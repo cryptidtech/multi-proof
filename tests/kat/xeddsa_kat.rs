@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `XEdDSA` known-answer vectors
+//!
+//! The key-publication prover builds an `XEdDSA` statement from the fixed
+//! RFC 7748 Alice fixture, derives the family's `sign-message` challenge,
+//! and signs it with a fresh nonce. The committed row pins the facts that
+//! do not depend on that nonce: the Montgomery `u` coordinate the
+//! statement publishes, the canonical sign-zero Edwards form the verifier
+//! lifts from it, the `sign-message` challenge, and one representative
+//! statement wire. The signature inside that wire is a generation-time
+//! artifact: every run draws a fresh nonce, so unlike the deterministic
+//! signature codecs no row pins its payload bytes.
+//!
+//! The transcript mode is a build configuration: the blake3 and Keccak
+//! defaults and the SHA2-256 and SHAKE256 `fips` mode derive different
+//! challenges, and the Montgomery and Edwards key forms the transcript
+//! binds are themselves challenge inputs, so a statement verifies only in
+//! the mode it was built in. One committed table per mode serves its
+//! configuration, and the `fips` feature selects which table compiles.
+//!
+//! The verification is checked twice, independently of the library. An
+//! absorb replay walks the documented family history — the fourteen base
+//! statement steps, the two key-point steps, the squeeze — and the
+//! published `R || s` body must satisfy `s*B == R + H(R||A||M)*A_ed` over
+//! the lifted point, with `M` the committed challenge.
+
+use curve25519_dalek::{
+    edwards::{CompressedEdwardsY, EdwardsPoint},
+    montgomery::MontgomeryPoint,
+    scalar::Scalar,
+};
+use multi_codec::Codec;
+use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
+use multi_proof::freshness::PositionContext;
+use multi_proof::{
+    AttrId, Multiproof, create_key_publication_pop, transcript, verify_key_publication_pop, xeddsa,
+};
+use multi_sig::{Multisig, ViewBuilder as MultisigViewBuilder};
+use multi_trait::{Null as _, TryDecodeFrom};
+use multi_util::CodecInfo as _;
+use sha2::{Digest, Sha512};
+
+/// the application context the committed statements publish into
+const CONTEXT: &[u8] = b"kat-xeddsa-context";
+
+/// the registered `XEdDSA` suite of the committed vectors
+const SUITE: &str = "xeddsa-x25519-v1";
+
+/// the RFC 7748 Alice private key, the committed fixture
+const ALICE_SEED: [u8; 32] = [
+    0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45,
+    0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a,
+];
+
+/// the RFC 7748 Alice public coordinate, the independent ladder-output
+/// expectation the committed row must reproduce
+const ALICE_U: [u8; 32] = [
+    0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a,
+    0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
+];
+
+/// one committed known answer: the representative statement wire, the
+/// Montgomery `u` coordinate, the compressed sign-zero Edwards form, and
+/// the sign-message challenge, all hex
+type Row = (&'static str, &'static str, &'static str, &'static str);
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder =
+        multi_hash::Builder::new(Codec::Sha2256).expect("a sha2-256 multihash builder opens");
+    builder.update(data);
+    builder.try_build().expect("a sha2-256 multihash builds")
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::Multiproof)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .expect("a fixed cid builds")
+}
+
+/// the fixed position context of the committed vectors: real genesis and
+/// predecessor CIDs, a non-lipmaa position, and a fixed subject
+fn position() -> PositionContext {
+    PositionContext {
+        log_genesis_cid: fixed_cid(b"kat-xeddsa genesis entry"),
+        prev_cid: fixed_cid(b"kat-xeddsa previous entry"),
+        seqno: 42,
+        lipmaa_cid: multi_cid::Cid::null(),
+        entry_version: 1,
+        protocol_version: 1,
+        subject: b"kat-xeddsa-subject".to_vec(),
+    }
+}
+
+/// the committed fixture: the RFC 7748 Alice X25519 key pair
+fn alice_secret() -> Multikey {
+    MultikeyBuilder::new(Codec::X25519Priv)
+        .with_key_bytes(&ALICE_SEED)
+        .try_build()
+        .expect("the fixed secret key builds")
+}
+
+/// the bytes of a hex string from the committed tables
+fn decode_hex(value: &'static str) -> Vec<u8> {
+    (0..value.len())
+        .step_by(2)
+        .map(|start| {
+            u8::from_str_radix(&value[start..start + 2], 16).expect("the tables carry hex")
+        })
+        .collect()
+}
+
+/// a committed 32-byte row value as an array
+fn row_bytes(value: &'static str) -> [u8; 32] {
+    decode_hex(value)
+        .try_into()
+        .expect("the committed row value is 32 bytes")
+}
+
+/// the canonical sign-zero Edwards lift of a committed coordinate, through
+/// the dalek primitives this target trusts
+fn lift(u: &[u8; 32]) -> EdwardsPoint {
+    MontgomeryPoint(*u)
+        .to_edwards(0)
+        .expect("the committed coordinate lifts")
+}
+
+/// the committed table in the default mode, blake3 relay pin hash over the
+/// Keccak-f1600 duplex
+#[cfg(not(feature = "fips"))]
+mod kat {
+    use super::Row;
+    pub const XEDDSA: Row = (
+        "b0a6c006b2a6c0060009004ab924b2a6c00600010040d82857a7d1c94f0787194442c39f535d87c67614d0d7928531c49bddcddc042692952eca3351dd11c5e76f688f9b7a2fb7b9ccf68735f2020b175a8843c165030101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e74657874082001126494eaacc5fa43403e7a18393998b5824fa71aef405c9af9412f3d0c4d0809107865646473612d7832353531392d76310b0100",
+        "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
+        "1cfd769c71878d7533df7f534029d580faaf6ac89f5add9003d583eccd2ec411",
+    );
+}
+
+/// the committed table in the `fips` mode, SHA2-256 relay pin hash over
+/// the SHAKE256 duplex
+#[cfg(feature = "fips")]
+mod kat {
+    use super::Row;
+    pub const XEDDSA: Row = (
+        "b0a6c006b2a6c0060009004ab924b2a6c00600010040b88c482c54ca62f663bf9100c1055ba58c51bd8d6eb73a11291080aca4ab388bd592a48cb789bbd8eb0266c048e1358d38bd1dab23cb8621dc1e056d72e512020101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e74657874082001126494eaacc5fa43403e7a18393998b5824fa71aef405c9af9412f3d0c4d0809107865646473612d7832353531392d76310b0101",
+        "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
+        "28e6e16732d9ad2898b51582db1d7bf52c86b84ea55886b44de7a8783fbf1ef4",
+    );
+}
+
+/// the committed rows, in fixture order
+const TABLE: [(&str, Row); 1] = [("XEDDSA", kat::XEDDSA)];
+
+/// the prover run reproduces the committed facts: the published coordinate
+/// is the RFC 7748 ladder output, an independent lift of that coordinate
+/// reproduces the committed sign-zero Edwards form, and the family
+/// challenge reproduces through both the library derivation and a replay
+/// of the documented absorb history
+#[test]
+fn test_row_reproduces_the_committed_facts() {
+    let (name, row) = TABLE[0];
+    let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
+        .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
+
+    // the statement publishes the committed Montgomery coordinate
+    let u = statement_u(&pop.proof);
+    assert_eq!(
+        u,
+        row_bytes(row.1),
+        "{name}: the published Montgomery coordinate drifts"
+    );
+    assert_eq!(
+        u, ALICE_U,
+        "{name}: the fixed RFC 7748 ladder output drifts"
+    );
+
+    // an independent lift reproduces the committed sign-zero Edwards form
+    let a_ed = lift(&u);
+    assert_eq!(
+        a_ed.compress().to_bytes(),
+        row_bytes(row.2),
+        "{name}: the sign-zero Edwards form drifts"
+    );
+
+    // the family challenge: the library derivation and the replayed absorb
+    // history must both reproduce the committed value
+    let mut ts =
+        transcript::statement_transcript(&pop.proof).expect("a statement transcript opens");
+    ts.append_label(b"montgomery-public-key", &u);
+    ts.append_label(b"edwards-public-key", &a_ed.compress().to_bytes());
+    let mut replayed = [0u8; 32];
+    ts.challenge_bytes(b"sign-message", &mut replayed)
+        .expect("the sign-message challenge derives");
+    assert_eq!(
+        replayed,
+        row_bytes(row.3),
+        "{name}: the replayed family challenge drifts"
+    );
+    assert_eq!(xeddsa::sign_message(&pop.proof).unwrap(), replayed);
+}
+
+/// the committed representative statement wire decodes and verifies as a
+/// valid key-publication statement against the committed position
+#[test]
+fn test_committed_statement_verifies() {
+    let (name, row) = TABLE[0];
+    let wire = decode_hex(row.0);
+    let (statement, rest) = Multiproof::try_decode_from(wire.as_slice())
+        .expect("the committed statement wire decodes as a Multiproof");
+    assert!(
+        rest.is_empty(),
+        "{name}: the committed statement wire decodes completely"
+    );
+    verify_key_publication_pop(&statement, &position(), None)
+        .expect("the committed statement verifies");
+}
+
+/// the committed signature body satisfies the verification equation
+/// `s*B == R + H(R||A||M)*A_ed` over the lifted point, with `M` the
+/// committed challenge, checked with dalek arithmetic only
+#[test]
+fn test_committed_signature_satisfies_the_verification_equation() {
+    let (name, row) = TABLE[0];
+    let wire = decode_hex(row.0);
+    let (statement, rest) = Multiproof::try_decode_from(wire.as_slice())
+        .expect("the committed statement wire decodes as a Multiproof");
+    assert!(
+        rest.is_empty(),
+        "{name}: the statement wire decodes completely"
+    );
+
+    // the committed payload decodes to a 64-byte R || s body
+    let attr = statement
+        .attributes
+        .get(&AttrId::ProofData)
+        .expect("the statement carries its proof payload");
+    let (ms, rest) = Multisig::try_decode_from(attr.as_slice())
+        .expect("the committed payload decodes as a Multisig");
+    assert!(
+        rest.is_empty(),
+        "{name}: the committed payload decodes completely"
+    );
+    assert_eq!(ms.codec(), Codec::XeddsaMsig);
+    let sig = MultisigViewBuilder::new(&ms)
+        .data()
+        .build()
+        .expect("the signature data view opens")
+        .sig_bytes()
+        .expect("the signature body reads");
+    assert_eq!(sig.len(), 64, "{name}: the signature body is R || s");
+
+    // both components are canonical forms: R decompresses and s reduces
+    let (r_bytes, s_bytes) = sig.split_at(32);
+    let r = CompressedEdwardsY(r_bytes.try_into().expect("R is 32 bytes"))
+        .decompress()
+        .unwrap_or_else(|| panic!("{name}: the committed R decompresses"));
+    let s = Scalar::from_canonical_bytes(s_bytes.try_into().expect("s is 32 bytes")).unwrap();
+
+    // the equation runs over the independent lift and the committed
+    // challenge as the signed message
+    let a_ed = lift(&row_bytes(row.1));
+    let message = decode_hex(row.3);
+    let k = Scalar::from_hash(
+        Sha512::default()
+            .chain_update(r_bytes)
+            .chain_update(a_ed.compress().as_bytes())
+            .chain_update(&message),
+    );
+    let lhs = EdwardsPoint::mul_base(&s);
+    let rhs = r + k * a_ed;
+    assert_eq!(
+        lhs.compress(),
+        rhs.compress(),
+        "{name}: the verification equation fails"
+    );
+}
+
+/// the family specialization changes the challenge: the base transcript
+/// alone derives a different sign-message value than the committed one
+#[test]
+fn test_family_challenge_diverges_from_base() {
+    let (name, row) = TABLE[0];
+    let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
+        .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
+
+    let mut base =
+        transcript::statement_transcript(&pop.proof).expect("a statement transcript opens");
+    let mut base_challenge = [0u8; 32];
+    base.challenge_bytes(b"sign-message", &mut base_challenge)
+        .expect("the base challenge derives");
+    assert_ne!(
+        base_challenge,
+        row_bytes(row.3),
+        "{name}: the base transcript alone matches the family challenge"
+    );
+}
+
+/// the Montgomery `u` coordinate of a statement's public-key attribute
+fn statement_u(mp: &Multiproof) -> [u8; 32] {
+    let key = mp
+        .attributes
+        .get(&AttrId::PublicKey)
+        .expect("a statement carries its public key");
+    let (wk, rest) = Multikey::try_decode_from(key.as_slice())
+        .expect("the public key attribute decodes as a Multikey");
+    assert!(
+        rest.is_empty(),
+        "the public key attribute decodes completely"
+    );
+    let bytes = MultikeyViewBuilder::new(&wk)
+        .data()
+        .build()
+        .expect("the key data view opens")
+        .key_bytes()
+        .expect("the key bytes read");
+    bytes.as_slice().try_into().expect("the key is 32 bytes")
+}

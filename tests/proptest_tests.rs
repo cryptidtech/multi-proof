@@ -86,8 +86,7 @@ proptest! {
         proof in proof_payload(),
         freshness in freshness_value(),
         role_name in short_lowers(),
-        suite_name in short_lowers(),
-        mode in prop::sample::select(vec![TranscriptMode::Keccak, TranscriptMode::Shake256]),
+        algorithm_name in short_lowers(),
         key_pair in key_pair_option(),
         (subject, context, purpose) in extras(),
     ) {
@@ -97,11 +96,15 @@ proptest! {
             .with_proof_role(SITE_LOCAL_ID + 7)
             .with_role_name(&role_name)
             .with_freshness(&freshness)
-            .with_transcript_mode(mode);
+            .with_transcript_mode(TranscriptMode::ACTIVE);
         if codec == Codec::Identity {
-            builder = builder.with_algorithm_name(&suite_name);
+            builder = builder.with_algorithm_name(&algorithm_name);
         } else {
-            builder = builder.with_scheme_suite(&suite_name);
+            builder = builder.with_scheme_suite(
+                multi_proof::registry::suite_for_proof_codec(codec)
+                    .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                    .suite,
+            );
         }
         if let Some(subject) = subject {
             builder = builder.with_subject(&subject);
@@ -143,7 +146,7 @@ proptest! {
             .with_proof_data(&proof)
             .with_proof_role(0)
             .with_freshness(&freshness)
-            .with_scheme_suite("suite-v1")
+            .with_scheme_suite("eddsa-msig-v1")
             .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
@@ -171,7 +174,7 @@ proptest! {
             .with_proof_data(&[0x42u8; 16])
             .with_proof_role(id)
             .with_freshness(&[0u8; 32])
-            .with_scheme_suite("suite-v1")
+            .with_scheme_suite("eddsa-msig-v1")
             .with_transcript_mode(TranscriptMode::ACTIVE);
         if id >= SITE_LOCAL_ID {
             builder = builder.with_role_name(&role_name);

@@ -4,7 +4,6 @@
 
 use multi_codec::Codec;
 use multi_proof::{AttrId, Builder, Multiproof};
-use multi_sig::SIG_CODECS;
 use multi_trait::{Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::CodecInfo;
@@ -34,15 +33,21 @@ fn authorization(codec: Codec, comment: &str) -> Builder {
         .with_proof_data(&[0x42u8; 64])
         .with_proof_role(0)
         .with_freshness(&freshness)
-        .with_scheme_suite("suite-v1")
+        .with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        )
         .with_transcript_mode(TranscriptMode::ACTIVE)
 }
 
-/// Every built-in proof-system codec roundtrips through the wire format
-/// losslessly: identical after decode, and byte-identical when re-encoded.
+/// Every proof-system codec of the statement protocol roundtrips through
+/// the wire format losslessly: identical after decode, and byte-identical
+/// when re-encoded. Signature codecs outside the registry, such as the
+/// BLS12-381 G1 one, cannot carry a statement and stay outside this loop.
 #[test]
 fn test_all_proof_codecs_wire_roundtrip() {
-    for codec in SIG_CODECS {
+    for codec in multi_proof::PROOF_CODECS {
         let mp = authorization(codec, "roundtrip").try_build().unwrap();
         assert_eq!(mp.codec(), codec);
 

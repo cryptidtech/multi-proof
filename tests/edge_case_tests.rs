@@ -6,7 +6,7 @@ use multi_codec::Codec;
 use multi_key::mk::SIGIL as MULTIKEY_SIGIL;
 use multi_proof::{
     AttrId, AttributesError, Builder, Error, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof,
-    MultiproofError, SIGIL,
+    MultiproofError, ROLE_SITE_LOCAL_BASE, SIGIL,
 };
 use multi_trait::{EncodeInto, Null};
 use multi_util::{Varbytes, Varuint};
@@ -67,7 +67,11 @@ fn authorization(codec: Codec) -> Builder {
         .with_proof_data(&[0x42u8; 64])
         .with_proof_role(0)
         .with_freshness(&freshness)
-        .with_scheme_suite("suite-v1")
+        .with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        )
         .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
 }
 
@@ -233,14 +237,22 @@ fn test_attribute_value_insufficient_data_rejected() {
 /// Two large attribute values push the container past the total decoded
 /// size cap; the decode of the real container is rejected at the second
 /// attribute instead of finishing.
+///
+/// The container is site-local: a protocol-role statement would hit the
+/// per-suite proof cap at build time first, and the container rule under
+/// test is the decode-size accounting of the wire itself.
 #[test]
 fn test_total_decoded_size_cap_rejected() {
     let half = vec![0xA5u8; 8 * 1024 * 1024];
     let spill = vec![0x5Au8; 8 * 1024 * 1024 + 1024];
 
-    let mp = authorization(Codec::EddsaMsig)
+    let mp = Builder::new(Codec::Identity)
         .with_proof_data(&half)
+        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
+        .with_role_name("site")
+        .with_algorithm_name("total-size-cap")
         .with_attribute(AttrId::Context, &spill)
+        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
     let wire: Vec<u8> = mp.into();

@@ -62,7 +62,8 @@ impl Builder {
     ///
     /// The proof-data attribute is mandatory on every statement and must not
     /// be empty. Its per-suite size cap is enforced against the scheme-suite
-    /// registry once a proof family produces the payload.
+    /// registry by statement validation, so `try_build` and every decode
+    /// path reject an oversize payload.
     #[must_use]
     pub fn with_proof_data(self, data: &(impl AsRef<[u8]> + ?Sized)) -> Self {
         self.with_attribute(AttrId::ProofData, data)
@@ -273,7 +274,7 @@ mod tests {
             .with_freshness(&freshness)
             .with_scheme_suite("xeddsa-x25519-v1")
             .with_algorithm_name("site-local")
-            .with_transcript_mode(TranscriptMode::Keccak)
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -293,7 +294,7 @@ mod tests {
         );
         assert_eq!(
             mp.attributes.get(&AttrId::TranscriptMode).unwrap(),
-            &Vec::from(Varuint(TranscriptMode::Keccak.as_u8()))
+            &Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8()))
         );
         assert_eq!(
             mp.attributes.get(&AttrId::Freshness).unwrap().as_slice(),

@@ -226,7 +226,7 @@ fn decoded_site_local_proof(name: &str) -> Multiproof {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
         .with_algorithm_name(name)
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
     let bytes: Vec<u8> = built.into();
@@ -240,7 +240,7 @@ fn test_site_local_builder_stamps_attributes() {
         .with_proof_role(ROLE_SITE_LOCAL_BASE)
         .with_role_name("site")
         .with_algorithm_name("my-protocol")
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_eq!(built.codec(), Codec::Identity);
@@ -427,35 +427,25 @@ fn test_site_local_fallthrough_per_kind() {
     );
 }
 
-/// Test that a statement whose proof-system codec is not a built-in one
-/// rejects through dispatch even when a factory serves a different codec.
+/// Test that a proof-system codec outside the registry cannot produce a
+/// statement: the registry pairing rejects the codec at build time —
+/// fail-closed — so no container of the codec ever reaches view dispatch.
 #[test]
 fn test_unregistered_codec_rejected() {
     let codec = Codec::Bls12381G1Msig;
-    let mp = Builder::new(codec)
+    let err = Builder::new(codec)
         .with_proof_data(&[0x5Au8; 32])
         .with_proof_role(0)
         .with_freshness(&[0x0Du8; 32])
         .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
-        .unwrap();
-
-    let err = ViewBuilder::new(&mp).attr().build().err().unwrap();
-    assert_unsupported_proof_codec(&err, codec);
-    let err = ViewBuilder::new(&mp).data().build().err().unwrap();
-    assert_unsupported_proof_codec(&err, codec);
-    let err = ViewBuilder::new(&mp).statement().build().err().unwrap();
-    assert_unsupported_proof_codec(&err, codec);
-
-    // a factory registered for `Codec::Identity` never serves this codec
-    let err = ViewBuilder::new(&mp)
-        .attr()
-        .with_local_codec(Codec::Identity, attr_factory)
-        .build()
         .err()
         .unwrap();
-    assert_unsupported_proof_codec(&err, codec);
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::UnsupportedSuite(_))),
+        "unexpected error: {err:?}"
+    );
 }
 
 /// Test that a repeat `with_local_codec` call for the same kind and codec

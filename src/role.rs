@@ -171,7 +171,15 @@ pub(crate) fn canonical_codec(value: &Vec<u8>) -> Result<Codec, Error> {
 /// Enforces the cross-attribute statement rules in the order the rules
 /// bind: the proof payload first, then the proof role and its paired
 /// role-name, then per-attribute value rules, then the mandatory and
-/// codec-conditional attribute sets, and the transcript mode last.
+/// codec-conditional attribute sets, then the registry pairing of the
+/// scheme suite with the proof codec and its per-suite proof cap, and the
+/// transcript mode last.
+///
+/// The registry pairing does not consult the authorization-role allowlist:
+/// a statement whose proof codec is a compat signature codec still builds
+/// and transcribes in a PQ-only build, and a verifier separately consults
+/// [`crate::allowlist::authorize_authorization_role`] before trusting an
+/// authorization statement.
 pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
     let attributes = &mp.attributes;
 
@@ -286,6 +294,34 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
         return Err(MultiproofError::InvalidSchemeSuite.into());
     }
 
+    // a non-identity statement pairs its scheme suite with the registry:
+    // the suite must be registered and past its proof gate, its proof
+    // codec must be the statement's codec, and the proof payload must fit
+    // the suite cap; the checks run fail-closed in this order, so an
+    // unknown or gate-pending suite rejects before any codec comparison
+    if mp.codec() != Codec::Identity {
+        let suite_value = attributes
+            .get(&AttrId::SchemeSuite)
+            .ok_or(MultiproofError::MissingAttribute(AttrId::SchemeSuite))?;
+        let suite = String::from_utf8(suite_value.clone())?;
+        let row = crate::registry::suite_for_name(&suite)
+            .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.clone()))?;
+        if matches!(row.status, crate::registry::SuiteStatus::GatePending) {
+            return Err(MultiproofError::UnsupportedSuite(suite).into());
+        }
+        if row.proof_codec != Some(mp.codec()) {
+            return Err(MultiproofError::UnknownSchemeSuite(suite).into());
+        }
+        let proof_size = attributes.get(&AttrId::ProofData).map_or(0, Vec::len);
+        if row.cap != crate::registry::CAP_UNSET && proof_size > row.cap {
+            return Err(MultiproofError::ProofTooLarge {
+                size: proof_size,
+                max: row.cap,
+            }
+            .into());
+        }
+    }
+
     // a present algorithm-name attribute is valid UTF-8; emptiness and
     // length stay unbounded, mirroring the multi-key custom-key handling
     if let Some(name) = attributes.get(&AttrId::AlgorithmName) {
@@ -293,14 +329,23 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
     }
 
     // every statement binds a transcript mode; the mode byte is the
-    // canonical varuint encoding of a known sponge mode, and an unknown or
+    // canonical varuint encoding of a known sponge mode, an unknown or
     // non-canonical encoding surfaces as the named attribute error or the
-    // transparent multitranscript error
+    // transparent multitranscript error, and a known mode other than the
+    // active mode of this build rejects as a mode mismatch, since every
+    // derived challenge diverges between the two modes
     match attributes.get(&AttrId::TranscriptMode) {
         Some(value) => {
             let mode =
                 canonical_varuint::<u8>(value, AttrId::TranscriptMode, "not a canonical varuint")?;
-            TranscriptMode::try_from(mode.to_inner())?;
+            let mode = TranscriptMode::try_from(mode.to_inner())?;
+            if mode != TranscriptMode::ACTIVE {
+                return Err(MultiproofError::TranscriptModeMismatch {
+                    claimed: mode.as_u8(),
+                    active: TranscriptMode::ACTIVE.as_u8(),
+                }
+                .into());
+            }
         }
         None => return Err(MultiproofError::MissingAttribute(AttrId::TranscriptMode).into()),
     }

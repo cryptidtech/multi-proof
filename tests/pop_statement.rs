@@ -21,7 +21,7 @@ fn authorization() -> Builder {
         .with_proof_data(&[0x42u8; 16])
         .with_proof_role(0)
         .with_freshness(&freshness)
-        .with_scheme_suite("suite-v1")
+        .with_scheme_suite("eddsa-msig-v1")
         .with_transcript_mode(TranscriptMode::ACTIVE)
 }
 
@@ -152,7 +152,8 @@ fn statement_rule_rows() -> Vec<Row> {
             None,
             MultiproofError::MissingAttribute(AttrId::AlgorithmName).into(),
         ),
-        // the transcript mode is mandatory and binds to 0 or 1
+        // the transcript mode is mandatory and must bind the active mode
+        // of this build
         (
             auth,
             AttrId::TranscriptMode,
@@ -282,16 +283,10 @@ fn test_mandatory_rule_table() {
 }
 
 /// The scheme-suite value rules: the string is non-empty lowercase ASCII of
-/// at most 64 bytes, exactly at the cap is valid, and one over rejects.
+/// at most 64 bytes; shape-valid names outside the registry fail closed at
+/// the pairing step.
 #[test]
 fn test_scheme_suite_value_rules() {
-    // a valid suite builds, empty, uppercase, non-ASCII, and over-cap ones
-    // reject with the named variant
-    authorization()
-        .with_scheme_suite("suite-with-dashes.v9")
-        .try_build()
-        .unwrap();
-
     let over_cap = "s".repeat(65);
     let bad: [&str; 4] = ["", "Suite", "suïte", over_cap.as_str()];
     for suite in bad {
@@ -305,11 +300,18 @@ fn test_scheme_suite_value_rules() {
         );
     }
 
+    // a shape-valid name of exactly the length cap that the registry does
+    // not hold passes the shape rules and fails closed at the pairing
     let at_cap = "s".repeat(64);
-    authorization()
+    let err = authorization()
         .with_scheme_suite(&at_cap)
         .try_build()
+        .err()
         .unwrap();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::UnsupportedSuite(_))),
+        "unexpected error: {err:?}"
+    );
 
     // the error is the named variant on the decode path too
     let mut tampered = authorization().try_build().unwrap();
@@ -325,23 +327,24 @@ fn test_scheme_suite_value_rules() {
     );
 }
 
-/// Both transcript-mode values are legal statement contents: the mode
-/// identifies the sponge the statement was built under, and 0 and 1 both
-/// build and decode.
+/// The statement transcript mode binds the active mode of the running
+/// build: the mode id builds, decodes, and validates only as the mode this
+/// library runs, and the wire bytes carry that id.
 #[test]
 fn test_transcript_mode_values() {
-    for mode in [TranscriptMode::Keccak, TranscriptMode::Shake256] {
-        let mp = authorization()
-            .with_transcript_mode(mode)
-            .try_build()
-            .unwrap();
-        mp.validate_statement().unwrap();
+    let mp = authorization()
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .try_build()
+        .unwrap();
+    mp.validate_statement().unwrap();
 
-        let bytes: Vec<u8> = mp.into();
-        let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
-        let value = decoded.attributes.get(&AttrId::TranscriptMode).unwrap();
-        assert_eq!(value.as_slice(), &Vec::from(Varuint(mode.as_u8())));
-    }
+    let bytes: Vec<u8> = mp.into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    let value = decoded.attributes.get(&AttrId::TranscriptMode).unwrap();
+    assert_eq!(
+        value.as_slice(),
+        &Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8()))
+    );
 
     // the null container is the zero placeholder, not a statement: the
     // statement method reports its missing proof payload while the wire

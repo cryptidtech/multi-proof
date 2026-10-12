@@ -94,11 +94,30 @@
     clippy::needless_pass_by_value
 )]
 
+/// Codec allowlists with their predicates and the authorization policy
+pub mod allowlist;
+
 mod attribute;
+
 mod builder;
+
 mod error;
+
+/// Position-derived freshness derivation for publication entries
+pub mod freshness;
+
 mod multiproof;
+
+/// The scheme-suite registry table and its accessors
+pub mod registry;
+
 mod role;
+
+/// Canonical statement framings absorbed by the protocol transcript
+pub mod statement;
+
+/// The statement protocol transcript over `Multitranscript`
+pub mod transcript;
 
 /// Typed views over Multiproofs
 pub mod views;

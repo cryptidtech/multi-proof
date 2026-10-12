@@ -265,7 +265,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[1u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::Keccak)
+            .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
         let bytes: Vec<u8> = built.clone().into();

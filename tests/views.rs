@@ -32,8 +32,12 @@ fn full_statement(codec: Codec) -> Multiproof {
         .with_key_purpose(2)
         .with_context(&b"/published/path"[..])
         .with_freshness(&[0x0C; 32])
-        .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        )
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -45,8 +49,12 @@ fn authorization_statement(codec: Codec) -> Multiproof {
         .with_proof_data(&[0x5Au8; 32])
         .with_proof_role(0)
         .with_freshness(&[0x0D; 32])
-        .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        )
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -59,10 +67,14 @@ fn site_local_statement(codec: Codec) -> Multiproof {
         .with_proof_data(&[0x5Au8; 32])
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
-        .with_transcript_mode(TranscriptMode::Keccak);
+        .with_transcript_mode(TranscriptMode::ACTIVE);
     let builder = match codec {
         Codec::Identity => builder.with_algorithm_name("site-protocol"),
-        _ => builder.with_scheme_suite("test-site-suite"),
+        _ => builder.with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        ),
     };
     builder.try_build().unwrap()
 }
@@ -85,7 +97,7 @@ fn test_attr_view_reads_every_statement_attribute() {
     let attrs = ViewBuilder::new(&mp).attr().build().unwrap();
     assert_eq!(attrs.role().unwrap(), ProofRole::KeyPublication);
     assert_eq!(attrs.key_algorithm().unwrap(), Codec::X25519Pub);
-    assert_eq!(attrs.scheme_suite().unwrap(), "test-suite-v1");
+    assert_eq!(attrs.scheme_suite().unwrap(), "eddsa-msig-v1");
     assert_eq!(attrs.subject().unwrap(), &[0x0B; 16]);
     assert_eq!(attrs.key_purpose().unwrap(), 2);
     assert_eq!(attrs.context().unwrap(), b"/published/path");
@@ -155,7 +167,7 @@ fn test_statement_view_with_role_between_protocol_roles() {
     assert_eq!(decoded, mutated);
     let mutated_attrs = ViewBuilder::new(&mutated).attr().build().unwrap();
     assert_eq!(mutated_attrs.role().unwrap(), ProofRole::Authorization);
-    assert_eq!(mutated_attrs.scheme_suite().unwrap(), "test-suite-v1");
+    assert_eq!(mutated_attrs.scheme_suite().unwrap(), "eddsa-msig-v1");
     // the viewed container is untouched
     let original_attrs = ViewBuilder::new(&mp).attr().build().unwrap();
     assert_eq!(original_attrs.role().unwrap(), ProofRole::KeyPublication);
@@ -340,8 +352,8 @@ fn test_mutated_container_equals_builder_construction() {
         .with_key_purpose(2)
         .with_context(b"/new/path")
         .with_freshness(&[0x0C; 32])
-        .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(TranscriptMode::Keccak)
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_eq!(mutated, built);

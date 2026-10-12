@@ -32,6 +32,9 @@ pub enum Error {
     /// multitranscript error
     #[error(transparent)]
     Multitranscript(#[from] multi_transcript::Error),
+    /// multihash error
+    #[error(transparent)]
+    Multihash(#[from] multi_hash::Error),
     /// utf8 error
     #[error(transparent)]
     Utf8(#[from] std::string::FromUtf8Error),
@@ -50,6 +53,7 @@ impl Error {
             Self::Multikey(_) => "Multikey",
             Self::Multisig(_) => "Multisig",
             Self::Multitranscript(_) => "Multitranscript",
+            Self::Multihash(_) => "Multihash",
             Self::Utf8(_) => "Utf8",
         }
     }
@@ -128,6 +132,41 @@ pub enum MultiproofError {
     /// an attribute value violates the value rules of the attribute table
     #[error("invalid {0} attribute value: {1}")]
     InvalidAttribute(AttrId, &'static str),
+    /// the scheme-suite attribute value does not equal the registered suite
+    /// string of the statement's codec pairing
+    #[error("unknown scheme suite: {0}")]
+    UnknownSchemeSuite(String),
+    /// the paired scheme suite is not registered, or is registered but its
+    /// proof gate has not passed, so no proof of the suite verifies or
+    /// builds yet
+    #[error("scheme suite {0} is not registered or pending its proof gate")]
+    UnsupportedSuite(String),
+    /// the proof payload exceeds the per-suite proof cap registered for the
+    /// statement's scheme suite
+    #[error("proof data size {size} exceeds suite cap {max}")]
+    ProofTooLarge {
+        /// the size of the proof-data attribute value in bytes
+        size: usize,
+        /// the per-suite maximum proof size in bytes
+        max: usize,
+    },
+    /// the statement's freshness attribute differs from the freshness the
+    /// position values derive
+    #[error("freshness attribute does not match the position-derived freshness")]
+    FreshnessMismatch,
+    /// the statement binds a transcript mode other than the mode this build
+    /// of the library runs, so its challenges derive differently
+    #[error("statement transcript mode {claimed} does not match the active mode {active}")]
+    TranscriptModeMismatch {
+        /// the transcript-mode id the statement claims
+        claimed: u8,
+        /// the transcript-mode id of this build
+        active: u8,
+    },
+    /// a codec outside the authorization allowlist active in this build was
+    /// consulted for the authorization role
+    #[error("codec {0} is not authorized for the authorization role in this build")]
+    NonPqAuthorization(Codec),
 }
 
 impl MultiproofError {
@@ -149,6 +188,12 @@ impl MultiproofError {
             Self::InvalidRoleName => "InvalidRoleName",
             Self::InvalidSchemeSuite => "InvalidSchemeSuite",
             Self::InvalidAttribute(_, _) => "InvalidAttribute",
+            Self::UnknownSchemeSuite(_) => "UnknownSchemeSuite",
+            Self::UnsupportedSuite(_) => "UnsupportedSuite",
+            Self::ProofTooLarge { .. } => "ProofTooLarge",
+            Self::FreshnessMismatch => "FreshnessMismatch",
+            Self::TranscriptModeMismatch { .. } => "TranscriptModeMismatch",
+            Self::NonPqAuthorization(_) => "NonPqAuthorization",
         }
     }
 }
@@ -211,6 +256,24 @@ mod tests {
         let err = MultiproofError::InvalidSchemeSuite;
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::InvalidAttribute(AttrId::Freshness, "must be exactly 32 bytes");
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::UnknownSchemeSuite("eddsa-msig-v1".to_string());
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::UnsupportedSuite("ml-kem-768-vg-v1".to_string());
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::ProofTooLarge {
+            size: 4097,
+            max: 4096,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::FreshnessMismatch;
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::TranscriptModeMismatch {
+            claimed: 0,
+            active: 1,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::NonPqAuthorization(Codec::EddsaMsig);
         assert_ne!(err.to_string(), "");
     }
 

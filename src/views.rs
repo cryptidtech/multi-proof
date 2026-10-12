@@ -27,7 +27,7 @@
 //!     .with_subject(b"subject identity")
 //!     .with_context(b"/published/path")
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(multi_transcript::TranscriptMode::Keccak)
+//!     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
 //!     .try_build()?;
 //!
 //! let attrs = ViewBuilder::new(&mp).attr().build()?;
@@ -58,8 +58,8 @@ pub(crate) mod statement;
 /// The list holds the proof-system codecs of the proof families this crate
 /// implements itself: the post-quantum signature codecs registered for all
 /// roles (XMSS, ML-DSA, SLH-DSA, MAYO, Fn-DSA, and Lamport-Merkle), the six
-/// classic signature codecs the `compat` feature additionally authorizes for
-/// key-publication, and the XEdDSA proof codec for X25519 keys.
+/// classic signature codecs the `compat` feature additionally admits for the
+/// authorization proof role, and the XEdDSA proof codec for X25519 keys.
 ///
 /// View construction dispatches through this list: a container whose
 /// proof-system codec is listed builds every view kind through the built-in

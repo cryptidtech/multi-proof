@@ -57,7 +57,7 @@ fn authorization_statement() -> Builder {
         .with_proof_data(&[0x42u8; 16])
         .with_proof_role(0)
         .with_freshness(&[0x11u8; 32])
-        .with_scheme_suite("suite-v1")
+        .with_scheme_suite("eddsa-msig-v1")
         .with_transcript_mode(TranscriptMode::ACTIVE)
 }
 

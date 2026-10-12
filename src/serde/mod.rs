@@ -147,7 +147,7 @@ mod tests {
             .with_proof_data(&[0xA5u8; 24])
             .with_proof_role(0)
             .with_freshness(&freshness)
-            .with_scheme_suite("xeddsa-x25519-v1")
+            .with_scheme_suite("eddsa-msig-v1")
             .with_transcript_mode(TranscriptMode::ACTIVE)
             .with_key_purpose(0)
             .try_build()

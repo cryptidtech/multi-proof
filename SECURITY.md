@@ -100,6 +100,14 @@ The container and the proof families reject non-canonical forms:
   `u`, an off-curve point, a small-order point, and a mixed-order point
   reject before any signature check.
 
+The `multi-key` dependency floor of 2.3 supplies the strict Ed25519 rules
+above and the strict XEdDSA signature-component verification that the
+XEdDSA proof family builds on. The root manifest resolves `multi-key`
+through the dev-time `[patch.crates-io]` pin to the sibling checkout at
+`../multi-key`, because `multi-key` publishes on its own release cadence.
+The pin stays until the 2.3.0 release lands on crates.io. See the
+changelog notes.
+
 ## Freshness Split of Duty
 
 The freshness digest is a blake3 digest over a caller-supplied

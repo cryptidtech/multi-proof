@@ -1,27 +1,39 @@
 # Security Policy
 
-## Overview
+## Supported Versions
+
+| Version | Supported |
+| ------- | --------- |
+| 0.1.x   | :white_check_mark: |
+
+## Reporting a Vulnerability
+
+Report vulnerabilities by email to dwg@linuxprogrammer.org. Do not file public issues in this repo.
+
+## Scope of This Document
 
 The `multi-proof` crate gives the statement objects of the multiproof
 protocol: the statement container, its attribute table and proof roles, the
-scheme-suite registry, the codec allowlists, the statement transcriptions,
-and the prover and verifier entry points over the implemented proof-system
+scheme-suite registry, the codec allowlists, the statement transcripts, and
+the prover and verifier entry points over the implemented proof-system
 families. The `multi-transcript` companion crate gives the sponge duplex of
 the derived challenges, and the `multi-mpcith` companion crate gives the
 MPC-in-the-head proof engine of the KEM families. This document describes
-the security properties of the crate.
+the security properties of the workspace.
 
 ## Statement Validation
 
-Every non-null container validates as a statement at decode. The decode and
-verify paths fail closed in a fixed order:
+Every non-null container validates as a statement at decode. The
+structurally null container is the zero placeholder: decode exempts it so
+the zero value round-trips the wire, and validation reports its missing
+proof payload. The decode and verify paths fail closed in a fixed order:
 
 - A statement without a proof payload rejects before any other rule.
 - The proof role, its canonical varuint encoding, and the reserved wire ids
   validate before any role work. Ids inside the reserved range reject.
 - The mandatory attribute set depends on the proof role: the
   key-publication role requires the key algorithm, the public key, the
-  application context, and the freshness digest; the authorization role
+  application context, and the freshness digest. The authorization role
   requires the freshness digest.
 - A public key must decode as a multikey whose codec matches a present
   key-algorithm attribute. A key-algorithm attribute or a scheme-suite
@@ -38,14 +50,90 @@ verify paths fail closed in a fixed order:
   the six classic signature codecs authorize only under the `compat`
   feature.
 
-The decode bounds reject work a crafted input can force: an attribute count
-above `MAX_ATTRIBUTES` rejects before allocation, duplicate attributes
-reject, and the consumed decode size enforces the `MAX_DECODED_SIZE` cap.
-
 A statement verifier keeps a stateful signing key under a
 `SignStateGuard`. A stateful codec fails closed with
 `StatefulKeyUnguarded` when the caller carries no guard, and the guard
 consumes the guard state before a statement accepts.
+
+## Decoded-Size Caps
+
+The decoder enforces these caps on untrusted wire data to mitigate CWE-400
+(Uncontrolled Resource Consumption):
+
+- `MAX_ATTRIBUTES = 256` — maximum attributes per `Multiproof`.
+- `MAX_DECODED_SIZE = 16 MiB` — maximum total decoded size, tracked across
+  the attribute decode loop.
+- Per-suite proof caps from the scheme-suite registry: 256 KiB for the
+  post-quantum signature suites, 4 KiB for the classic and XEdDSA suites,
+  2 MiB for the ML-KEM suites, and 4 MiB for the FrodoKEM suites.
+
+The decoder caps an attribute count or a length claim before allocation.
+Exceeding any cap returns a named error (`TooManyAttributes`,
+`InputTooLarge`, or `ProofTooLarge`). The decoder does not panic on
+oversized input.
+
+## Verifier-Derived Challenges
+
+The prover API accepts no prover challenge. Prover and verifier replay one
+absorb history over one `Multitranscript` object, and the verifier derives
+the `sign-message` challenge over that history.
+
+The transcript binds the proof-free statement. The two statement absorbs of
+the transcript exclude the proof-data attribute, so a prover can sign the
+challenge its verifier derives. The proof bytes bind at verification
+through the canonical re-encode rule: the verifier decodes the proof
+payload, re-encodes it, and rejects a mismatch.
+
+## Canonicalization Defenses
+
+The container and the proof families reject non-canonical forms:
+
+- Varuint attribute values decode canonically and totally. A non-canonical
+  encoding rejects.
+- Duplicate attribute ids reject. Unknown attribute ids reject.
+- ECDSA proofs carry low-`s` signatures. The verifier bounds `s` below the
+  group order and checks the exact `r || s` length. The prover normalizes
+  high-`s` values.
+- Ed25519 verification is strict. The dependency `multi-key` 2.3 rejects a
+  non-canonical `R`, a non-canonical `S`, and small-order keys.
+- XEdDSA proofs carry point rules on the published key: a non-canonical
+  `u`, an off-curve point, a small-order point, and a mixed-order point
+  reject before any signature check.
+
+## Freshness Split of Duty
+
+The freshness digest is a blake3 digest over a caller-supplied
+`PositionContext`: the log genesis, the previous and lipmaa entries, the
+sequence number, the entry and protocol versions, and the subject bytes.
+The caller supplies the position values. `multi-proof` defines the
+derivation and checks the statement freshness attribute against it at
+verification. A mismatch rejects with `FreshnessMismatch`. A later
+provenance-log round binds those position values to committed log data.
+These crates do not prove the position itself.
+
+## Positive Allowlists
+
+All policy consults explicit allowlists. No rule consults a denylist.
+
+- Authorization accepts the 33 post-quantum signature codecs in every
+  build. The six classic codecs authorize only under the `compat` feature.
+  A codec the build does not authorize rejects closed with
+  `NonPqAuthorization` before any signature work.
+- Key publication accepts only registry-registered suites. The registry
+  pairs each suite one-to-one with its proof codec and its key codec.
+
+## GatePending Suites Fail Closed
+
+The scheme-suite registry carries 57 rows. A suite with status
+`GatePending` rejects at statement validation with `UnsupportedSuite` at
+both the prover and the verifier.
+
+The ML-KEM suites `ml-kem-768-vg-v1` and `ml-kem-1024-vg-v1` stay
+`GatePending` after the failed G1 gate. The report
+`multi-mpcith/docs/gate-reports/ml-kem-g1.md` records the measured circuit
+size and the fail-closed decision. The FrodoKEM, sntrup, and hybrid rows
+are registration-only. Classic McEliece has no registry rows, no allowlist
+membership, and no code in this workspace.
 
 ## The Relay Component and Its Pins
 
@@ -61,7 +149,7 @@ script computes the blake3-256 and SHA2-256 digests of the committed bytes
 into build constants. `src/component.rs` exports the committed bytes, both
 companion digests, and the active pin: blake3-256 by default and SHA2-256
 under the `fips` feature. The committed companion digests carry no secret
-inputs; a KAT test pins their hex values. `make check` rebuilds the
+inputs. A KAT test pins their hex values. `make check` rebuilds the
 component and byte-compares it against the committed bytes, so byte drift
 fails the build.
 
@@ -71,13 +159,16 @@ state: the harness store carries no `SignStateGuard`, so the
 component-mediated path accepts only stateless proofs there, and a caller
 that needs a stateful proof wires the guard through its own host state.
 
-## The `fips` feature
+## The `fips` Feature
 
 The `fips` feature changes two algorithm selections, and the selections
 must ship together:
 
-- The active relay pin hash selects SHA2-256 through
-  `SAFE_FIPS_CODECS` instead of blake3.
+- The active relay pin hash switches from blake3 to the SHA2-256
+  companion value. The `fips` selections take both of their hash codecs
+  (SHA2-256 for the pin, SHAKE256 for the sponge) from the
+  `SAFE_FIPS_CODECS` list of `multi-hash`, and tests pin both
+  memberships.
 - The transcript sponge is SHAKE256 instead of Keccak-f1600
   (`TranscriptMode::ACTIVE`).
 
@@ -86,12 +177,54 @@ proof verifies only in the transcript mode it was built in. A statement
 whose transcript mode does not match the active mode of the verifier build
 rejects at container validation.
 
-Within the MPC-in-the-head engine, the engine commitments and the
-Fiat-Shamir values stay blake3 by their domain tags under both feature
-selections. The freshness digests and the statement transcriptions
-continue to run through the selected sponge of each build.
+The freshness digests stay blake3 through `multi-hash` in every
+configuration. Within the MPC-in-the-head engine, the engine commitments
+and the Fiat-Shamir values stay blake3 by their domain tags under both
+feature selections. The blake3 engine hashing is a known non-FIPS
+component. A later round revisits it.
 
-## Reporting Vulnerabilities
+## Trait-Object Views
 
-Report security issues through the GitHub issue tracker. Report issues that
-need private handling to the maintainers directly.
+The view layer returns `Box<dyn AttrView>`, `Box<dyn DataView>`, and
+`Box<dyn StatementView>` where the applicable style guidelines prescribe
+enum dispatch. The view traits of the multi-key family set this precedent,
+and it applies to views only. The rest of the crate uses enum dispatch.
+Views carry no cryptography and no secret material.
+
+## No Liveness Claim
+
+The statement protocol proves possession of a key at a position. Nothing in
+these crates guarantees delivery of a statement, availability of a log, or
+acceptance of an entry. Verification is protocol machinery. The lock and
+unlock scripts of a provenance log express policy above these protocol
+checks.
+
+## Host Support
+
+The three crates are std-only native code. No wasm host implementation
+ships. The relay guest is a `no_std` wasm component with no cryptography,
+and the component test harness runs it under a native host through
+`wasmtime` in tests only.
+
+## Stateful-Key Consumption
+
+XMSS and Lamport-Merkle signing keys consume one leaf per signature. The
+prover returns the advanced key in `CreatedPop`. A caller that discards the
+advanced key loses the consumed leaf and every later leaf of the tree.
+
+Verification of a stateful statement requires a `SignStateGuard`. The
+unguarded path fails closed with `StatefulKeyUnguarded` before any
+cryptographic work. The guard keys its state by public-key bytes, rejects
+leaf reuse, and rejects a leaf index below a consumed one. The guard is
+process-local state. A future provenance-log round replaces it with shared
+log state across the integration boundary.
+
+## Memory Safety
+
+- No unsafe code. The manifests deny `unsafe_code` at compile time.
+- Secrets never enter `Multiproof` values or logs. A statement carries
+  public evidence: signatures over derived challenges, public keys, and
+  position digests.
+- `Multiproof` equality is not constant time. Proofs carry no secret
+  material, so timing leakage over the comparison exposes nothing secret.
+  Use `PartialEq` directly.

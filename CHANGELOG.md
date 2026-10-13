@@ -5,49 +5,109 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-10-13
+
+The first workspace release. The root changelog groups entries per crate:
+the root package `multi-proof`, and the member crates `multi-transcript`
+and `multi-mpcith`.
 
 ### Added
 
-- The canonical `all-your-base` relay component recipe under `components/`. The
-  guest is a separate build target: a `no_std` cdylib with the `dlmalloc`
-  allocator, a custom panic handler, the `cabi_realloc` export, and the
-  `wit-bindgen` generated bindings against its committed `wit/pop.wit` copy.
-  The guest carries no cryptography: it decodes only the statement header
-  proof role through a hand-written varint scan, appends the published path
-  and key to the verification transcript, and delegates every proof check to
-  the host imports.
+#### multi-proof
+
+- The `Multiproof` statement container. The canonical wire form is
+  `0xd01330 <varuint proof-system codec> <varbytes comment> <varuint num
+  attributes> (<varuint attribute id> <varbytes attribute value>)+`. The
+  decoder caps the attribute count (`MAX_ATTRIBUTES = 256`) and the total
+  decoded size (`MAX_DECODED_SIZE = 16 MiB`) before allocation, rejects
+  duplicate attribute ids, and keeps attributes in canonical BTreeMap
+  order. The serde adapter serializes named fields for human-readable
+  formats and the canonical wire bytes for binary formats.
+- The attribute table `AttrId` with codes `0x00`-`0x0B`: proof data, proof
+  role, role name, key algorithm, public key, subject, key purpose,
+  context, freshness, scheme suite, algorithm name, and transcript mode.
+  Proof roles are attribute-carried: `ProofRole::Authorization` (id 0),
+  `ProofRole::KeyPublication` (id 1), and site-local roles at ids of
+  `1 << 32` and above with a mandatory role-name attribute. The statement
+  rules run from one `validate_statement` source at wire decode, the
+  builder, the serde readable paths, and the views.
+- The typed view layer. `ViewBuilder` is a type-state builder over a
+  `Multiproof` reference with `attr`, `data`, and `statement` selectors,
+  local-codec factories on fallthrough, and `Box<dyn AttrView>`,
+  `Box<dyn DataView>`, and `Box<dyn StatementView>` results. Mutating
+  statement views return a new `Multiproof` and document it as
+  evidence-neutral until the prover signs again. `PROOF_CODECS` lists the
+  40 built-in proof-system codecs.
+- The statement protocol. The transcript absorbs fourteen labeled steps
+  under the `wacc-pop` domain and the verifier derives every challenge.
+  The `attributes` absorb frames the proof-free attributes under
+  `wacc-pop-attrs-v1`, and the `statement` absorb binds the container
+  wire form with the proof payload excluded, so the proof bytes never
+  enter a challenge history. The transcript mode binds at validation: a
+  statement built in one mode rejects in the other with
+  `TranscriptModeMismatch`. The
+  freshness digest is a blake3 derivation over a caller-supplied
+  `PositionContext`, checked with `FreshnessMismatch` at verification.
+- The scheme-suite registry and the codec allowlists. The registry carries
+  57 suites with accessors `suite_for_name`, `suite_for_key_codec`, and
+  `suite_for_proof_codec`. The allowlists are `PQ_ONLY_SIGIL_CODECS` (33
+  post-quantum signature codecs), `COMPAT_SIG_CODECS` (6 classic codecs),
+  and `KEM_POP_CODECS` (17 KEM codecs), each with a predicate.
+- The signature proof family. A 39-row proof-codec to key-codec table
+  covers every authorized signing scheme. Verification enforces the ECDSA
+  low-`s` bounds with the exact `r || s` length for the NIST curves and
+  the canonical re-encode rule for every `Multisig` payload. Stateful
+  codecs (XMSS, Lamport-Merkle) sign through `sign_advance` and return the
+  advanced key. The `SignStateGuard` keys its state by public-key bytes,
+  rejects leaf reuse and regression, and fails closed with
+  `StatefulKeyUnguarded` when the caller supplies no guard.
+- The XEdDSA proof family. `XeddsaMsig` (0xd01332) proofs carry a 64-byte
+  `R || s` body inside a `Multisig`. The published X25519 key passes the
+  canonical lift rules: a non-canonical `u`, an off-curve point, a
+  small-order point, and a mixed-order point all reject. The transcript
+  absorbs the Montgomery and Edwards public-key forms after the base
+  statement steps, so prover and verifier derive one `sign-message`
+  challenge over one history.
+- The prover and verifier entry points:
+  `create_key_publication_pop`, `create_authorization_pop`,
+  `verify_key_publication_pop`, `verify_authorization_pop`, and the
+  site-local `create_site_local_pop` with `SiteLocalInputs` and a
+  caller-supplied proof factory. The prover returns `CreatedPop` with the
+  advanced key of a stateful signature. Authorization consults the build's
+  allowlist before any signature work.
+- The canonical `all-your-base` relay component recipe under `components/`.
+  The guest is a separate build target: a `no_std` cdylib with the
+  `dlmalloc` allocator, a custom panic handler, the `cabi_realloc` export,
+  and the `wit-bindgen` generated bindings against its committed
+  `wit/pop.wit` copy. The guest carries no cryptography: it decodes only
+  the statement header proof role through a hand-written varint scan,
+  appends the published path and key to the verification transcript, and
+  delegates every proof check to the host imports.
 - The committed component bytes at
   `components/all-your-base/all-your-base.wasm` and the `Makefile` targets.
   `make guests` rebuilds the component, and `make check` rebuilds and
   byte-compares against the committed bytes, so any byte drift fails the
   build.
 - The `build.rs` build script and the `src/component.rs` constants. The
-  build script computes the blake3-256 and SHA2-256 digests of the committed
-  component bytes into `OUT_DIR/component_hashes.rs`. The module exports
-  `ALL_YOUR_BASE_WASM`, the companion digests `ALL_YOUR_BASE_BLAKE3` and
-  `ALL_YOUR_BASE_SHA2_256`, and the active `ALL_YOUR_BASE_HASH` pin: blake3
-  by default, SHA2-256 under the `fips` feature.
-- The `fips` feature: `fips = ["multi-hash/fips", "multi-transcript/fips"]`.
-  Under `fips` the active relay pin hash is SHA2-256 and the transcript
-  sponge is SHAKE256. Challenge and checkpoint values differ between the
-  modes, so proofs verify only in the transcript mode they were built in.
-  Engine commitment hashing stays blake3 by its domain tags. See
-  `SECURITY.md`.
+  build script computes the blake3-256 and SHA2-256 digests of the
+  committed component bytes into `OUT_DIR/component_hashes.rs`. The module
+  exports `ALL_YOUR_BASE_WASM`, the companion digests `ALL_YOUR_BASE_BLAKE3`
+  and `ALL_YOUR_BASE_SHA2_256`, and the active `ALL_YOUR_BASE_HASH` pin:
+  blake3 by default, SHA2-256 under the `fips` feature.
 - The wit contract `wit/pop.wit` for package `cryptid:multiproof@1.0.0`: the
   `pop` host interface (`verify-pop`, `transcript-append`,
   `transcript-challenge`, `decode-multiproof`, `pq-only-codecs`,
   `kem-pop-codecs`, `scheme-suite-registry`) and the `all-your-base-script`
-  world. This is the first release of the statement component recipe, with
-  these deltas from the 2.0.0 statement component recipe draft: the
-  `script-kind` enum and the `script-metadata` record stay deferred with the
-  statement envelope; `decode-multiproof` reports the self-describing
-  proof-system codec as the raw `u64` code instead of a `proof-suite` enum;
-  its key-algorithm field is an `option` because an authorization statement
-  may omit the key-algorithm attribute; the `payload` role variant is
-  replaced by the open `site-local(u64)` role over the raw wire ids; and the
-  three per-script worlds collapse into the one `all-your-base-script` world
-  with its single `all-your-base` export.
+  world. The deltas from the 2.0.0 statement component recipe draft
+  are: the `script-kind` enum and the `script-metadata` record stay
+  deferred with the statement envelope. `decode-multiproof` reports the
+  self-describing proof-system codec as the raw `u64` code instead of a
+  `proof-suite` enum. Its key-algorithm field is an `option`, because an
+  authorization statement may omit the key-algorithm attribute. The
+  `payload` role variant is replaced by the open `site-local(u64)` role
+  over the raw wire ids. The three per-script worlds collapse into the
+  one `all-your-base-script` world with its single `all-your-base`
+  export.
 - The `tests/component.rs` harness. It instantiates the committed bytes
   through `wasmtime`, implements all seven `pop` host imports over the
   native prover and verifier APIs, re-proves the digest pins before every
@@ -55,6 +115,77 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   pins the fail-closed rejection of the gate-pending ML-KEM suites and
   covers the role-mismatch, tamper, site-local, transcript-mode, and header
   rejection paths.
+- The `fips` feature: `fips = ["multi-transcript/fips", "multi-hash/fips"]`.
+  Under `fips` the active relay pin hash is SHA2-256 and the transcript
+  sponge is SHAKE256. Challenge and checkpoint values differ between the
+  modes, so proofs verify only in the transcript mode they were built in.
+  Engine commitment hashing stays blake3 by its domain tags. See
+  `SECURITY.md`.
+- The consolidated crate-root re-exports with a `prelude`, a public-API
+  inventory doctest, and property tests for construction-order invariance,
+  per-suite caps, transcript determinism, cross-mode binding, XEdDSA lift
+  determinism, and MPCitH foreign-binding rejection. The `verify_cost`
+  bench measures per-suite and per-family verify cost and the transcript
+  duplex throughput.
+
+#### multi-transcript
+
+- The `Multitranscript` absorb-challenge transcript with `new`,
+  `append_label`, `challenge_bytes` (the label re-absorbs before the
+  squeeze), and `checkpoint` through the `multi-hash` Builder. The
+  `TranscriptMode` binding selects `Keccak` (0) or `Shake256` (1).
+- The sponge modes. The default duplex is a Keccak-f1600 sponge. The
+  `fips` feature switches the duplex to SHAKE256, the FIPS 202
+  extendable-output function. Challenge and checkpoint values diverge
+  between the modes, and a test pins the divergence.
+- Known-answer tests for both modes with committed expected outputs, and
+  multihash checkpoint round trips over the supported hash codecs.
+
+#### multi-mpcith
+
+- The KKW18 MPC-in-the-head engine with preprocessing in the Picnic3 line:
+  GGM seed trees, repetitions with a soundness target of `2^-128`, blake3
+  commitment and Fiat-Shamir hashing through `multi-hash` domain tags, and
+  mandatory external binding inputs `fs_seed` and `statement_digest`. The
+  engine refuses to run without them.
+- The circuit trait contract with checked arithmetic.
+- The ML-KEM key-generation circuits for the 768 and 1024 suites over the
+  64-byte seed witness (`d || z`), cross-checked against the `ml-kem`
+  reference, with known-answer tests and a verify-cost bench.
+- The gate G1 report at `docs/gate-reports/ml-kem-g1.md`. The gate failed:
+  the measured circuit sizes exceed the engine gate cap, so the suites
+  `ml-kem-768-vg-v1` and `ml-kem-1024-vg-v1` stay registered but inactive
+  in `multi-proof`.
+
+### Security
+
+#### multi-proof
+
+- Authorization is post-quantum by default. The verifier consults the
+  positive allowlist before any signature work, and unauthorized codecs
+  reject closed with `NonPqAuthorization`. The `compat` feature opens the
+  six classic codecs for the authorization role.
+- `GatePending` suites fail closed at both the prover and the verifier
+  with `UnsupportedSuite`. The ML-KEM suites stay gate-pending after the
+  failed G1 gate. FrodoKEM, sntrup, and hybrid suites are registration
+  only. Classic McEliece is absent by scope decision.
+- The XEdDSA family enforces point validity (non-canonical `u`, off-curve,
+  small-order, mixed-order) and builds on the strict signature-component
+  verification of the `multi-key` 2.3 dependency floor.
+- The statement transcript binds the proof-free statement, and the proof
+  bytes bind through the canonical re-encode rule, so a proof is
+  meaningless outside the statement it signed.
+- The decoder enforces the attribute-count, decoded-size, and per-suite
+  proof caps before allocation (CWE-400 mitigation).
+- The stateful signing-key guard fails closed without a guard, rejects
+  leaf reuse, and rejects a leaf index below a consumed one.
+
+#### multi-mpcith
+
+- The engine validates circuit shape before any proof, commitment, or
+  witness work and refuses circuits above the gate cap
+  (`InvalidCircuit`). The gate report records the decision for the ML-KEM
+  circuits.
 
 ### Dependencies
 
@@ -66,3 +197,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   component model, cranelift, and std features.
 - The guest build target resolves `wit-bindgen = "0.46.0"` and
   `dlmalloc = "0.2.14"`.
+
+### Notes
+
+- The root manifest resolves `multi-key` through the dev-time
+  `[patch.crates-io]` pin to the sibling checkout at `../multi-key`.
+  `multi-key` 2.3.0 carries the strict XEdDSA signature-component
+  verification that the XEdDSA proof family builds on, and it ships on the
+  `multi-key` release cadence. Remove the patch when the 2.3.0 release
+  lands on crates.io.
+- The parent crates and the guest carry `license = "Apache-2.0"`, so the
+  packaged guest source and the committed component bytes are
+  license-covered with the workspace.
+- Publication support for ML-KEM, FrodoKEM, sntrup, and the hybrid KEM
+  suites is registered but fail-closed (`GatePending`) in this release.
+  See `SECURITY.md` and the gate report.
+
+[0.1.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.1.0

@@ -1,0 +1,59 @@
+package cryptid:multiproof@1.0.0;
+
+/// host services a key-publishing script imports from a verifying host
+interface pop {
+    /// the self-identifying proof role of a multiproof statement
+    variant proof-role {
+        /// the authorization role (raw id 0)
+        authorization,
+        /// the key-publication role (raw id 1)
+        key-publication,
+        /// a site-local role carrying its raw wire id
+        site-local(u64),
+    }
+
+    /// the structured result of a proof-of-possession operation
+    variant verify-result {
+        /// every host check passed
+        valid,
+        /// the first failing host check as a short ASCII reason
+        invalid(string),
+    }
+
+    /// verify a multiproof for the requested role
+    ///
+    /// The host delegates to the native multi-proof verifier. The host
+    /// supplies the publication record values from its pending entry, so
+    /// the script cannot substitute them.
+    verify-pop: func(multiproof: list<u8>, role: proof-role) -> verify-result;
+
+    /// absorb host-namespaced script data into the verification transcript
+    transcript-append: func(label: list<u8>, data: list<u8>) -> verify-result;
+
+    /// squeeze a challenge from the verification transcript
+    transcript-challenge: func(label: list<u8>, out-len: u32) -> list<u8>;
+
+    /// decode a multiproof header without verifying it
+    ///
+    /// Returns the proof-system codec code, the proof role, and the
+    /// key-algorithm codec code when the statement carries one, or none when
+    /// the bytes do not decode.
+    decode-multiproof: func(bytes: list<u8>) -> option<tuple<u64, proof-role, option<u64>>>;
+
+    /// the post-quantum signature codecs authorized for every role
+    pq-only-codecs: func() -> list<u64>;
+
+    /// the KEM public-key codecs of the scheme-suite registry
+    kem-pop-codecs: func() -> list<u64>;
+
+    /// the scheme-suite registry as (key-algorithm code, suite, active) rows
+    scheme-suite-registry: func() -> list<tuple<u64, string, u8>>;
+}
+
+/// the key-publishing script world of the canonical relay component
+world all-your-base-script {
+    import pop;
+    use pop.{verify-result};
+
+    export all-your-base: func(published-key: list<u8>, published-path: string, multiproof: list<u8>) -> verify-result;
+}

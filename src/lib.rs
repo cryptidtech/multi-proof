@@ -97,6 +97,9 @@
 /// Codec allowlists with their predicates and the authorization policy
 pub mod allowlist;
 
+/// The canonical relay component bytes and their pinned digests
+pub mod component;
+
 mod attribute;
 
 mod builder;

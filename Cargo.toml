@@ -10,6 +10,10 @@ readme = "README.md"
 license = "Apache-2.0"
 keywords = ["multiformats", "multiproof", "proof-of-possession", "post-quantum"]
 categories = ["cryptography", "encoding"]
+# The guest package under components/ carries the committed relay bytes and
+# its build artifacts, so the guest target directory must not leak into the
+# packaged root-crate contents.
+exclude = ["components/all-your-base/target"]
 
 [workspace]
 members = ["multi-transcript", "multi-mpcith"]
@@ -46,6 +50,14 @@ multi-util = "1.2"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
 
+# The relay component digests are computed over the committed
+# components/all-your-base/all-your-base.wasm at build time. blake3 and sha2
+# resolve to the same versions the crate's hashing layers use; the digest
+# values are independent of the version choice anyway.
+[build-dependencies]
+blake3 = "1.8"
+sha2 = "0.11"
+
 [dev-dependencies]
 ciborium = "0.2"
 curve25519-dalek = { version = "5.0", features = ["digest", "group"] }
@@ -55,6 +67,15 @@ rand = "0.10"
 sha2 = "0.11"
 serde_json = "1.0"
 serde_test = "1.0"
+# the component harness instantiates the committed relay component
+wasmtime = { version = "49.0", default-features = false, features = [
+    "component-model",
+    "cranelift",
+    "parallel-compilation",
+    "runtime",
+    "std",
+    "wat",
+] }
 
 [[test]]
 name = "transcript_kat"

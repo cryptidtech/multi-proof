@@ -10,9 +10,11 @@ readme = "README.md"
 license = "Apache-2.0"
 keywords = ["multiformats", "multiproof", "proof-of-possession", "post-quantum"]
 categories = ["cryptography", "encoding"]
-# The guest package under components/ carries the committed relay bytes and
-# its build artifacts, so the guest target directory must not leak into the
-# packaged root-crate contents.
+# The committed relay bytes live beside the guest package at
+# components/all-your-base.wasm, because cargo skips sub-package
+# directories (any directory with a Cargo.toml file) when it lists a
+# parent package. The guest keeps its own target directory; the exclude
+# keeps that directory out of the packaged root-crate contents as well.
 exclude = ["components/all-your-base/target"]
 
 [workspace]
@@ -51,9 +53,9 @@ serde = { version = "1.0", default-features = false, features = ["alloc", "deriv
 thiserror = { version = "2.0" }
 
 # The relay component digests are computed over the committed
-# components/all-your-base/all-your-base.wasm at build time. blake3 and sha2
-# resolve to the same versions the crate's hashing layers use; the digest
-# values are independent of the version choice anyway.
+# components/all-your-base.wasm at build time. blake3 and sha2 resolve to
+# the same versions the crate's hashing layers use; the digest values are
+# independent of the version choice anyway.
 [build-dependencies]
 blake3 = "1.8"
 sha2 = "0.11"
@@ -100,13 +102,6 @@ path = "tests/kat/xeddsa_kat.rs"
 [[bench]]
 name = "verify_cost"
 harness = false
-
-# multi-key 2.3.0 carries the strict XEdDSA signature-component verification
-# this crate builds its XEdDSA proof family on, but multi-key publishes on
-# its own release cadence. Resolve it from the sibling checkout until the
-# crates.io release lands, then remove this patch.
-[patch.crates-io]
-multi-key = { path = "../multi-key" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

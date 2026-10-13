@@ -312,10 +312,7 @@ fn wide_sum(e: &mut impl Emit, x: &F26, y: &F26) -> F26 {
     reason = "the integer-model oracle computes the reference field arithmetic in plain integers"
 )]
 mod tests {
-    use sha3::{
-        Shake128, Shake256,
-        digest::{ExtendableOutput, Update, XofReader},
-    };
+    use shake::{ExtendableOutput, Shake128, Shake256, Update, XofReader};
 
     use super::super::emit::{Emit, Tape, wire_of};
     use super::super::field::{F12, Q};

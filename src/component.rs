@@ -9,10 +9,12 @@
 //! Cargo project outside the workspace membership that builds for the
 //! `wasm32-wasip2` target.
 //!
-//! The committed bytes at `components/all-your-base/all-your-base.wasm` are
-//! immutable content: a byte change takes a crate release and a pass of
-//! `make check`, which rebuilds the guest and byte-compares the rebuilt
-//! component against the committed bytes.
+//! The committed bytes at `components/all-your-base.wasm` are immutable
+//! content: a byte change takes a crate release and a pass of `make check`,
+//! which rebuilds the guest and byte-compares the rebuilt component against
+//! the committed bytes. The bytes sit outside the guest package directory,
+//! because cargo packages only the files of a parent package that live
+//! outside sub-package directories.
 //!
 //! ## The pin hashes
 //!
@@ -35,7 +37,7 @@ include!(concat!(env!("OUT_DIR"), "/component_hashes.rs"));
 /// The path is relative to this file, so the constant survives any build
 /// directory layout; the bytes are the exact content `make check` guards.
 pub const ALL_YOUR_BASE_WASM: &[u8] =
-    include_bytes!("../components/all-your-base/all-your-base.wasm");
+    include_bytes!("../components/all-your-base.wasm");
 
 /// the active pin hash of the committed component bytes: blake3-256
 #[cfg(not(feature = "fips"))]

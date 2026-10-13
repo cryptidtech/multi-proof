@@ -276,10 +276,8 @@ pub fn const_byte_bits(e: &mut impl Emit, byte: u8) -> [u32; 8] {
 mod tests {
     use std::fmt::Write as _;
 
-    use sha3::{
-        Digest, Sha3_512, Shake128, Shake256,
-        digest::{ExtendableOutput, Update, XofReader},
-    };
+    use sha3::{Digest, Sha3_512};
+    use shake::{ExtendableOutput, Shake128, Shake256, Update, XofReader};
 
     use super::super::emit::{Emit, Tape};
     use super::{

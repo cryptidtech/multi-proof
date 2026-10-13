@@ -22,11 +22,11 @@ fn array_literal(bytes: &[u8]) -> String {
 fn main() {
     // the committed component bytes are the digest input; any byte change
     // must regenerate the constants
-    println!("cargo:rerun-if-changed=components/all-your-base/all-your-base.wasm");
+    println!("cargo:rerun-if-changed=components/all-your-base.wasm");
 
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let wasm_path = manifest_dir.join("components/all-your-base/all-your-base.wasm");
+    let wasm_path = manifest_dir.join("components/all-your-base.wasm");
     let bytes = fs::read(&wasm_path).unwrap_or_else(|error| {
         panic!(
             "cannot read the committed relay component at {}: {error}; build it with `make guests`",

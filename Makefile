@@ -12,7 +12,7 @@ guests:
 	cp $(GUEST_WASM) $(COMPONENTS_DIR)/all-your-base.wasm
 
 check: guests
-	cmp $(COMPONENTS_DIR)/all-your-base.wasm $(GUEST_DIR)/all-your-base.wasm
+	cmp $(COMPONENTS_DIR)/all-your-base.wasm components/all-your-base.wasm
 
 clean:
 	rm -rf $(COMPONENTS_DIR) $(GUEST_DIR)/target

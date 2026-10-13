@@ -23,8 +23,10 @@ multi-transcript = { path = "../multi-transcript", version = "0.1" }
 ml-kem = "0.3"
 # sibling checkout via the root `[patch.crates-io]` entry
 multi-key = "2.3"
-# byte-level sponge and permutation oracle shared with the reference
-sha3 = "0.11"
+# byte-level SHA-3 fixed-output oracle shared with the reference
+sha3 = "0.12"
+# byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here
+shake = "0.1"
 # key-generation bench harness
 criterion = "0.8"
 

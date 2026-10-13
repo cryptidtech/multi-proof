@@ -83,11 +83,10 @@ and `multi-mpcith`.
   the statement header proof role through a hand-written varint scan,
   appends the published path and key to the verification transcript, and
   delegates every proof check to the host imports.
-- The committed component bytes at
-  `components/all-your-base/all-your-base.wasm` and the `Makefile` targets.
-  `make guests` rebuilds the component, and `make check` rebuilds and
-  byte-compares against the committed bytes, so any byte drift fails the
-  build.
+- The committed component bytes at `components/all-your-base.wasm` and the
+  `Makefile` targets. `make guests` rebuilds the component, and `make check`
+  rebuilds and byte-compares against the committed bytes, so any byte drift
+  fails the build.
 - The `build.rs` build script and the `src/component.rs` constants. The
   build script computes the blake3-256 and SHA2-256 digests of the
   committed component bytes into `OUT_DIR/component_hashes.rs`. The module
@@ -207,8 +206,14 @@ and `multi-mpcith`.
   `multi-key` release cadence. Remove the patch when the 2.3.0 release
   lands on crates.io.
 - The parent crates and the guest carry `license = "Apache-2.0"`, so the
-  packaged guest source and the committed component bytes are
-  license-covered with the workspace.
+  committed component bytes packaged with the root crate and every source
+  file in the repository are license-covered with the workspace.
+- The canonical relay bytes sit at `components/all-your-base.wasm`, one
+  level above the guest package. Cargo excludes every sub-package
+  directory (any directory with a `Cargo.toml` file) from a parent
+  package's contents, so the guest directory cannot contribute the bytes
+  that `src/component.rs` embeds. The guest source stays committed in the
+  repository and enters no packaged `.crate` for the same reason.
 - Publication support for ML-KEM, FrodoKEM, sntrup, and the hybrid KEM
   suites is registered but fail-closed (`GatePending`) in this release.
   See `SECURITY.md` and the gate report.

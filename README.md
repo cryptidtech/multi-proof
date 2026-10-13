@@ -546,7 +546,7 @@ Several site-local protocols share the `Codec::Identity` codec. The protocol of 
 
 ## The Canonical Relay Component
 
-The relay component packages the key-publishing script a provenance log runs at publication. The guest source lives in `components/all-your-base/`, a cargo project outside the workspace membership. It builds a no_std cdylib for the `wasm32-wasip2` target. The committed bytes at `components/all-your-base/all-your-base.wasm` are content: a byte change takes a crate release and a pass of `make check`. `make check` rebuilds the guest and byte-compares the rebuilt component against the committed bytes.
+The relay component packages the key-publishing script a provenance log runs at publication. The guest source lives in `components/all-your-base/`, a cargo project outside the workspace membership. It builds a no_std cdylib for the `wasm32-wasip2` target. The committed bytes at `components/all-your-base.wasm` are content: a byte change takes a crate release and a pass of `make check`. `make check` rebuilds the guest and byte-compares the rebuilt component against the committed bytes.
 
 The build script pins two digests of the committed bytes in the crate: `ALL_YOUR_BASE_BLAKE3` (blake3-256) and `ALL_YOUR_BASE_SHA2_256` (SHA2-256). The constant `ALL_YOUR_BASE_WASM` is the committed bytes, and the active pin `ALL_YOUR_BASE_HASH` selects blake3 in the default build and SHA2-256 under the `fips` feature. Both companion constants remain available in every configuration. A verifying implementation computes the digest of the bytes it is about to instantiate and compares against `ALL_YOUR_BASE_HASH` before instantiation, so a component the verifier does not publish cannot enter its verification path.
 

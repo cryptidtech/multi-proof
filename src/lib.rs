@@ -57,6 +57,90 @@
 //! - **`compat`**: six classic signature codecs additionally authorized
 //!   alongside the post-quantum defaults
 //! - **`mpcith`** (default): the MPC-in-the-head proof engine
+//!
+//! ## Public API inventory
+//!
+//! The crate root re-exports the surface the whole proof-of-possession
+//! layer builds on, and the doctest below walks that re-export inventory:
+//! every re-exported item binds in executable code, so a removed or
+//! renamed export fails the doc-test build.
+//!
+//! ```rust
+//! use multi_proof::{
+//!     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
+//!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, COMPAT_SIG_CODECS,
+//!     CreatedPop, DataView, DataKind, EncodedMultiproof, Error, KEM_POP_CODECS,
+//!     MAX_ATTRIBUTES,
+//!     MAX_DECODED_SIZE, Multiproof, MultiproofError, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS,
+//!     PositionContext, ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
+//!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, Unselected,
+//!     ViewBuilder, ViewKind, authorize_authorization_role, create_authorization_pop,
+//!     create_key_publication_pop, create_site_local_pop, is_compat_signature_codec,
+//!     is_kem_pop_codec, is_pq_signature_codec, suite_for_key_codec, suite_for_name,
+//!     suite_for_proof_codec, verify_authorization_pop, verify_key_publication_pop,
+//! };
+//!
+//! fn assert_kind<K: ViewKind>(_: K) {}
+//!
+//! // every function of the re-export surface binds as an item
+//! let _ = (create_authorization_pop, create_key_publication_pop);
+//! let _ = (verify_authorization_pop, verify_key_publication_pop);
+//! let _ = (suite_for_name, suite_for_key_codec, suite_for_proof_codec);
+//! let _ = (
+//!     authorize_authorization_role,
+//!     is_pq_signature_codec,
+//!     is_compat_signature_codec,
+//!     is_kem_pop_codec,
+//! );
+//! // the generic site-local entry point binds through its own signature
+//! let site_local: for<'a> fn(
+//!     SiteLocalInputs<'a>,
+//!     fn(&Multiproof, &[u8; 32]) -> Result<Vec<u8>, Error>,
+//! ) -> Result<CreatedPop, Error> = create_site_local_pop;
+//! let _ = site_local;
+//!
+//! // constants bind as values
+//! let _ = (SIGIL, MAX_ATTRIBUTES, MAX_DECODED_SIZE, PROOF_CODECS);
+//! let _ = (ROLE_SITE_LOCAL_BASE, ROLE_NAME_MAX, SCHEME_SUITE_MAX);
+//! let _ = (
+//!     PQ_ONLY_SIGIL_CODECS,
+//!     COMPAT_SIG_CODECS,
+//!     KEM_POP_CODECS,
+//!     ALL_YOUR_BASE_WASM,
+//!     ALL_YOUR_BASE_HASH,
+//!     ALL_YOUR_BASE_BLAKE3,
+//!     ALL_YOUR_BASE_SHA2_256,
+//! );
+//!
+//! // types bind through their size, markers through the view-kind bound,
+//! // view traits through object positions
+//! let _ = (
+//!     core::mem::size_of::<Multiproof>(),
+//!     core::mem::size_of::<Attributes>(),
+//!     core::mem::size_of::<EncodedMultiproof>(),
+//!     core::mem::size_of::<Builder>(),
+//!     core::mem::size_of::<SignStateGuard>(),
+//!     core::mem::size_of::<SiteLocalInputs<'_>>(),
+//!     core::mem::size_of::<PositionContext>(),
+//!     core::mem::size_of::<ProofRole>(),
+//!     core::mem::size_of::<AttrId>(),
+//!     core::mem::size_of::<Error>(),
+//!     core::mem::size_of::<MultiproofError>(),
+//!     core::mem::size_of::<AttributesError>(),
+//! );
+//! assert_kind(Unselected);
+//! assert_kind(AttrKind);
+//! assert_kind(DataKind);
+//! assert_kind(StatementKind);
+//! let _ = core::mem::size_of::<ViewBuilder<'_, Unselected>>();
+//! let _: Option<Box<dyn AttrView>> = None;
+//! let _: Option<Box<dyn DataView>> = None;
+//! let _: Option<Box<dyn StatementView>> = None;
+//!
+//! // the MPC-in-the-head engine sits behind the `mpcith` feature
+//! # #[cfg(feature = "mpcith")]
+//! # let _ = core::mem::size_of::<multi_proof::multi_mpcith::KkwParams>();
+//! ```
 
 // Pedantic/nursery lints are enabled at the workspace level via
 // `[lints.clippy]` in Cargo.toml. The following allows suppress stylistic
@@ -150,7 +234,31 @@ pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX}
 pub use verifier::{SignStateGuard, verify_authorization_pop, verify_key_publication_pop};
 
 /// The statement protocol prover entry points and the prover result
-pub use prover::{CreatedPop, create_authorization_pop, create_key_publication_pop};
+pub use prover::{
+    CreatedPop, SiteLocalInputs, create_authorization_pop, create_key_publication_pop,
+    create_site_local_pop,
+};
+
+/// the caller-supplied position context of the freshness derivation
+pub use freshness::PositionContext;
+
+/// the scheme-suite registry accessors shared by the prover and verifier
+pub use registry::{suite_for_key_codec, suite_for_name, suite_for_proof_codec};
+
+/// the codec allowlists and their authorization predicates
+pub use allowlist::{
+    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
+    is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
+};
+
+/// the canonical relay component bytes and their pinned digests
+pub use component::{
+    ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
+};
+
+/// the MPC-in-the-head proof engine, behind the `mpcith` feature
+#[cfg(feature = "mpcith")]
+pub use multi_mpcith;
 
 /// Multiproof builder
 pub use builder::Builder;

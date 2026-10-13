@@ -2,11 +2,15 @@
 
 //! The statement protocol's proof-of-possession prover.
 //!
-//! Two entry points create the statement protocol's roles.
-//! [`create_key_publication_pop`] builds a key-publication statement for a
-//! secret key at a caller-supplied position, and
-//! [`create_authorization_pop`] builds an authorization statement. Both
-//! share one flow:
+//! Three entry points create statements. [`create_key_publication_pop`]
+//! builds a key-publication statement for a secret key at a
+//! caller-supplied position and [`create_authorization_pop`] builds an
+//! authorization statement; both share one flow. [`create_site_local_pop`]
+//! builds a statement for a proof system the crate does not implement
+//! itself: the caller supplies the statement inputs through
+//! [`SiteLocalInputs`], and a caller factory stands in for the
+//! proof-system view that produces the proof payload from the statement
+//! and the challenge.
 //!
 //! 1. the scheme suite resolves through the registry to an active suite,
 //!    and an unknown or gate-pending suite fails closed before any proof
@@ -30,6 +34,11 @@
 //!
 //! The returned statement verifies with the matching entry point of
 //! [`crate::verifier`] when the caller supplies the same position context.
+//! A site-local statement verifies through its own proof system instead:
+//! every built-in verifier rejects the identity codec closed, and a
+//! site-local system dispatches through the caller's registered
+//! local-codec views, as every site-local system of the `multi-key`
+//! family does.
 
 use crate::error::MultiproofError;
 use crate::freshness::PositionContext;
@@ -107,6 +116,153 @@ pub fn create_authorization_pop(
     position: &PositionContext,
 ) -> Result<CreatedPop, Error> {
     create_pop(secret_key, suite, position, None)
+}
+
+/// the statement inputs of a site-local proof-of-possession
+///
+/// A site-local proof system names itself through the identity codec and
+/// the algorithm-name attribute instead of a registered scheme suite, so
+/// [`create_site_local_pop`] takes its statement facts from this struct.
+/// The fields mirror the builder setters; the statement rules decide which
+/// role requires which field, and an incomplete input reports the named
+/// statement error at build.
+#[derive(Debug, Clone)]
+pub struct SiteLocalInputs<'a> {
+    /// the proof role the statement carries
+    pub role: ProofRole,
+    /// the role-name attribute a site-local role requires
+    pub role_name: Option<&'a str>,
+    /// the container comment
+    pub comment: Option<&'a str>,
+    /// the key codec of the proven public key
+    pub key_algorithm: Option<Codec>,
+    /// the canonical `Multikey` wire bytes of the proven public key
+    pub public_key: Option<&'a [u8]>,
+    /// the identity bytes the statement speaks for
+    pub subject: Option<&'a [u8]>,
+    /// the purpose of the proven key: 0 signing, 1 dh, 2 kem, 3 encryption
+    pub key_purpose: Option<u8>,
+    /// the application context, e.g. a publication path
+    pub context: Option<&'a [u8]>,
+    /// the position-derived freshness digest the statement binds
+    pub freshness: Option<[u8; 32]>,
+    /// the site-local proof-system name the algorithm-name attribute carries
+    pub algorithm_name: &'a str,
+}
+
+/// create a statement's site-local proof-of-possession
+///
+/// The entry point for a proof system the crate does not implement itself:
+/// the statement carries the identity proof-system codec and names its
+/// proof system through the algorithm-name attribute, and the caller's
+/// factory produces the proof payload. The flow is the shared one: the
+/// placeholder statement derives the `sign-message` challenge from the
+/// statement transcript, the factory receives that placeholder statement
+/// with the challenge and returns the proof payload, and the final
+/// statement rebuilds around the payload and re-runs the full statement
+/// validation.
+///
+/// The factory stands in for the proof-system view of the site-local
+/// system: what it produces for a challenge is that system's own contract.
+/// Built-in verification never accepts the identity codec — the built-in
+/// families reject it closed with
+/// [`MultiproofError::UnsupportedProofCodec`], so a site-local statement
+/// verifies through the caller's own registered local-codec views,
+/// mirroring the site-local systems of the `multi-key` family.
+///
+/// # Errors
+///
+/// Reports every statement error of the two builds — the mandatory
+/// attribute rules of the statement's role, the attribute-value rules, and
+/// the active transcript-mode binding — the transparent multitranscript
+/// error of a failed challenge derivation, and the factory's own error.
+///
+/// # Examples
+///
+/// ```
+/// use multi_codec::Codec;
+/// use multi_proof::{ProofRole, SiteLocalInputs, create_site_local_pop};
+/// use multi_util::CodecInfo as _;
+///
+/// let pop = create_site_local_pop(
+///     SiteLocalInputs {
+///         role: ProofRole::SiteLocal(1u64 << 32),
+///         role_name: Some("published-attestation"),
+///         comment: Some("example"),
+///         key_algorithm: None,
+///         public_key: None,
+///         subject: Some(b"subject identity"),
+///         key_purpose: None,
+///         context: None,
+///         freshness: Some([0u8; 32]),
+///         algorithm_name: "example-proof-v1",
+///     },
+///     |_statement, challenge| {
+///         // a real site-local proof system signs the challenge with its
+///         // own scheme; the payload binds as the proof-data attribute
+///         Ok(challenge.to_vec())
+///     },
+/// )
+/// .unwrap();
+/// assert_eq!(pop.proof.codec(), Codec::Identity);
+/// ```
+pub fn create_site_local_pop(
+    statement: SiteLocalInputs<'_>,
+    factory: impl FnOnce(&Multiproof, &[u8; 32]) -> Result<Vec<u8>, Error>,
+) -> Result<CreatedPop, Error> {
+    // the placeholder form: every attribute of the final statement with a
+    // one-byte proof payload standing in for the proof bytes. The
+    // transcript binds the proof-free statement, so the placeholder and
+    // the final statement derive one identical challenge.
+    let placeholder = site_local_builder(&statement)
+        .with_proof_data(&[0u8; 1])
+        .try_build()?;
+    let mut ts = transcript::statement_transcript(&placeholder)?;
+    let mut challenge = [0u8; 32];
+    ts.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
+
+    // the caller's proof-system view produces the proof payload for the
+    // challenge, and the final statement carries it as the proof data
+    let payload = factory(&placeholder, &challenge)?;
+    let proof = site_local_builder(&statement)
+        .with_proof_data(&payload)
+        .try_build()?;
+    Ok(CreatedPop {
+        proof,
+        advanced_key: None,
+    })
+}
+
+/// the builder of a site-local statement from its inputs
+fn site_local_builder(statement: &SiteLocalInputs<'_>) -> Builder {
+    let mut builder = Builder::new(Codec::Identity)
+        .with_algorithm_name(statement.algorithm_name)
+        .with_proof_role(statement.role.id());
+    if let Some(name) = statement.role_name {
+        builder = builder.with_role_name(name);
+    }
+    if let Some(comment) = statement.comment {
+        builder = builder.with_comment(comment);
+    }
+    if let Some(codec) = statement.key_algorithm {
+        builder = builder.with_key_algorithm(codec);
+    }
+    if let Some(public_key) = statement.public_key {
+        builder = builder.with_public_key(public_key);
+    }
+    if let Some(subject) = statement.subject {
+        builder = builder.with_subject(subject);
+    }
+    if let Some(purpose) = statement.key_purpose {
+        builder = builder.with_key_purpose(purpose);
+    }
+    if let Some(context) = statement.context {
+        builder = builder.with_context(context);
+    }
+    if let Some(freshness) = statement.freshness {
+        builder = builder.with_freshness(&freshness);
+    }
+    builder.with_transcript_mode(TranscriptMode::ACTIVE)
 }
 
 /// the shared prover flow of the two entry points

@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Verification-cost benchmarks of the statement protocol's signature
-//! family.
+//! family and the transcript duplex.
 //!
-//! Three benches measure `verify_key_publication_pop` wall time where the
-//! codec classes differ in what they cost: a stateless ed25519 statement
-//! (the cheapest full-flow reference), a stateless ML-DSA-65 statement (the
-//! lattice cost), and a stateful Lamport-Merkle statement verified through
-//! a fresh guard each run (the guard bookkeeping on top of the
-//! one-time-signature check).
+//! The signature benches measure `verify_key_publication_pop` wall time
+//! where the codec classes differ in what they cost: a stateless ed25519
+//! statement (the cheapest full-flow reference), a stateless ML-DSA-65
+//! statement (the lattice cost), a stateful Lamport-Merkle statement
+//! verified through a fresh guard each run (the guard bookkeeping on top
+//! of the one-time-signature check), and a stateless `XEdDSA` statement over
+//! an X25519 key (the Montgomery lift ahead of the strict signature
+//! check). The transcript-duplex group measures the steady-state absorb
+//! and challenge cost of one fresh `Multitranscript` per iteration.
+//!
+//! The `XEdDSA` bench names its family: the verifier replays the statement
+//! transcript, lifts the published X25519 key to its canonical Edwards
+//! form, and verifies the signature against the lifted point.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use multi_codec::Codec;
@@ -16,6 +23,7 @@ use multi_key::{Builder as MultikeyBuilder, Multikey};
 use multi_proof::freshness::PositionContext;
 use multi_proof::{SignStateGuard, create_key_publication_pop, verify_key_publication_pop};
 use multi_trait::Null as _;
+use multi_transcript::Multitranscript;
 use std::hint::black_box;
 
 /// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
@@ -59,6 +67,14 @@ fn ed25519_secret() -> Multikey {
 fn ml_dsa_secret() -> Multikey {
     MultikeyBuilder::new(Codec::MlDsa65Priv)
         .with_key_bytes(&[0x07u8; 32])
+        .try_build()
+        .unwrap()
+}
+
+/// the fixed X25519 secret key of the `XEdDSA` bench
+fn x25519_secret() -> Multikey {
+    MultikeyBuilder::new(Codec::X25519Priv)
+        .with_key_bytes(&[0x42u8; 32])
         .try_build()
         .unwrap()
 }
@@ -142,10 +158,63 @@ fn bench_key_publication_lamport_merkle(c: &mut Criterion) {
     });
 }
 
+/// benchmark the stateless `XEdDSA` verification flow over an X25519 key
+fn bench_key_publication_xeddsa_x25519(c: &mut Criterion) {
+    let pop = create_key_publication_pop(
+        &x25519_secret(),
+        "xeddsa-x25519-v1",
+        b"bench-ctx",
+        &position(),
+    )
+    .unwrap();
+    c.bench_function("verify_key_publication_xeddsa_x25519", |b| {
+        let position = position();
+        b.iter(|| {
+            let mut guard = SignStateGuard::new();
+            verify_key_publication_pop(
+                black_box(&pop.proof),
+                black_box(&position),
+                Some(&mut guard),
+            )
+            .expect("the statement verifies");
+            guard
+        });
+    });
+}
+
+/// benchmark the steady-state transcript duplex: one fresh transcript per
+/// iteration bounds the state, so each measurement is the domain init plus
+/// one measured duplex call
+fn bench_transcript_duplex(c: &mut Criterion) {
+    let mut group = c.benchmark_group("transcript-duplex");
+    // one labeled absorb of a 64-byte payload per iteration
+    group.bench_function("transcript_absorb", |b| {
+        b.iter(|| {
+            let mut transcript = Multitranscript::new(b"verify-cost-bench");
+            transcript.append_label(b"verify-cost-absorb", black_box(&[0u8; 64]));
+            transcript
+        });
+    });
+    // one 32-byte challenge derivation per iteration
+    group.bench_function("transcript_challenge", |b| {
+        b.iter(|| {
+            let mut transcript = Multitranscript::new(b"verify-cost-bench");
+            let mut challenge = [0u8; 32];
+            transcript
+                .challenge_bytes(b"verify-cost-challenge", black_box(&mut challenge))
+                .expect("the challenge derives");
+            black_box(challenge)
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     verify_cost,
     bench_key_publication_ed25519,
     bench_key_publication_ml_dsa65,
     bench_key_publication_lamport_merkle,
+    bench_key_publication_xeddsa_x25519,
+    bench_transcript_duplex,
 );
 criterion_main!(verify_cost);

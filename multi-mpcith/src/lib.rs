@@ -26,6 +26,7 @@
 mod circuit;
 mod engine;
 mod error;
+mod eval;
 mod hash;
 mod mpc;
 mod params;
@@ -34,8 +35,13 @@ pub mod prove;
 mod seed_tree;
 mod shape;
 
+pub mod ml_kem;
 pub use circuit::{Circuit, Gate};
 pub use engine::Kkw18;
 pub use error::Error;
+pub use ml_kem::{
+    GateStats, MlKemCircuit, MlKemSuite, SEED_BYTES, circuit_gate_stats, evaluate_keygen,
+};
 pub use params::KkwParams;
+pub use shape::CAP_GATES;
 pub use shape::Dims;

@@ -19,6 +19,17 @@ zeroize = "1"
 
 [dev-dependencies]
 multi-transcript = { path = "../multi-transcript", version = "0.1" }
+# reference key-generation cross-checks (FIPS 203) and suite-test fixtures
+ml-kem = "0.3"
+# sibling checkout via the root `[patch.crates-io]` entry
+multi-key = "2.3"
+# byte-level sponge and permutation oracle shared with the reference
+sha3 = "0.11"
+# key-generation bench harness
+criterion = "0.8"
+
+[features]
+slow-tests = []
 
 [[test]]
 name = "engine"
@@ -27,6 +38,14 @@ path = "tests/engine.rs"
 [[test]]
 name = "engine_kat"
 path = "tests/kat/engine_kat.rs"
+
+[[test]]
+name = "ml_kem_kat"
+path = "tests/kat/ml_kem_kat.rs"
+
+[[bench]]
+name = "verify_cost"
+harness = false
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

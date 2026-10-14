@@ -4,14 +4,15 @@
 //! family and the transcript duplex.
 //!
 //! The signature benches measure `verify_key_publication_pop` wall time
-//! where the codec classes differ in what they cost: a stateless ed25519
-//! statement (the cheapest full-flow reference), a stateless ML-DSA-65
+//! where the codec classes differ in what they cost: a stateless ML-DSA-65
 //! statement (the lattice cost), a stateful Lamport-Merkle statement
 //! verified through a fresh guard each run (the guard bookkeeping on top
 //! of the one-time-signature check), and a stateless `XEdDSA` statement over
 //! an X25519 key (the Montgomery lift ahead of the strict signature
-//! check). The transcript-duplex group measures the steady-state absorb
-//! and challenge cost of one fresh `Multitranscript` per iteration.
+//! check). The stateless ed25519 reference joins the group under the
+//! `compat` feature that authorizes its publication. The transcript-duplex
+//! group measures the steady-state absorb and challenge cost of one fresh
+//! `Multitranscript` per iteration.
 //!
 //! The `XEdDSA` bench names its family: the verifier replays the statement
 //! transcript, lifts the published X25519 key to its canonical Edwards
@@ -55,7 +56,9 @@ fn position() -> PositionContext {
     }
 }
 
-/// the fixed ed25519 secret key of the stateless reference bench
+/// the fixed ed25519 secret key of the stateless reference bench; the
+/// classic codec publishes under the `compat` feature
+#[cfg(feature = "compat")]
 fn ed25519_secret() -> Multikey {
     MultikeyBuilder::new(Codec::Ed25519Priv)
         .with_key_bytes(&[0x42u8; 32])
@@ -87,7 +90,9 @@ fn lamport_secret() -> Multikey {
         .unwrap()
 }
 
-/// benchmark the stateless ed25519 verification flow
+/// benchmark the stateless ed25519 verification flow; the classic codec
+/// publishes under the `compat` feature
+#[cfg(feature = "compat")]
 fn bench_key_publication_ed25519(c: &mut Criterion) {
     let pop = create_key_publication_pop(
         &ed25519_secret(),
@@ -209,9 +214,23 @@ fn bench_transcript_duplex(c: &mut Criterion) {
     group.finish();
 }
 
+// the verification-cost benches of the build: the compat-gated ed25519
+// reference joins the group under the `compat` feature
+#[cfg(feature = "compat")]
 criterion_group!(
     verify_cost,
     bench_key_publication_ed25519,
+    bench_key_publication_ml_dsa65,
+    bench_key_publication_lamport_merkle,
+    bench_key_publication_xeddsa_x25519,
+    bench_transcript_duplex,
+);
+
+// the verification-cost benches of the build: the ed25519 reference
+// publishes under the `compat` feature, so the group runs without it here
+#[cfg(not(feature = "compat"))]
+criterion_group!(
+    verify_cost,
     bench_key_publication_ml_dsa65,
     bench_key_publication_lamport_merkle,
     bench_key_publication_xeddsa_x25519,

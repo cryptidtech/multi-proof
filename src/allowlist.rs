@@ -8,11 +8,15 @@
 //! sigils authorized for the authorization role in every build;
 //! `COMPAT_SIG_CODECS` names the six classic sigils that the `compat`
 //! feature additionally authorizes; and `KEM_POP_CODECS` names the KEM
-//! public-key codecs of the gate-pending KEM suites. Authorization by
-//! default consults only the first list, through
-//! [`authorize_authorization_role`].
+//! public-key codecs of the gate-pending KEM suites. Authorization
+//! consults only the first list, through
+//! [`authorize_authorization_role`]; key publication consults
+//! [`authorize_key_publication_role`], which admits the XEdDSA codec
+//! alongside the post-quantum list in every build and the compat list
+//! only under the `compat` feature.
 
 use crate::error::MultiproofError;
+use crate::xeddsa::is_xeddsa_codec;
 use multi_codec::Codec;
 
 /// the post-quantum signature sigils authorized for the authorization role
@@ -60,7 +64,7 @@ pub const PQ_ONLY_SIGIL_CODECS: [Codec; 33] = [
 ];
 
 /// the six classic signature sigils the `compat` feature additionally
-/// admits for the authorization proof role
+/// admits for the authorization and key-publication proof roles
 pub const COMPAT_SIG_CODECS: [Codec; 6] = [
     Codec::EddsaMsig,
     Codec::Es256KMsig,
@@ -135,4 +139,28 @@ pub fn authorize_authorization_role(codec: Codec) -> Result<(), crate::Error> {
         return Ok(());
     }
     Err(MultiproofError::NonPqAuthorization(codec).into())
+}
+
+/// consult the key-publication allowlist active in this build for a codec
+///
+/// Returns `Ok(())` for the XEdDSA codec in every build — the XEdDSA family
+/// is key-publication only, so its proof codec sits outside the signature
+/// lists — for the post-quantum list unconditionally, and for the compat
+/// list only when the `compat` feature is active. Every other codec in
+/// either configuration reports [`MultiproofError::NonPqKeyPublication`]
+/// with the codec.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::NonPqKeyPublication`] for every codec outside
+/// the allowlist active in this build.
+pub fn authorize_key_publication_role(codec: Codec) -> Result<(), crate::Error> {
+    if is_xeddsa_codec(codec) || is_pq_signature_codec(codec) {
+        return Ok(());
+    }
+    #[cfg(feature = "compat")]
+    if is_compat_signature_codec(codec) {
+        return Ok(());
+    }
+    Err(MultiproofError::NonPqKeyPublication(codec).into())
 }

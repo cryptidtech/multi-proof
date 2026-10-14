@@ -15,9 +15,10 @@
 //! 1. the scheme suite resolves through the registry to an active suite,
 //!    and an unknown or gate-pending suite fails closed before any proof
 //!    work;
-//! 2. the authorization role additionally consults the build's codec
-//!    allowlist, so the prover never emits a statement this build cannot
-//!    verify;
+//! 2. each protocol role also consults the build's codec allowlist — the
+//!    key-publication role through the publication gate and the
+//!    authorization role through the authorization gate — so the prover
+//!    never emits a statement this build cannot verify;
 //! 3. the statement derives the `sign-message` challenge from a placeholder
 //!    form whose proof payload is a one-byte placeholder, which is sound
 //!    because the transcript binds the proof-free statement: the proof
@@ -75,17 +76,22 @@ pub struct CreatedPop {
 /// The entry point for a published key's publication entry. The signature
 /// codec comes from the scheme suite, the public key derives from the
 /// secret key, and the statement binds the position's freshness digest and
-/// subject. A stateful signing key consumes one leaf: the return value
-/// carries the advanced key, which the caller must persist before the next
-/// signature of the same key.
+/// subject. The proof-system codec must be authorized for publication in
+/// this build: the XEdDSA codec and the post-quantum codecs in every
+/// build, the six classic codecs only under the `compat` feature. A
+/// stateful signing key consumes one leaf: the return value carries the
+/// advanced key, which the caller must persist before the next signature
+/// of the same key.
 ///
 /// # Errors
 ///
 /// Reports the registry's fail-closed error for an unknown or gate-pending
-/// scheme suite, [`MultiproofError::UnsupportedProofCodec`] for a suite
-/// whose proof system is not the signature family, the transparent
-/// multi-key errors of key derivation and signing, and every statement
-/// error of the final build.
+/// scheme suite, [`MultiproofError::NonPqKeyPublication`] for a proof codec
+/// the build does not authorize for publication,
+/// [`MultiproofError::UnsupportedProofCodec`] for a suite whose proof
+/// system is not the signature family, the transparent multi-key errors of
+/// key derivation and signing, and every statement error of the final
+/// build.
 pub fn create_key_publication_pop(
     secret_key: &Multikey,
     suite: &str,
@@ -268,7 +274,7 @@ fn site_local_builder(statement: &SiteLocalInputs<'_>) -> Builder {
 /// the shared prover flow of the two entry points
 ///
 /// The rules run in the order they bind: the registry resolution first,
-/// then the authorization allowlist, then key derivation and the codec
+/// then the role's allowlist consult, then key derivation and the codec
 /// pairing, then the freshness derivation, and the signature last.
 fn create_pop(
     secret_key: &Multikey,
@@ -294,11 +300,13 @@ fn create_pop(
         .proof_codec
         .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.to_string()))?;
 
-    // the authorization role consults the build's allowlist before any
-    // family work starts, so the prover never emits a statement this build
-    // cannot verify
-    if role == ProofRole::Authorization {
-        allowlist::authorize_authorization_role(proof_codec)?;
+    // each protocol role consults the build's allowlist before any family
+    // work starts, so the prover never emits a statement this build cannot
+    // verify
+    match role {
+        ProofRole::Authorization => allowlist::authorize_authorization_role(proof_codec)?,
+        ProofRole::KeyPublication => allowlist::authorize_key_publication_role(proof_codec)?,
+        ProofRole::SiteLocal(_) => {}
     }
 
     // each family owns the codecs it signs for: the XEdDSA suite holds its

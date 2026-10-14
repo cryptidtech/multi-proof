@@ -533,8 +533,8 @@ fn relay_round_trips_an_ml_dsa_65_publication() {
 }
 
 /// a classic signature publication round trips through the relay: the
-/// key-publication role is unconditioned, so the classic class round trips
-/// in every build
+/// classic class publishes only under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn relay_round_trips_an_ed25519_publication() {
     let position = position();
@@ -567,7 +567,7 @@ fn relay_round_trips_an_xeddsa_publication() {
 #[test]
 fn relay_rejects_a_non_key_publication_role() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let mut re_roled = statement.clone();
     re_roled
         .attributes
@@ -582,7 +582,7 @@ fn relay_rejects_a_non_key_publication_role() {
 #[test]
 fn relay_rejects_tampered_proof_data() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let mut tampered = statement
         .attributes
         .get(&AttrId::ProofData)
@@ -617,12 +617,12 @@ fn relay_rejects_tampered_proof_data() {
 }
 
 /// the relay rejects a site-local statement: the gate passes it to the
-/// host, whose family dispatch cannot verify the identity codec in this
-/// release
+/// host, whose key-publication gate fails the identity proof codec closed
+/// in this release
 #[test]
 fn relay_rejects_a_site_local_statement() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let rebuilt = {
         let mut builder =
             StatementBuilder::new(Codec::Identity).with_comment(statement.comment.as_str());
@@ -652,7 +652,7 @@ fn relay_rejects_a_site_local_statement() {
 #[test]
 fn relay_rejects_a_gate_pending_suite() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     for suite in ["ml-kem-768-vg-v1", "ml-kem-1024-vg-v1"] {
         // the prover rejects the inactive suite before any key work
         let error = create_key_publication_pop(&ed25519_key(), suite, CONTEXT, &position)
@@ -688,7 +688,7 @@ fn relay_rejects_a_gate_pending_suite() {
 #[test]
 fn relay_rejects_a_transcript_mode_mismatch() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let mut bytes = wire(&statement);
     let mode_byte = bytes
         .last_mut()
@@ -720,7 +720,7 @@ fn relay_rejects_a_transcript_mode_mismatch() {
 #[test]
 fn relay_rejects_malformed_and_non_multiproof_containers() {
     let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let bytes = wire(&statement);
 
     let truncated = &bytes[..bytes.len() - 1];
@@ -752,7 +752,7 @@ fn driver_state() -> HostState {
 /// container without verifying it
 #[test]
 fn the_decode_import_reports_the_header_fields() {
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
+    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
     let decoded = decode_delegate(&wire(&statement)).expect("the publication decodes");
     let proof_codec: u64 = statement.codec().into();
     assert_eq!(

@@ -74,7 +74,8 @@
 //!     MAX_DECODED_SIZE, Multiproof, MultiproofError, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS,
 //!     PositionContext, ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
 //!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, Unselected,
-//!     ViewBuilder, ViewKind, authorize_authorization_role, create_authorization_pop,
+//!     ViewBuilder, ViewKind, authorize_authorization_role,
+//!     authorize_key_publication_role, create_authorization_pop,
 //!     create_key_publication_pop, create_site_local_pop, is_compat_signature_codec,
 //!     is_kem_pop_codec, is_pq_signature_codec, suite_for_key_codec, suite_for_name,
 //!     suite_for_proof_codec, verify_authorization_pop, verify_key_publication_pop,
@@ -88,6 +89,7 @@
 //! let _ = (suite_for_name, suite_for_key_codec, suite_for_proof_codec);
 //! let _ = (
 //!     authorize_authorization_role,
+//!     authorize_key_publication_role,
 //!     is_pq_signature_codec,
 //!     is_compat_signature_codec,
 //!     is_kem_pop_codec,
@@ -245,10 +247,11 @@ pub use freshness::PositionContext;
 /// the scheme-suite registry accessors shared by the prover and verifier
 pub use registry::{suite_for_key_codec, suite_for_name, suite_for_proof_codec};
 
-/// the codec allowlists and their authorization predicates
+/// the codec allowlists and their role predicates
 pub use allowlist::{
     COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
-    is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
+    authorize_key_publication_role, is_compat_signature_codec, is_kem_pop_codec,
+    is_pq_signature_codec,
 };
 
 /// the canonical relay component bytes and their pinned digests

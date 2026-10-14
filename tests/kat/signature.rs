@@ -22,6 +22,12 @@
 //! was built in. One committed table per mode serves its configuration, and
 //! the `fips` feature selects which table compiles.
 //!
+//! The key-publication gate scopes the rows a build runs: the committed
+//! rows stay the authority, the `compat` build runs all ten committed
+//! rows, and the default build runs the five post-quantum rows. Each
+//! build's table is exactly the rows it runs, and the fixture half mirrors
+//! that table order.
+//!
 //! A statement also has to verify after storage. Every committed statement
 //! wire decodes and verifies against the committed position, including the
 //! representative wires of the randomized MAYO runs, so the committed bytes
@@ -43,11 +49,15 @@ use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey};
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, Builder as StatementBuilder, Error, Multiproof, MultiproofError,
-    create_key_publication_pop, transcript, verify_key_publication_pop,
+    AttrId, Multiproof, create_key_publication_pop, transcript, verify_key_publication_pop,
 };
-use multi_sig::{Multisig, ViewBuilder as MultisigViewBuilder};
+#[cfg(feature = "compat")]
+use multi_proof::{Builder as StatementBuilder, Error, MultiproofError};
+use multi_sig::Multisig;
+#[cfg(feature = "compat")]
+use multi_sig::ViewBuilder as MultisigViewBuilder;
 use multi_trait::{Null as _, TryDecodeFrom};
+#[cfg(feature = "compat")]
 use multi_util::CodecInfo as _;
 
 /// the application context the committed statements publish into
@@ -89,6 +99,10 @@ fn position() -> PositionContext {
 }
 
 /// the fixture keys and suites of the committed rows, in table order
+///
+/// The fixture half mirrors the rows of the active table: the classic half
+/// first, as committed, only under the `compat` feature, and the
+/// post-quantum half continuing in every build.
 fn fixtures() -> Vec<(Multikey, &'static str)> {
     let key = |codec: Codec, bytes: &[u8]| -> Multikey {
         MultikeyBuilder::new(codec)
@@ -96,7 +110,8 @@ fn fixtures() -> Vec<(Multikey, &'static str)> {
             .try_build()
             .expect("a fixture key builds")
     };
-    vec![
+    #[cfg(feature = "compat")]
+    let fixtures = vec![
         (key(Codec::Ed25519Priv, &[0x42u8; 32]), "eddsa-msig-v1"),
         (key(Codec::Secp256K1Priv, &[1u8; 32]), "es256k-msig-v1"),
         (key(Codec::P256Priv, &[1u8; 32]), "es256-msig-v1"),
@@ -107,7 +122,16 @@ fn fixtures() -> Vec<(Multikey, &'static str)> {
         (key(Codec::Mayo1Priv, &[0x09u8; 24]), "mayo-1-v1"),
         (key(Codec::Mayo3Priv, &[0x09u8; 32]), "mayo-3-v1"),
         (key(Codec::Mayo5Priv, &[0x09u8; 40]), "mayo-5-v1"),
-    ]
+    ];
+    #[cfg(not(feature = "compat"))]
+    let fixtures = vec![
+        (key(Codec::MlDsa65Priv, &[0x07u8; 32]), "ml-dsa-65-v1"),
+        (key(Codec::MlDsa87Priv, &[0x07u8; 32]), "ml-dsa-87-v1"),
+        (key(Codec::Mayo1Priv, &[0x09u8; 24]), "mayo-1-v1"),
+        (key(Codec::Mayo3Priv, &[0x09u8; 32]), "mayo-3-v1"),
+        (key(Codec::Mayo5Priv, &[0x09u8; 40]), "mayo-5-v1"),
+    ];
+    fixtures
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -149,8 +173,10 @@ fn proof_payload_hex(mp: &Multiproof) -> String {
     hex(&Vec::from(ms))
 }
 
-/// re-encode a statement around a new proof payload, keeping every other
-/// container fact
+/// the fixture half of the committed ES256 row, rebuilt around a new proof
+/// payload, keeping every other container fact; the ES256 row runs under
+/// the `compat` feature
+#[cfg(feature = "compat")]
 fn replace_proof_data(mp: &Multiproof, proof: &[u8]) -> Multiproof {
     let mut builder = StatementBuilder::new(mp.codec()).with_comment(&mp.comment);
     for (id, value) in &mp.attributes {
@@ -166,7 +192,9 @@ fn replace_proof_data(mp: &Multiproof, proof: &[u8]) -> Multiproof {
 }
 
 /// big-endian subtraction `n - s` of 32-byte operands, the test-local
-/// mirror of the crate's low-s normalization arithmetic
+/// mirror of the crate's low-s normalization arithmetic; the low-s rule is
+/// compat-gated, so the helper is too
+#[cfg(feature = "compat")]
 fn big_sub(minuend: &[u8; 32], subtrahend: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     let mut borrow = 0u16;
@@ -191,6 +219,9 @@ fn big_sub(minuend: &[u8; 32], subtrahend: &[u8]) -> [u8; 32] {
 #[cfg(not(feature = "fips"))]
 mod kat {
     use super::Row;
+    // the classic rows hold their committed table positions under the
+    // `compat` feature, which authorizes their publication
+    #[cfg(feature = "compat")]
     pub const ED25519: Row = (
         "b0a6c00683a6c0060009004ab92483a6c006000100407eb086144e227c4f551cbba429a0749fc2e47e9080a2a99ff6caab076b5688032e504ff43be2599fe154b03a81d3902699fade28caa8c8b06f228677ce02c0040101010302ed010428ba24ed01000101202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1205156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65646473612d6d7369672d76310b0100",
         Some(
@@ -198,6 +229,7 @@ mod kat {
         ),
         "b920b2ef0b0de2846cf689fbc6c88a6581f994f0de466b61826769c8cfd567ca",
     );
+    #[cfg(feature = "compat")]
     pub const ES256K: Row = (
         "b0a6c00680a6c0060009004ab92480a6c00600010040103c6be8bd830f7b9e4a7172464223b766d1f2cd13761bb9d4ef6647ee1502aa7169ff4cdf70c29984d28ee30fa1e82eb1a211dd64f4ad08bb995d62056f5e710101010302e7010429ba24e70100010121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f05156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090e65733235366b2d6d7369672d76310b0100",
         Some(
@@ -205,6 +237,7 @@ mod kat {
         ),
         "8b1b6c0b3a62e30d2986d40bb4c08561524f7c5ba386924946f304e7ea878a87",
     );
+    #[cfg(feature = "compat")]
     pub const ES256: Row = (
         "b0a6c00688a6c0060009004ab92488a6c006000100402f42700b3583051af3843f7e30547e73271a5c09b096fc8e8f05f9ec0ed2fe5a6af496a032f517a024c86056a9e74bc4687617258424db458b2beb5e9347da12010101030280240449ba24802400010141046ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca163c4f753a55bf01dc53f6c0b0c7eee78b40c6ff7d25a96e2282b989cef71c144a05156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733235362d6d7369672d76310b0100",
         Some(
@@ -212,6 +245,7 @@ mod kat {
         ),
         "28c646d04ab048533092d7ff4654d5d32c8437fbc3acc47eecfb8b85a83dd4f4",
     );
+    #[cfg(feature = "compat")]
     pub const ES384: Row = (
         "b0a6c00689a6c0060009006ab92489a6c006000100609ca06ce88771ba528b41b7f75b64d167b76207c139b2923faed96525e56baab8b39f4d644a1fa0fc7c29fd5b2c2bbdfb7260e4bc6f8e189052321d4ab87ccdd100c47f06d0f4e3f316a3cb434e0aaaf68a7ff627ca92a140172ef88744d807ff010101030281240469ba248124000101610443e3af2a0db9086750976877650f426d2157a45e10de646ff857198b226df0d4b2243408e03ba711d9c34c51cb344413dd12e3cea20d5112f06b0831d2ea139ba34061f8310e9744fd18d915ef34f6f2c670e34c63eeb80bcc613ecb91f2c19605156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733338342d6d7369672d76310b0100",
         Some(
@@ -219,6 +253,7 @@ mod kat {
         ),
         "ca459002e609b150dde0f1a22941681c67c0809d74416b693b6228f9441a3a57",
     );
+    #[cfg(feature = "compat")]
     pub const ES521: Row = (
         "b0a6c0068aa6c0060009008f01b9248aa6c0060001008401004648e94619162d52cdb18cff96373297164a62d1838a4747dad8415315fd665267777bff0c9743b8f7e2dc80b97029de11a9ada0f66fb4dab1579808da2ee832ce00c235f0a821e0c4d81741c9562597110884ffc2ec077bcaf0eeaa5035d984e44fdbe259abc950201ca9bd97f6c6089f48d7f97d0c3c0b281ae8957b4db6a6f9a2f301010103028224044bba2482240001014302011cf67653aafb732264dca4afb887bfdbccf09f2737335b0effb8a2febd42f602784cf51b59981c2b22de8ffd26444634764737001b574656c6d5435791e745e8d205156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733532312d6d7369672d76310b0100",
         Some(
@@ -255,6 +290,9 @@ mod kat {
         None,
         "9e1c850eeeffca76d6581c3c99fe2cb9a6acdbe7e298c0b74b170563389240a3",
     );
+    // the gate rejects a classic statement before the low-s rule without
+    // the `compat` feature, so the high-s wire compiles only there
+    #[cfg(feature = "compat")]
     pub const ES256_HIGH_S_PAYLOAD: &str = "b92488a6c006000100402f42700b3583051af3843f7e30547e73271a5c09b096fc8e8f05f9ec0ed2fe5a950b695ecd0ae860db379fa95618b43b5470e38822f2c33f688ddf64691b4b3f";
 }
 
@@ -264,6 +302,9 @@ mod kat {
 #[cfg(feature = "fips")]
 mod kat {
     use super::Row;
+    // the classic rows hold their committed table positions under the
+    // `compat` feature, which authorizes their publication
+    #[cfg(feature = "compat")]
     pub const ED25519: Row = (
         "b0a6c00683a6c0060009004ab92483a6c006000100400ebf5271f68dd746afce5538e301e400fa9d1e857b203b1dff320425486c972790c7c1059a65bd164d030b3312c538520ceb5ea3f34fdeacf4383925e1f5fd040101010302ed010428ba24ed01000101202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1205156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65646473612d6d7369672d76310b0101",
         Some(
@@ -271,6 +312,7 @@ mod kat {
         ),
         "1494a8d591f501b2991fd1a7535b78b5deae981175b1ebbfc9b55f786a297563",
     );
+    #[cfg(feature = "compat")]
     pub const ES256K: Row = (
         "b0a6c00680a6c0060009004ab92480a6c00600010040ef60601f86cae83297c827726e35b1585379ee9d13a822f74ee2d0f48e2507986bd8395e581108f823813a09de011c823db15926a4a6d6be3e2e01003f4cc3130101010302e7010429ba24e70100010121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f05156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090e65733235366b2d6d7369672d76310b0101",
         Some(
@@ -278,6 +320,7 @@ mod kat {
         ),
         "83315918456a74122c877df716adac0428fbd98d7dda1a25da2e281579133195",
     );
+    #[cfg(feature = "compat")]
     pub const ES256: Row = (
         "b0a6c00688a6c0060009004ab92488a6c0060001004028f81b39161e2d009c49d9b6358a219a659e1d4d9a51192ac061459d2de71b9a1a71c96503755a268be0d1699b013cdd6c64ac7a29119c4aebe83df6788d18f3010101030280240449ba24802400010141046ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca163c4f753a55bf01dc53f6c0b0c7eee78b40c6ff7d25a96e2282b989cef71c144a05156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733235362d6d7369672d76310b0101",
         Some(
@@ -285,6 +328,7 @@ mod kat {
         ),
         "f111a631de3e3be4ce0e763b1d67c4eb1f158d954b360f87c2354994cfa82b15",
     );
+    #[cfg(feature = "compat")]
     pub const ES384: Row = (
         "b0a6c00689a6c0060009006ab92489a6c006000100600c4c5c8001326703174618257d498e1f2b50147c762266bcd5bd9b559314147f85b0f8df7df586e384dc96f1d02a10c362de92310f2cfba084f529b72bf7006fe7eed6ee63d1a3d4ef0fe65c3cb9dc8cd074e943d676b22649446889dcdf746b010101030281240469ba248124000101610443e3af2a0db9086750976877650f426d2157a45e10de646ff857198b226df0d4b2243408e03ba711d9c34c51cb344413dd12e3cea20d5112f06b0831d2ea139ba34061f8310e9744fd18d915ef34f6f2c670e34c63eeb80bcc613ecb91f2c19605156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733338342d6d7369672d76310b0101",
         Some(
@@ -292,6 +336,7 @@ mod kat {
         ),
         "dfce945a20fa2fa4542427b25178af786beea052a16b6a4d898f508e0d8de1a3",
     );
+    #[cfg(feature = "compat")]
     pub const ES521: Row = (
         "b0a6c0068aa6c0060009008f01b9248aa6c00600010084010081d29f06d141ede0b9ecd2b05a9c7249e1f4af86c8c099509d05bda7262d2031ecede09bbf2f70c88856114b2f367d46081464ac482b5908880e0b17524ab2f434001780a22aceed93ff8844b20aee919194276c895bb5832831eede63d1072384909f989253e33182ee900b35a17af14428e854c130216e8ff99f6a99d10f465f503701010103028224044bba2482240001014302011cf67653aafb732264dca4afb887bfdbccf09f2737335b0effb8a2febd42f602784cf51b59981c2b22de8ffd26444634764737001b574656c6d5435791e745e8d205156b61742d7369676e61747572652d7375626a65637407156b61742d7369676e61747572652d636f6e746578740820e1c5f47cae1c27463275d35cd5f1d5208bb9d3792e676cda0ce74403a278b77f090d65733532312d6d7369672d76310b0101",
         Some(
@@ -328,11 +373,29 @@ mod kat {
         None,
         "1ce3a30af174a055fe2fcb7e90911f79c49fd8415469ea3fbe4fc9c733012e09",
     );
+    // the gate rejects a classic statement before the low-s rule without
+    // the `compat` feature, so the high-s wire compiles only there
+    #[cfg(feature = "compat")]
     pub const ES256_HIGH_S_PAYLOAD: &str = "b92488a6c0060001004028f81b39161e2d009c49d9b6358a219a659e1d4d9a51192ac061459d2de71b9ae58e3699fc8aa5da741f2e9664fec32250824e337e06023a07d18ccc83d60c5e";
 }
 
 /// the committed rows in fixture order, from the transcript mode that
-/// compiled
+/// compiled: the five post-quantum rows in every build, and the five
+/// classic rows holding their committed table positions only under the
+/// `compat` feature that authorizes their publication
+#[cfg(not(feature = "compat"))]
+const TABLE: [(&str, Row); 5] = [
+    ("ML_DSA_65", kat::ML_DSA_65),
+    ("ML_DSA_87", kat::ML_DSA_87),
+    ("MAYO_1", kat::MAYO_1),
+    ("MAYO_3", kat::MAYO_3),
+    ("MAYO_5", kat::MAYO_5),
+];
+
+/// the committed rows in fixture order, from the transcript mode that
+/// compiled: the classic rows first, as committed, run under the `compat`
+/// feature, with the post-quantum rows continuing in every build
+#[cfg(feature = "compat")]
 const TABLE: [(&str, Row); 10] = [
     ("ED25519", kat::ED25519),
     ("ES256K", kat::ES256K),
@@ -420,6 +483,10 @@ fn test_committed_statements_verify() {
 /// the committed ES256 payload's s complement is exactly the committed
 /// high-s payload wire, the complement is its own inverse, and a statement
 /// rebuilt around the high-s payload rejects at the verifier
+///
+/// The low-s rule runs after the key-publication gate, and only a classic
+/// codec gates to it, so the rule holds under the `compat` feature.
+#[cfg(feature = "compat")]
 #[test]
 fn test_es256_high_s_complement_rejects() {
     let (name, row) = TABLE[2];

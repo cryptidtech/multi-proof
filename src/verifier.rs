@@ -6,10 +6,11 @@
 //! [`verify_key_publication_pop`] verifies a key-publication entry: the
 //! statement must carry the key-publication role, its freshness attribute
 //! must equal the caller's position context, and its proof must speak for
-//! the published key. [`verify_authorization_pop`] additionally consults
-//! the build's codec allowlist before any verification work, so a
-//! post-quantum codec authorizes in every build and the six classic codecs
-//! only under the `compat` feature.
+//! the published key. Both entry points consult the build's codec
+//! allowlist before any verification work: the key-publication consult
+//! admits the XEdDSA codec alongside the post-quantum list, while the
+//! authorization consult admits only the post-quantum list, and the six
+//! classic codecs pass either role only under the `compat` feature.
 //!
 //! Both entry points run the full statement rules first — the transcript
 //! constructor validates every rule, the registry pairing, the per-suite
@@ -54,7 +55,10 @@ const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 ///
 /// The entry point for a published key's publication entry. The statement
 /// must carry the key-publication role; an authorization statement rejects
-/// with [`MultiproofError::RoleMismatch`]. The freshness attribute must
+/// with [`MultiproofError::RoleMismatch`]. The statement's proof-system
+/// codec must be authorized for publication in this build: the XEdDSA
+/// codec and the post-quantum codecs in every build, the six classic
+/// codecs only under the `compat` feature. The freshness attribute must
 /// equal the position context's derived digest, and the statement's proof
 /// payload must verify for the challenge the statement transcript derives
 /// against the key the statement publishes.
@@ -67,9 +71,11 @@ const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 /// # Errors
 ///
 /// Reports [`MultiproofError::RoleMismatch`] for a statement of another
-/// role, the freshness-check error for a position the freshness attribute
-/// does not match, and every statement and proof-family error of the
-/// statement rules and the signature family rules.
+/// role, [`MultiproofError::NonPqKeyPublication`] for a codec the build
+/// does not authorize for publication, the freshness-check error for a
+/// position the freshness attribute does not match, and every statement
+/// and proof-family error of the statement rules and the signature family
+/// rules.
 pub fn verify_key_publication_pop(
     mp: &Multiproof,
     position: &freshness::PositionContext,
@@ -107,10 +113,9 @@ pub fn verify_authorization_pop(
 /// the shared verification flow of the two entry points
 ///
 /// Rules run in the order they bind: the statement's role first, the
-/// authorization allowlist for the authorization role, the position
-/// freshness, the statement transcript (which validates the full statement
-/// and absorbs the fourteen protocol steps), and the proof rules of the
-/// statement's proof family.
+/// role's allowlist consult, the position freshness, the statement
+/// transcript (which validates the full statement and absorbs the fourteen
+/// protocol steps), and the proof rules of the statement's proof family.
 fn verify_statement(
     mp: &Multiproof,
     expected: ProofRole,
@@ -125,10 +130,12 @@ fn verify_statement(
         return Err(MultiproofError::RoleMismatch { expected, found }.into());
     }
 
-    // the authorization role consults the build's allowlist before any
+    // each protocol role consults the build's allowlist before any
     // verification work happens at all
-    if expected == ProofRole::Authorization {
-        allowlist::authorize_authorization_role(mp.codec())?;
+    match expected {
+        ProofRole::Authorization => allowlist::authorize_authorization_role(mp.codec())?,
+        ProofRole::KeyPublication => allowlist::authorize_key_publication_role(mp.codec())?,
+        ProofRole::SiteLocal(_) => {}
     }
 
     // the freshness attribute binds the statement to the caller's position
@@ -353,6 +360,26 @@ mod tests {
         (secret, public)
     }
 
+    /// the fixed ML-DSA-65 secret key and its public key
+    ///
+    /// The seed is a fixed fixture: ML-DSA expands the 32-byte seed
+    /// deterministically, so the keypair is the same in every build, and
+    /// the codec is post-quantum, so the key-publication gate admits it in
+    /// every build.
+    fn ml_dsa_65_keypair() -> (Multikey, Multikey) {
+        let secret = multi_key::Builder::new(Codec::MlDsa65Priv)
+            .with_key_bytes(&[0x07u8; 32])
+            .try_build()
+            .unwrap();
+        let public = MultikeyViewBuilder::new(&secret)
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        (secret, public)
+    }
+
     /// the fixed position context of the verifier tests
     fn position() -> freshness::PositionContext {
         freshness::PositionContext {
@@ -369,20 +396,27 @@ mod tests {
     /// build a key-publication statement for the key pair
     ///
     /// The proof data is the wire bytes of `ms`; every other attribute is
-    /// fixed. The statement validates at build, which is the same validation
-    /// the verifier re-runs through the transcript constructor.
-    fn key_publication_statement(public: &Multikey, ms: &multi_sig::Multisig) -> Multiproof {
+    /// fixed, with the statement's proof-system codec and scheme suite
+    /// naming the signing class of the key. The statement validates at
+    /// build, which is the same validation the verifier re-runs through the
+    /// transcript constructor.
+    fn key_publication_statement(
+        public: &Multikey,
+        ms: &multi_sig::Multisig,
+        proof_codec: Codec,
+        suite: &str,
+    ) -> Multiproof {
         let key_wire = Vec::from(public.clone());
-        Builder::new(Codec::EddsaMsig)
+        Builder::new(proof_codec)
             .with_comment("verifier unit statement")
             .with_proof_data(&Vec::from(ms.clone()))
             .with_proof_role(1)
-            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_key_algorithm(public.codec())
             .with_public_key(&key_wire)
             .with_context(b"verifier-unit")
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position().derive_freshness().unwrap())
-            .with_scheme_suite("eddsa-msig-v1")
+            .with_scheme_suite(suite)
             .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap()
@@ -410,28 +444,28 @@ mod tests {
     }
 
     #[test]
-    fn test_key_publication_round_trip_ed25519() {
-        let (secret, public) = ed25519_keypair();
+    fn test_key_publication_round_trip_ml_dsa_65() {
+        let (secret, public) = ml_dsa_65_keypair();
         let position = position();
 
         // a placeholder statement derives the challenge
-        let placeholder = Builder::new(Codec::EddsaMsig)
+        let placeholder = Builder::new(Codec::MlDsa65Msig)
             .with_comment("verifier unit statement")
             .with_proof_data(&[0u8; 1])
             .with_proof_role(1)
-            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_key_algorithm(Codec::MlDsa65Pub)
             .with_public_key(&Vec::from(public.clone()))
             .with_context(b"verifier-unit")
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("eddsa-msig-v1")
+            .with_scheme_suite("ml-dsa-65-v1")
             .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
         let ms = sign_statement_challenge(&secret, &placeholder);
 
         // the real statement carries the signed challenge as its proof
-        let statement = key_publication_statement(&public, &ms);
+        let statement = key_publication_statement(&public, &ms, Codec::MlDsa65Msig, "ml-dsa-65-v1");
         let mut guard = SignStateGuard::new();
         verify_key_publication_pop(&statement, &position, Some(&mut guard)).unwrap();
         // a stateless key needs no guard
@@ -440,18 +474,18 @@ mod tests {
 
     #[test]
     fn test_key_publication_rejects_a_tampered_proof() {
-        let (secret, public) = ed25519_keypair();
+        let (secret, public) = ml_dsa_65_keypair();
         let position = position();
-        let placeholder = Builder::new(Codec::EddsaMsig)
+        let placeholder = Builder::new(Codec::MlDsa65Msig)
             .with_comment("verifier unit statement")
             .with_proof_data(&[0u8; 1])
             .with_proof_role(1)
-            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_key_algorithm(Codec::MlDsa65Pub)
             .with_public_key(&Vec::from(public.clone()))
             .with_context(b"verifier-unit")
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("eddsa-msig-v1")
+            .with_scheme_suite("ml-dsa-65-v1")
             .with_transcript_mode(TranscriptMode::ACTIVE)
             .try_build()
             .unwrap();
@@ -466,7 +500,7 @@ mod tests {
             .get_mut(&multi_sig::AttrId::SigData)
             .expect("the signature carried signature data");
         sig_attr[10] ^= 0x01;
-        let statement = key_publication_statement(&public, &ms);
+        let statement = key_publication_statement(&public, &ms, Codec::MlDsa65Msig, "ml-dsa-65-v1");
         let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
         assert!(
             !matches!(err, Error::Multiproof(MultiproofError::RoleMismatch { .. }))
@@ -515,6 +549,8 @@ mod tests {
                 .with_signature_bytes(&[0u8; 64])
                 .try_build()
                 .unwrap(),
+            Codec::EddsaMsig,
+            "eddsa-msig-v1",
         );
         let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
         assert!(

@@ -10,8 +10,11 @@
 //! XMSS class behind the `slow-tests` feature. The post-quantum classes
 //! round-trip both roles in every build; the classic classes hold their
 //! authorization round trips in `compat.rs` under the `compat` feature,
-//! because the authorization role is post-quantum-only by default. Key
-//! publication is unconditioned, so the classic classes round-trip here.
+//! because the authorization role is post-quantum-only by default. The
+//! key-publication gate admits the post-quantum classes and `XEdDSA` in
+//! every build and the classic classes only under the `compat` feature,
+//! so the classic publication round trips below hold under `compat` and
+//! every other codec reports `MultiproofError::NonPqKeyPublication`.
 //!
 //! The stateful Lamport-Merkle cases exercise the guard rules: a leaf the
 //! guard already backed rejects as `StatefulLeafReuse`, a leaf below the
@@ -36,7 +39,9 @@ use multi_proof::{
     SignStateGuard, create_authorization_pop, create_key_publication_pop, transcript,
     verify_authorization_pop, verify_key_publication_pop,
 };
-use multi_sig::{Builder as MultisigBuilder, Multisig, ViewBuilder as MultisigViewBuilder};
+#[cfg(feature = "compat")]
+use multi_sig::ViewBuilder as MultisigViewBuilder;
+use multi_sig::{Builder as MultisigBuilder, Multisig};
 use multi_trait::{EncodeInto, Null as _, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varbytes, Varuint};
@@ -88,7 +93,9 @@ fn ed25519_secret() -> Multikey {
     fixed_secret(Codec::Ed25519Priv, &[0x42u8; 32])
 }
 
-/// a fixed scalar secret key of the given scalar width
+/// a fixed scalar secret key of the given scalar width; the scalar codecs
+/// are classic, so the helper runs under the `compat` feature
+#[cfg(feature = "compat")]
 fn scalar_secret(codec: Codec, scalar_len: usize) -> Multikey {
     fixed_secret(codec, &vec![1u8; scalar_len])
 }
@@ -137,33 +144,42 @@ fn authorization_round_trip(secret: &Multikey, suite: &str) {
 
 // -- key-publication round trips, one test per deterministic codec class
 
-/// Ed25519 round trip from the fixed seed
+/// Ed25519 round trip from the fixed seed; the classic class publishes
+/// under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_ed25519() {
     key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
 }
 
 /// secp256k1 round trip from the fixed scalar; the stack emits the low-s
-/// form itself
+/// form itself, and the classic class publishes under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_es256k() {
     key_publication_round_trip(&scalar_secret(Codec::Secp256K1Priv, 32), "es256k-msig-v1");
 }
 
 /// P-256 round trip from the fixed scalar; the prover normalizes a high-s
-/// signature into the low-s form the verifier enforces
+/// signature into the low-s form the verifier enforces, and the classic
+/// class publishes under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_es256() {
     key_publication_round_trip(&scalar_secret(Codec::P256Priv, 32), "es256-msig-v1");
 }
 
-/// P-384 round trip from the fixed scalar
+/// P-384 round trip from the fixed scalar; the classic class publishes
+/// under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_es384() {
     key_publication_round_trip(&scalar_secret(Codec::P384Priv, 48), "es384-msig-v1");
 }
 
-/// P-521 round trip from the fixed scalar
+/// P-521 round trip from the fixed scalar; the classic class publishes
+/// under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_es521() {
     key_publication_round_trip(&scalar_secret(Codec::P521Priv, 66), "es521-msig-v1");
@@ -226,14 +242,18 @@ fn test_key_publication_round_trip_slh_dsa() {
     key_publication_round_trip(&secret, "slh-dsa-sha2-128f-v1");
 }
 
-/// RSA-2048 round trip; the test needs host randomness for keygen
+/// RSA-2048 round trip; the test needs host randomness for keygen, and the
+/// classic class publishes under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_rsa_2048() {
     let secret = random_secret(Codec::Rsa2048Priv);
     key_publication_round_trip(&secret, "rs256-msig-v1");
 }
 
-/// RSA-3072 round trip; the test needs host randomness for keygen
+/// RSA-3072 round trip; the test needs host randomness for keygen, and the
+/// classic class publishes under the `compat` feature
+#[cfg(feature = "compat")]
 #[test]
 fn test_key_publication_round_trip_rsa_3072() {
     let secret = random_secret(Codec::Rsa3072Priv);
@@ -561,7 +581,9 @@ fn swapped_pairs_wire(canonical: &[u8]) -> Vec<u8> {
 }
 
 /// big-endian subtraction `n - s` of equal-width operands, the test-local
-/// mirror of the crate's low-s normalization arithmetic
+/// mirror of the crate's low-s normalization arithmetic; the low-s rule is
+/// compat-gated, so the helper is too
+#[cfg(feature = "compat")]
 fn big_sub(minuend: &[u8; 32], subtrahend: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     let mut borrow = 0u16;
@@ -619,7 +641,10 @@ fn test_role_mismatch_both_directions() {
 /// the payload codec equality rule
 #[test]
 fn test_codec_mismatch_proof_payload() {
-    let pop = key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
     let foreign = MultisigBuilder::new(Codec::Es256Msig)
         .with_message_bytes(&[0u8; 32])
         .with_signature_bytes(&[0u8; 64])
@@ -632,7 +657,7 @@ fn test_codec_mismatch_proof_payload() {
         matches!(
             err,
             Error::Multiproof(MultiproofError::CodecMismatch {
-                statement: Codec::EddsaMsig,
+                statement: Codec::MlDsa65Msig,
                 signature: Codec::Es256Msig,
             })
         ),
@@ -719,7 +744,10 @@ fn public_of(secret: &Multikey) -> Multikey {
 /// trailing material builds into a statement and the verify rejects it.
 #[test]
 fn test_trailing_proof_bytes_rejected() {
-    let pop = key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
     let canonical = pop
         .proof
         .attributes
@@ -780,7 +808,10 @@ fn test_non_canonical_reencode_rejected() {
 /// framing rule still holds
 #[test]
 fn test_tampered_signature_byte_rejected() {
-    let pop = key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
     let mut ms = proof_multisig(&pop.proof);
     let sig_data = ms
         .attributes
@@ -808,6 +839,9 @@ fn test_tampered_signature_byte_rejected() {
 ///
 /// The prover normalizes before storing, so the flip starts from a produced
 /// statement and only replaces the s component with its `n - s` complement.
+/// The low-s rule runs after the key-publication gate, and only a classic
+/// codec gates to it, so the rule holds under the `compat` feature.
+#[cfg(feature = "compat")]
 #[test]
 fn test_high_s_rejected() {
     let pop = key_publication_round_trip(&scalar_secret(Codec::P256Priv, 32), "es256-msig-v1");
@@ -851,7 +885,10 @@ fn test_high_s_rejected() {
 /// rule
 #[test]
 fn test_freshness_mismatch_rejected() {
-    let pop = key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
     let mut moved = position();
     moved.seqno += 1;
     let err = verify_key_publication_pop(&pop.proof, &moved, None)

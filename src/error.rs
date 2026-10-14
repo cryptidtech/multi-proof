@@ -175,6 +175,13 @@ pub enum MultiproofError {
     /// consulted for the authorization role
     #[error("codec {0} is not authorized for the authorization role in this build")]
     NonPqAuthorization(Codec),
+    /// a codec outside the key-publication allowlist active in this build was
+    /// consulted for the key-publication role
+    ///
+    /// The XEdDSA codec bypasses this gate in every build; the compat codecs
+    /// pass only when the crate builds with the `compat` feature.
+    #[error("codec {0} is not authorized for the key-publication role in this build")]
+    NonPqKeyPublication(Codec),
     /// the statement's proof-system codec does not match the codec the proof
     /// payload carries, or the proof payload does not sign for the key
     /// algorithm the statement names
@@ -234,6 +241,7 @@ impl MultiproofError {
             Self::FreshnessMismatch => "FreshnessMismatch",
             Self::TranscriptModeMismatch { .. } => "TranscriptModeMismatch",
             Self::NonPqAuthorization(_) => "NonPqAuthorization",
+            Self::NonPqKeyPublication(_) => "NonPqKeyPublication",
             Self::CodecMismatch { .. } => "CodecMismatch",
             Self::RoleMismatch { .. } => "RoleMismatch",
             Self::StatefulKeyUnguarded(_) => "StatefulKeyUnguarded",
@@ -279,6 +287,10 @@ mod tests {
         assert_eq!(
             AttributesError::InvalidAttributeValue(0xFF).kind(),
             "InvalidAttributeValue"
+        );
+        assert_eq!(
+            MultiproofError::NonPqKeyPublication(Codec::EddsaMsig).kind(),
+            "NonPqKeyPublication"
         );
         assert_eq!(
             MultiproofError::CodecMismatch {
@@ -348,6 +360,8 @@ mod tests {
         };
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::NonPqAuthorization(Codec::EddsaMsig);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::NonPqKeyPublication(Codec::EddsaMsig);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::CodecMismatch {
             statement: Codec::MlDsa65Msig,

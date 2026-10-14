@@ -266,7 +266,7 @@ impl<'de> DeserializeSeed<'de> for AttributesBudget<'_> {
 mod tests {
     use super::*;
     use multi_base::Base;
-    use serde::{Serialize, Serializer};
+    use serde_test::{Compact, Token, assert_de_tokens_error};
 
     /// The multibase string of an attribute's varbytes wire frame: the
     /// form the human-readable path decodes attribute values from,
@@ -347,35 +347,24 @@ mod tests {
     }
 
     /// The binary serde path delegates to the strict conversion: a byte
-    /// buffer carrying a container plus junk bytes rejects, while the same
-    /// buffer decodes through the streaming remainder form.
+    /// buffer carrying a container plus extra bytes rejects with the
+    /// trailing-bytes error through every byte-buffer arm the visitor
+    /// implements. The compact token form drives the non-human-readable
+    /// branch, the branch the deserializers that cannot lend slices
+    /// reach.
     #[test]
     fn test_binary_serde_rejects_trailing_bytes() {
-        // rides the padded wire as one CBOR byte string, the form the
-        // binary deserialize path reads; serde's own slice impls
-        // serialize a sequence instead, so the bytes need the explicit
-        // serialize_bytes form
-        struct WireBytes<'a>(&'a Vec<u8>);
-
-        impl Serialize for WireBytes<'_> {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
-                serializer.serialize_bytes(self.0)
-            }
-        }
-
         let mut wire: Vec<u8> = Multiproof::default().into();
-        wire.extend_from_slice(&[0xFF]);
+        wire.push(0xFF);
+        let wire: &'static [u8] = Box::leak(wire.into_boxed_slice());
 
-        let mut cbor = Vec::new();
-        ciborium::into_writer(&WireBytes(&wire), &mut cbor).unwrap();
+        let expected = MultiproofError::TrailingBytes(1).to_string();
 
-        let err = ciborium::from_reader::<Multiproof, _>(cbor.as_slice()).unwrap_err();
-        assert!(
-            err.to_string().contains("extra bytes"),
-            "unexpected error: {err}"
-        );
+        // borrowed bytes: the arm a lending deserializer reaches
+        assert_de_tokens_error::<Compact<Multiproof>>(&[Token::BorrowedBytes(wire)], &expected);
+        // owned bytes and byte buffers: the arms the deserializers
+        // without slice lending reach
+        assert_de_tokens_error::<Compact<Multiproof>>(&[Token::Bytes(wire)], &expected);
+        assert_de_tokens_error::<Compact<Multiproof>>(&[Token::ByteBuf(wire)], &expected);
     }
 }

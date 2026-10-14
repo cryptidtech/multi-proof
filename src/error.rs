@@ -93,6 +93,13 @@ pub enum MultiproofError {
         /// the configured maximum decoded size
         max: usize,
     },
+    /// the wire buffer carries extra bytes after the decoded container
+    ///
+    /// The strict conversion `Multiproof::try_from` rejects the trailing
+    /// bytes and reports their count; the streaming form `TryDecodeFrom`
+    /// returns them as its remainder instead.
+    #[error("the wire buffer carries {0} extra bytes after the decoded container")]
+    TrailingBytes(usize),
     /// a statement must carry a non-empty proof-data attribute
     #[error("proof-data attribute is mandatory and must not be empty")]
     MissingProofData,
@@ -210,6 +217,7 @@ impl MultiproofError {
             Self::DuplicateAttribute(_) => "DuplicateAttribute",
             Self::TooManyAttributes(_, _) => "TooManyAttributes",
             Self::InputTooLarge { .. } => "InputTooLarge",
+            Self::TrailingBytes(_) => "TrailingBytes",
             Self::MissingProofData => "MissingProofData",
             Self::ReservedRole(_) => "ReservedRole",
             Self::MissingRoleName => "MissingRoleName",
@@ -300,6 +308,7 @@ mod tests {
             MultiproofError::StatefulLeafRegression(1).kind(),
             "StatefulLeafRegression"
         );
+        assert_eq!(MultiproofError::TrailingBytes(3).kind(), "TrailingBytes");
     }
 
     #[test]
@@ -355,6 +364,8 @@ mod tests {
         let err = MultiproofError::StatefulLeafReuse(7);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::StatefulLeafRegression(3);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::TrailingBytes(3);
         assert_ne!(err.to_string(), "");
     }
 

@@ -126,8 +126,18 @@ impl From<Multiproof> for Vec<u8> {
 impl<'a> TryFrom<&'a [u8]> for Multiproof {
     type Error = Error;
 
+    /// Decodes exactly one multiproof container from `s` and rejects any
+    /// trailing bytes behind it.
+    ///
+    /// The strict form: a nonzero decode remainder fails with
+    /// [`MultiproofError::TrailingBytes`], carrying the number of bytes
+    /// left. The streaming form is [`TryDecodeFrom`], which decodes one
+    /// container and returns the remainder for the next frame.
     fn try_from(s: &'a [u8]) -> Result<Self, Self::Error> {
-        let (mp, _) = Self::try_decode_from(s)?;
+        let (mp, rest) = Self::try_decode_from(s)?;
+        if !rest.is_empty() {
+            return Err(MultiproofError::TrailingBytes(rest.len()).into());
+        }
         Ok(mp)
     }
 }

@@ -36,8 +36,7 @@ include!(concat!(env!("OUT_DIR"), "/component_hashes.rs"));
 ///
 /// The path is relative to this file, so the constant survives any build
 /// directory layout; the bytes are the exact content `make check` guards.
-pub const ALL_YOUR_BASE_WASM: &[u8] =
-    include_bytes!("../components/all-your-base.wasm");
+pub const ALL_YOUR_BASE_WASM: &[u8] = include_bytes!("../components/all-your-base.wasm");
 
 /// the active pin hash of the committed component bytes: blake3-256
 #[cfg(not(feature = "fips"))]

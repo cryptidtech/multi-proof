@@ -3,7 +3,7 @@
 #![allow(clippy::explicit_iter_loop)]
 
 use multi_codec::Codec;
-use multi_proof::{AttrId, Builder, Multiproof};
+use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError};
 use multi_trait::{Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::CodecInfo;
@@ -39,6 +39,17 @@ fn authorization(codec: Codec, comment: &str) -> Builder {
                 .suite,
         )
         .with_transcript_mode(TranscriptMode::ACTIVE)
+}
+
+/// a complete statement padded with `junk`: the same padded byte string the
+/// strict conversion and remainder-contract tests share
+fn padded_statement(junk: &[u8]) -> (Multiproof, Vec<u8>) {
+    let mp = authorization(Codec::EddsaMsig, "trailing test")
+        .try_build()
+        .unwrap();
+    let mut bytes: Vec<u8> = mp.clone().into();
+    bytes.extend_from_slice(junk);
+    (mp, bytes)
 }
 
 /// Every proof-system codec of the statement protocol roundtrips through
@@ -130,6 +141,45 @@ fn test_decode_trailing_data() {
     let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
     assert_eq!(decoded, mp);
     assert_eq!(remaining, &[0xAA, 0xBB, 0xCC]);
+}
+
+/// The strict `TryFrom` conversion rejects the complete statement padded
+/// with junk bytes and reports the junk length as the trailing count.
+#[test]
+fn test_try_from_rejects_trailing_bytes() {
+    let (_, bytes) = padded_statement(&[0xAA, 0xBB, 0xCC]);
+
+    let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::TrailingBytes(3))),
+        "unexpected error: {err:?}"
+    );
+}
+
+/// The same padded byte string keeps the streaming remainder contract:
+/// `TryDecodeFrom` returns the identical container and the exact junk
+/// slice as its remainder instead of failing.
+#[test]
+fn test_try_decode_from_keeps_trailing_bytes() {
+    let (mp, bytes) = padded_statement(&[0xAA, 0xBB, 0xCC]);
+
+    let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, mp);
+    assert_eq!(remaining, &[0xAA, 0xBB, 0xCC]);
+}
+
+/// The null container padded with junk fails the strict conversion the
+/// same way a full statement does.
+#[test]
+fn test_try_from_rejects_trailing_bytes_null() {
+    let mut bytes: Vec<u8> = Multiproof::null().into();
+    bytes.extend_from_slice(&[0xFF]);
+
+    let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::TrailingBytes(1))),
+        "unexpected error: {err:?}"
+    );
 }
 
 /// The null container roundtrips through the wire format with empty

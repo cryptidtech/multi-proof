@@ -34,23 +34,23 @@ mod kat {
     /// canonical attribute block of the eddsa authorization statement
     pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
     /// canonical statement of the eddsa authorization statement
-    pub const EDDSA_STMT: &str = "b0a6c00683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
+    pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
     /// challenge of the eddsa statement under the sign-message label
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
-        "c658beebe1c90e62613bb39bd6c56bc825b2a58c2adb70a9649d5e1f822cfe6c";
+        "b0f90bc250a74d402bd7bdff0814480ea18a5b10f8349f0c088fea077e1d8d0a";
     /// challenge of the eddsa statement under the mpcith-seed label
     pub const EDDSA_CH_MPCITH_SEED: &str =
-        "3720180d6832cb618799d4354194d7e9fa8d4715a955af1b3a4161455fb8015d";
+        "f5eb4316143d09db753da75e257c5eebc95adb1212f4296f161357358526cd6d";
     /// canonical attribute block of the site-local key-publication statement
     pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0100";
     /// canonical statement of the site-local key-publication statement
-    pub const SITE_STMT: &str = "b0a6c006001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0100";
+    pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0100";
     /// challenge of the site-local statement under the sign-message label
     pub const SITE_CH_SIGN_MESSAGE: &str =
-        "2b946527e732c1ce4d2cbc0cd918056542111df6ad5b50d419ea47977ea9534a";
+        "b2d8c792826e625918e911571563c1b897af95df8a2aa93817f705f59728ffe0";
     /// challenge of the site-local statement under the mpcith-seed label
     pub const SITE_CH_MPCITH_SEED: &str =
-        "0be4e509463d79fc3495a83f6fec8f4a7d0efb6d4949d946f0d7c48a40eba259";
+        "18ad65ef4ab98e7b80b3409c4fde553fd74086e28203861cc6f2546e8957b721";
 }
 
 #[cfg(feature = "fips")]
@@ -61,23 +61,23 @@ mod kat {
     /// canonical attribute block of the eddsa authorization statement
     pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
     /// canonical statement of the eddsa authorization statement
-    pub const EDDSA_STMT: &str = "b0a6c00683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
+    pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
     /// challenge of the eddsa statement under the sign-message label
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
-        "385a26d547dc3d211fb1b0bffeec8df9ef94b7c09ffe504f8bfed700c7d0f807";
+        "ed2d39e8f7e56e04b5dec204fe042e4d6dba7237599e96563350d60dd6f94dc0";
     /// challenge of the eddsa statement under the mpcith-seed label
     pub const EDDSA_CH_MPCITH_SEED: &str =
-        "88a9a249cce0bee46fbd06b7091964bf38fe0779c8111e0b6bb88d994da3eb93";
+        "897bb729f23e4cb453b793d995bc7ec5c1253c91ce7479f53e4015b210332ebb";
     /// canonical attribute block of the site-local key-publication statement
     pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0101";
     /// canonical statement of the site-local key-publication statement
-    pub const SITE_STMT: &str = "b0a6c006001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0101";
+    pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0101";
     /// challenge of the site-local statement under the sign-message label
     pub const SITE_CH_SIGN_MESSAGE: &str =
-        "2efeb718ae508202673bd13b72a102f00b3aa9722a0815ebcc3f11189ddd9179";
+        "ce4a1785159e08a4a368c61a959adb7ff9fb2a21515dc926e8299a5ed087c8f9";
     /// challenge of the site-local statement under the mpcith-seed label
     pub const SITE_CH_MPCITH_SEED: &str =
-        "a079a907bb96363ed8bd415a6c5b3a9ba7e797f7d9d7d37401cdb297e67c6959";
+        "8b6a43fa3f5a9965bc04c3f329c8f02981767e97c55a21ba764fc90b9c57d43c";
 }
 
 /// the fixed eddsa authorization statement of the vectors

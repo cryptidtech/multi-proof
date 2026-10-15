@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Serde (de)serialization for [`crate::Multiproof`] and [`crate::AttrId`].
 //!
-//! The human-readable form is a named struct keyed on the multiproof sigil
-//! name with the fields `codec`, `comment`, and `attributes`; an attribute id
-//! rides as its name string and an attribute value rides as a base-encoded
-//! varbytes string. The binary form is the canonical wire encoding carried as
-//! raw bytes. Every impl splits on [`serde::Serializer::is_human_readable`]
+//! The human-readable form is a named struct keyed on the evidence sigil
+//! name ([`SIGIL`]) with the fields `codec`, `comment`, and `attributes`; an
+//! attribute id rides as its name string and an attribute value rides as a
+//! base-encoded varbytes string. The binary form is the canonical wire
+//! encoding carried as raw bytes. Every impl splits on [`serde::Serializer::is_human_readable`]
 //! (or the [`serde::Deserializer`] counterpart), mirroring the `multi-key`
 //! family convention.
 mod de;
@@ -16,7 +16,7 @@ mod tests {
     use crate::{AttrId, Builder, Multiproof};
     use multi_base::Base;
     use multi_codec::Codec;
-    use multi_trait::Null;
+    use multi_trait::{EncodeInto, Null};
     use multi_transcript::TranscriptMode;
     use multi_util::{Varbytes, Varuint};
     use serde::Serialize;
@@ -82,7 +82,7 @@ mod tests {
             &mp.readable(),
             &[
                 Token::Struct {
-                    name: "multiproof",
+                    name: "multiproof-evidence",
                     len: 3,
                 },
                 Token::Str("codec"),
@@ -200,7 +200,7 @@ mod tests {
             &mp.readable(),
             &[
                 Token::Struct {
-                    name: "multiproof",
+                    name: "multiproof-evidence",
                     len: 3,
                 },
                 Token::Str("codec"),
@@ -215,6 +215,142 @@ mod tests {
         );
     }
 
+    /// a fixed CID over a sha2-256 multihash of the given bytes
+    fn test_cid(data: &[u8]) -> multi_cid::Cid {
+        let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+        builder.update(data);
+        let hash = builder.try_build().unwrap();
+        multi_cid::cid::Builder::new(Codec::Cidv1)
+            .with_target_codec(Codec::Cidv1)
+            .with_hash(&hash)
+            .try_build()
+            .unwrap()
+    }
+
+    /// the six position attributes ride the human-readable path as ordinary
+    /// attribute pairs, the struct arrives under the evidence sigil name,
+    /// and the values decode back into the exact typed forms
+    #[test]
+    fn test_position_attributes_serde_roundtrip() {
+        let genesis_cid = test_cid(b"serde genesis entry");
+        let prev_cid = test_cid(b"serde previous entry");
+        let lipmaa_cid = multi_cid::Cid::null();
+        let mp = Builder::new(Codec::Identity)
+            .with_proof_data(&[3u8; 8])
+            .with_proof_role(0)
+            .with_freshness(&[4u8; 32])
+            .with_algorithm_name("test")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_seq_no(7)
+            .with_prev_cid(&prev_cid)
+            .with_lipmaa_cid(&lipmaa_cid)
+            .with_genesis_cid(&genesis_cid)
+            .with_entry_version(1)
+            .with_protocol_version(2)
+            .try_build()
+            .unwrap();
+
+        // the human-readable form pairs off every attribute in canonical id
+        // order, position attributes after the statement facts
+        assert_tokens(
+            &mp.clone().readable(),
+            &[
+                Token::Struct {
+                    name: "multiproof-evidence",
+                    len: 3,
+                },
+                Token::Str("codec"),
+                Token::Str("identity"),
+                Token::Str("comment"),
+                Token::Str(""),
+                Token::Str("attributes"),
+                Token::Seq { len: Some(11) },
+                Token::Tuple { len: 2 },
+                Token::Str("proof-data"),
+                Token::Str(token_value(&[3u8; 8])),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("proof-role"),
+                Token::Str(token_value(&Vec::from(Varuint(0u64)))),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("freshness"),
+                Token::Str(token_value(&[4u8; 32])),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("algorithm-name"),
+                Token::Str(token_value(b"test")),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("transcript-mode"),
+                Token::Str(token_value(&Vec::from(Varuint(
+                    TranscriptMode::ACTIVE.as_u8(),
+                )))),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("seq-no"),
+                Token::Str(token_value(&Vec::from(Varuint(7u64)))),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("prev-cid"),
+                Token::Str(token_value(&prev_cid.encode_into())),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("lipmaa-cid"),
+                Token::Str(token_value(&lipmaa_cid.encode_into())),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("genesis-cid"),
+                Token::Str(token_value(&genesis_cid.encode_into())),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("entry-version"),
+                Token::Str(token_value(&Vec::from(Varuint(1u64)))),
+                Token::TupleEnd,
+                Token::Tuple { len: 2 },
+                Token::Str("protocol-version"),
+                Token::Str(token_value(&Vec::from(Varuint(2u64)))),
+                Token::TupleEnd,
+                Token::SeqEnd,
+                Token::StructEnd,
+            ],
+        );
+
+        // the compact form is the exact canonical wire encoding
+        let wire = static_bytes(mp.clone().into());
+        let tokens = [Token::BorrowedBytes(wire)];
+        assert_tokens(&mp.clone().compact(), &tokens);
+
+        // the human-readable wire round-trips each typed position value
+        let s = serde_json::to_string(&mp).unwrap();
+        let decoded: Multiproof = serde_json::from_str(&s).unwrap();
+        assert_eq!(decoded, mp);
+        assert_eq!(
+            decoded.attributes.get(&AttrId::SeqNo).unwrap(),
+            &Vec::from(Varuint(7u64))
+        );
+        assert_eq!(
+            decoded.attributes.get(&AttrId::PrevCid).unwrap(),
+            &prev_cid.encode_into()
+        );
+        assert_eq!(
+            decoded.attributes.get(&AttrId::LipmaaCid).unwrap(),
+            &lipmaa_cid.encode_into()
+        );
+        assert_eq!(
+            decoded.attributes.get(&AttrId::GenesisCid).unwrap(),
+            &genesis_cid.encode_into()
+        );
+        assert_eq!(
+            decoded.attributes.get(&AttrId::EntryVersion).unwrap(),
+            &Vec::from(Varuint(1u64))
+        );
+        assert_eq!(
+            decoded.attributes.get(&AttrId::ProtocolVersion).unwrap(),
+            &Vec::from(Varuint(2u64))
+        );
+    }
+
     #[test]
     fn test_unknown_attribute_name_rejected() {
         let text =
@@ -224,7 +360,7 @@ mod tests {
 
     #[test]
     fn test_attrid_serde_roundtrip() {
-        for code in 0x00u8..=0x0B {
+        for code in 0x00u8..=0x11 {
             let id = AttrId::try_from(code).unwrap();
             // human readable: the attribute name string
             let tokens = [Token::Str(id.as_str())];

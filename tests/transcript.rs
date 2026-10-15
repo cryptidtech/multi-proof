@@ -28,7 +28,7 @@ fn eddsa_statement() -> Multiproof {
 /// craft raw wire bytes for a container from attribute pairs
 fn wire(codec: Codec, comment: &str, attrs: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let mut v = Vec::new();
-    v.extend_from_slice(&Vec::from(Codec::Multiproof));
+    v.extend_from_slice(&Vec::from(Codec::MultiproofEvidence));
     v.extend_from_slice(&Vec::from(codec));
     v.extend_from_slice(&Varbytes::new(comment.as_bytes().to_vec()).encode_into());
     v.extend_from_slice(&Vec::from(Varuint(attrs.len() as u64)));

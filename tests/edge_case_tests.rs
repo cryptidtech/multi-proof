@@ -127,14 +127,14 @@ fn test_empty_bytes_rejected() {
 #[test]
 fn test_unknown_attribute_id_rejected() {
     let mut bad = crafted_header(Codec::EddsaMsig, &[], 1);
-    bad.push(0x0C); // first id past the known attribute table
+    bad.push(0x12); // first id past the known attribute table
     bad.append(&mut Varbytes::new(vec![1, 2, 3]).encode_into());
 
     let err = Multiproof::try_from(bad.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,
-            Error::Attributes(AttributesError::InvalidAttributeValue(0x0C))
+            Error::Attributes(AttributesError::InvalidAttributeValue(0x12))
         ),
         "unexpected error: {err:?}"
     );

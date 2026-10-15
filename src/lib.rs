@@ -15,12 +15,20 @@
 //! ## The Multiproof container
 //!
 //! The `Multiproof` carries a proof-system codec, a comment, and an ordered
-//! set of typed attributes. It encodes as
+//! set of typed attributes. Its sigil is the evidence sigil, and it encodes
+//! as
 //!
 //! ```text
-//! <multiproof> ::= 0xd01330 <varuint proof-system codec> <varbytes comment>
-//!                  <varuint num attributes> (<varuint attribute id> <varbytes attribute value>)+
+//! <evidence> ::= 0xd04001 <varuint proof-system codec> <varbytes comment>
+//!                <varuint num attributes> (<varuint attribute id> <varbytes attribute value>)+
 //! ```
+//!
+//! The crate also defines the two script containers, which wrap wasm
+//! component bytes behind their own sigils — the prover script 0xd04000 and
+//! the verifier script 0xd04002 (see [`component::ProverScript`] and
+//! [`component::VerifierScript`]). The retired statement and relay sigils
+//! 0xd01330 and 0xd01331 no longer decode; they report
+//! [`MultiproofError::RemovedSigil`].
 //!
 //! The attribute ids and their value encodings are fixed by
 //! [`attribute::AttrId`]. Attributes sort canonically by id, so the wire
@@ -72,9 +80,11 @@
 //!     CreatedPop, DataView, DataKind, EncodedMultiproof, Error, KEM_POP_CODECS,
 //!     MAX_ATTRIBUTES,
 //!     MAX_DECODED_SIZE, Multiproof, MultiproofError, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS,
-//!     PositionContext, ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
+//!     PROVER_SCRIPT_SIGIL, PositionContext, ProofKind, ProofRole, ProverScript,
+//!     ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
 //!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, Unselected,
-//!     ViewBuilder, ViewKind, authorize_authorization_role,
+//!     VERIFIER_SCRIPT_SIGIL, VerifierScript, ViewBuilder, ViewKind,
+//!     authorize_authorization_role,
 //!     authorize_key_publication_role, create_authorization_pop,
 //!     create_key_publication_pop, create_site_local_pop, is_compat_signature_codec,
 //!     is_kem_pop_codec, is_pq_signature_codec, suite_for_key_codec, suite_for_name,
@@ -129,6 +139,16 @@
 //!     core::mem::size_of::<Error>(),
 //!     core::mem::size_of::<MultiproofError>(),
 //!     core::mem::size_of::<AttributesError>(),
+//! );
+//!
+//! // the evidence kind and the script containers bind through their size,
+//! // the script sigils bind as values
+//! let _ = (
+//!     PROVER_SCRIPT_SIGIL,
+//!     VERIFIER_SCRIPT_SIGIL,
+//!     core::mem::size_of::<ProofKind>(),
+//!     core::mem::size_of::<ProverScript>(),
+//!     core::mem::size_of::<VerifierScript>(),
 //! );
 //! assert_kind(Unselected);
 //! assert_kind(AttrKind);
@@ -254,9 +274,11 @@ pub use allowlist::{
     is_pq_signature_codec,
 };
 
-/// the canonical relay component bytes and their pinned digests
+/// the canonical relay component bytes, their pinned digests, and the
+/// script container types
 pub use component::{
     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
+    PROVER_SCRIPT_SIGIL, ProverScript, VERIFIER_SCRIPT_SIGIL, VerifierScript,
 };
 
 /// the MPC-in-the-head proof engine, behind the `mpcith` feature
@@ -274,7 +296,7 @@ pub use views::builder::{AttrKind, DataKind, StatementKind, Unselected, ViewBuil
 
 /// Multiproof type and functions
 pub use multiproof::{
-    Attributes, EncodedMultiproof, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof, SIGIL,
+    Attributes, EncodedMultiproof, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof, ProofKind, SIGIL,
 };
 
 /// Serde serialization

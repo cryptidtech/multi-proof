@@ -70,7 +70,7 @@ fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
 /// a fixed target CID over a sha2-256 multihash of the given bytes
 fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
     multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::Multiproof)
+        .with_target_codec(Codec::MultiproofEvidence)
         .with_hash(&fixed_multihash(data))
         .try_build()
         .unwrap()

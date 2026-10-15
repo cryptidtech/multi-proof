@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{AttrId, Error, error::MultiproofError, multiproof::Multiproof};
+use multi_cid::Cid;
 use multi_codec::Codec;
 use multi_trait::{EncodeInto, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
@@ -166,6 +167,34 @@ pub(crate) fn canonical_codec(value: &Vec<u8>) -> Result<Codec, Error> {
     Ok(codec)
 }
 
+/// decode the canonical CID encoding of a position link attribute value
+///
+/// The prev-cid, lipmaa-cid, and genesis-cid attributes carry the canonical
+/// binary encoding of a [`Cid`]. A position link is only comparable when
+/// every holder of the same link emits the same bytes, so the value must
+/// decode as a CID, consume the whole value, and re-encode to the exact
+/// bytes it came from.
+///
+/// The crate error has no multi-cid variant, so every failure — an
+/// unparseable value included — surfaces as
+/// [`MultiproofError::InvalidAttribute`] like the other malformed position
+/// values, and the multi-cid error detail does not survive.
+///
+/// # Errors
+///
+/// Returns [`MultiproofError::InvalidAttribute`] when the value does not
+/// decode as a CID, carries trailing bytes behind the CID, or does not
+/// re-encode to its own bytes.
+pub(crate) fn canonical_cid(value: &Vec<u8>, id: AttrId) -> Result<Cid, Error> {
+    const REASON: &str = "not a canonical CID encoding";
+    let (cid, rest) =
+        Cid::try_decode_from(value).map_err(|_| MultiproofError::InvalidAttribute(id, REASON))?;
+    if !rest.is_empty() || cid.encode_into() != *value {
+        return Err(MultiproofError::InvalidAttribute(id, REASON).into());
+    }
+    Ok(cid)
+}
+
 /// validates the statement rules of a container
 ///
 /// Enforces the cross-attribute statement rules in the order the rules
@@ -232,6 +261,22 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
             "must be exactly 32 bytes",
         )
         .into());
+    }
+
+    // present position attributes carry values the path, key, and freshness
+    // bindings compare byte for byte, so each value rides in one exact
+    // form: the counters as the canonical, complete varuint of a u64, and
+    // the links as the canonical binary encoding of a CID that re-encodes
+    // to its own bytes
+    for id in [AttrId::SeqNo, AttrId::EntryVersion, AttrId::ProtocolVersion] {
+        if let Some(value) = attributes.get(&id) {
+            canonical_varuint::<u64>(value, id, "not a canonical varuint")?;
+        }
+    }
+    for id in [AttrId::PrevCid, AttrId::LipmaaCid, AttrId::GenesisCid] {
+        if let Some(value) = attributes.get(&id) {
+            canonical_cid(value, id)?;
+        }
     }
 
     // a present key-algorithm attribute decodes as a codec from a

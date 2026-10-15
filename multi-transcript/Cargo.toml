@@ -19,8 +19,8 @@ default = []
 fips = ["multi-hash/fips"]
 
 [dependencies]
-multi-codec = "1.6"
-multi-hash = { version = "2.0", default-features = false }
+multi-codec = "2.0"
+multi-hash = { version = "4.0", default-features = false }
 thiserror = { version = "2.0" }
 tiny-keccak = { version = "2", features = ["keccak"] }
 

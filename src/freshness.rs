@@ -170,12 +170,12 @@ mod tests {
         let genesis_hash = fixed_multihash(b"genesis entry");
         let prev_hash = fixed_multihash(b"previous entry");
         let genesis_cid = multi_cid::cid::Builder::new(multi_codec::Codec::Cidv1)
-            .with_target_codec(Codec::Multiproof)
+            .with_target_codec(Codec::MultiproofEvidence)
             .with_hash(&genesis_hash)
             .try_build()
             .unwrap();
         let prev_cid = multi_cid::cid::Builder::new(multi_codec::Codec::Cidv1)
-            .with_target_codec(Codec::Multiproof)
+            .with_target_codec(Codec::MultiproofEvidence)
             .with_hash(&prev_hash)
             .try_build()
             .unwrap();

@@ -73,6 +73,26 @@ pub enum MultiproofError {
     /// the wire data does not start with the multiproof sigil
     #[error("missing multiproof sigil")]
     MissingSigil,
+    /// a script container names another container type, so its bytes are
+    /// not the prover or verifier script the decoder expected
+    #[error("unknown container sigil {0}")]
+    UnknownSigil(Codec),
+    /// the retired statement sigil 0xd01330 or retired relay sigil 0xd01331
+    ///
+    /// Both codes left the multicodec table in the 2.0.0 sigil allocation.
+    /// The decoder maps their varint bytes to this variant so old wire data
+    /// reports its removal instead of an unknown-code error.
+    #[error("removed container sigil 0x{0:x}")]
+    RemovedSigil(u64),
+    /// the proof-role attribute carries neither the authorization nor the
+    /// proof-of-possession kind, so no script or pipeline step of the
+    /// uniform protocol dispatches for it
+    #[error("unknown evidence kind {0}")]
+    UnknownKind(u64),
+    /// the container lacks a position attribute a path, key, or freshness
+    /// binding check compares against
+    #[error("missing {0} position attribute")]
+    MissingPositionAttribute(AttrId),
     /// the wire data carries the same attribute id twice
     #[error("duplicate multiproof attribute: {0}")]
     DuplicateAttribute(u8),
@@ -236,6 +256,10 @@ impl MultiproofError {
     pub const fn kind(&self) -> &str {
         match self {
             Self::MissingSigil => "MissingSigil",
+            Self::UnknownSigil(_) => "UnknownSigil",
+            Self::RemovedSigil(_) => "RemovedSigil",
+            Self::UnknownKind(_) => "UnknownKind",
+            Self::MissingPositionAttribute(_) => "MissingPositionAttribute",
             Self::DuplicateAttribute(_) => "DuplicateAttribute",
             Self::TooManyAttributes(_, _) => "TooManyAttributes",
             Self::InputTooLarge { .. } => "InputTooLarge",
@@ -307,6 +331,19 @@ mod tests {
         assert_eq!(
             MultiproofError::NonPqKeyPublication(Codec::EddsaMsig).kind(),
             "NonPqKeyPublication"
+        );
+        assert_eq!(
+            MultiproofError::UnknownSigil(Codec::Ed25519Pub).kind(),
+            "UnknownSigil"
+        );
+        assert_eq!(
+            MultiproofError::RemovedSigil(0xd0_1330).kind(),
+            "RemovedSigil"
+        );
+        assert_eq!(MultiproofError::UnknownKind(0x40).kind(), "UnknownKind");
+        assert_eq!(
+            MultiproofError::MissingPositionAttribute(AttrId::SeqNo).kind(),
+            "MissingPositionAttribute"
         );
         assert_eq!(
             MultiproofError::CodecMismatch {
@@ -409,6 +446,14 @@ mod tests {
         let err = MultiproofError::StatefulLeafRegression(3);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::TrailingBytes(3);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::UnknownSigil(Codec::Ed25519Pub);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::RemovedSigil(0xd0_1331);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::UnknownKind(0x40);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::MissingPositionAttribute(AttrId::PrevCid);
         assert_ne!(err.to_string(), "");
     }
 

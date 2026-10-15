@@ -13,7 +13,7 @@ use std::fmt;
 /// | id | code | value encoding | meaning |
 /// |----|------|----------------|---------|
 /// | [`AttrId::ProofData`] | 0x00 | varbytes, capped per proof suite | proof payload bytes |
-/// | [`AttrId::ProofRole`] | 0x01 | varuint role id | self-identifying role |
+/// | [`AttrId::ProofRole`] | 0x01 | varuint role id | self-identifying role; the two protocol ids are the evidence kinds |
 /// | [`AttrId::RoleName`] | 0x02 | varbytes UTF-8 | site-local role name |
 /// | [`AttrId::KeyAlgorithm`] | 0x03 | varuint codec | key codec of the proven public key |
 /// | [`AttrId::PublicKey`] | 0x04 | varbytes | canonical `Multikey` wire bytes |
@@ -24,6 +24,18 @@ use std::fmt;
 /// | [`AttrId::SchemeSuite`] | 0x09 | varbytes ASCII | registry-registered suite string |
 /// | [`AttrId::AlgorithmName`] | 0x0A | varbytes UTF-8 | site-local proof-system name for `Codec::Identity` |
 /// | [`AttrId::TranscriptMode`] | 0x0B | varuint | 0 Keccak default, 1 Shake256 fips |
+/// | [`AttrId::SeqNo`] | 0x0C | varuint | entry sequence number |
+/// | [`AttrId::PrevCid`] | 0x0D | varbytes | canonical binary encoding of the entry's predecessor CID |
+/// | [`AttrId::LipmaaCid`] | 0x0E | varbytes | canonical binary encoding of the entry's lipmaa link CID |
+/// | [`AttrId::GenesisCid`] | 0x0F | varbytes | canonical binary encoding of the log's genesis entry CID |
+/// | [`AttrId::EntryVersion`] | 0x10 | varuint | entry version |
+/// | [`AttrId::ProtocolVersion`] | 0x11 | varuint | protocol version |
+///
+/// The six attributes from 0x0C on are the position attributes: they carry
+/// the committed position values the freshness digest derives from (the
+/// `PositionContext` fields, with the subject already carried by id 0x05),
+/// so the container is self-describing about the log position the proof
+/// binds.
 ///
 /// [`Varbytes`]: multi_util::Varbytes
 #[repr(u8)]
@@ -54,6 +66,20 @@ pub enum AttrId {
     AlgorithmName,
     /// the transcript sponge mode: 0 Keccak default, 1 Shake256 fips
     TranscriptMode,
+    /// the entry sequence number of the log position the proof binds
+    SeqNo,
+    /// the canonical binary encoding of the entry's predecessor CID
+    PrevCid,
+    /// the canonical binary encoding of the entry's lipmaa link CID, or the
+    /// null CID when the position is not a lipmaa position
+    LipmaaCid,
+    /// the canonical binary encoding of the log's genesis entry CID, or the
+    /// null CID for a genesis entry
+    GenesisCid,
+    /// the entry version of the log position
+    EntryVersion,
+    /// the protocol version of the log position
+    ProtocolVersion,
 }
 
 impl AttrId {
@@ -79,6 +105,12 @@ impl AttrId {
             Self::SchemeSuite => "scheme-suite",
             Self::AlgorithmName => "algorithm-name",
             Self::TranscriptMode => "transcript-mode",
+            Self::SeqNo => "seq-no",
+            Self::PrevCid => "prev-cid",
+            Self::LipmaaCid => "lipmaa-cid",
+            Self::GenesisCid => "genesis-cid",
+            Self::EntryVersion => "entry-version",
+            Self::ProtocolVersion => "protocol-version",
         }
     }
 }
@@ -106,6 +138,12 @@ impl TryFrom<u8> for AttrId {
             0x09 => Ok(Self::SchemeSuite),
             0x0A => Ok(Self::AlgorithmName),
             0x0B => Ok(Self::TranscriptMode),
+            0x0C => Ok(Self::SeqNo),
+            0x0D => Ok(Self::PrevCid),
+            0x0E => Ok(Self::LipmaaCid),
+            0x0F => Ok(Self::GenesisCid),
+            0x10 => Ok(Self::EntryVersion),
+            0x11 => Ok(Self::ProtocolVersion),
             _ => Err(AttributesError::InvalidAttributeValue(c).into()),
         }
     }
@@ -156,6 +194,12 @@ impl TryFrom<&str> for AttrId {
             "scheme-suite" => Ok(Self::SchemeSuite),
             "algorithm-name" => Ok(Self::AlgorithmName),
             "transcript-mode" => Ok(Self::TranscriptMode),
+            "seq-no" => Ok(Self::SeqNo),
+            "prev-cid" => Ok(Self::PrevCid),
+            "lipmaa-cid" => Ok(Self::LipmaaCid),
+            "genesis-cid" => Ok(Self::GenesisCid),
+            "entry-version" => Ok(Self::EntryVersion),
+            "protocol-version" => Ok(Self::ProtocolVersion),
             _ => Err(AttributesError::InvalidAttributeName(s.to_string()).into()),
         }
     }
@@ -173,7 +217,7 @@ mod tests {
 
     #[test]
     fn test_code_round_trip() {
-        for code in 0x00u8..=0x0B {
+        for code in 0x00u8..=0x11 {
             let id = AttrId::try_from(code).unwrap();
             assert_eq!(id.code(), code);
             assert_eq!(u8::from(id), code);
@@ -182,7 +226,7 @@ mod tests {
 
     #[test]
     fn test_invalid_code_rejected() {
-        for code in [0x0C, 0x7F, 0xFF] {
+        for code in [0x12, 0x7F, 0xFF] {
             let err = AttrId::try_from(code).unwrap_err();
             assert!(matches!(
                 err,
@@ -194,11 +238,41 @@ mod tests {
 
     #[test]
     fn test_name_round_trip() {
-        for code in 0x00u8..=0x0B {
+        for code in 0x00u8..=0x11 {
             let id = AttrId::try_from(code).unwrap();
             let name = id.as_str();
             assert_eq!(AttrId::try_from(name).unwrap(), id);
             assert_eq!(id.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn test_position_attributes_sort_above_the_statement_facts() {
+        // the six position attributes carry the ids 0x0C to 0x11 and sort
+        // after every statement fact, so an attribute set that carries both
+        // serializes in one canonical order
+        let position = [
+            AttrId::SeqNo,
+            AttrId::PrevCid,
+            AttrId::LipmaaCid,
+            AttrId::GenesisCid,
+            AttrId::EntryVersion,
+            AttrId::ProtocolVersion,
+        ];
+        assert_eq!(position[0].code(), 0x0C);
+        assert_eq!(position[5].code(), 0x11);
+        for pair in position.windows(2) {
+            assert!(pair[0] < pair[1], "{} must sort below {}", pair[0], pair[1]);
+        }
+        for statement_fact in [
+            AttrId::ProofData,
+            AttrId::ProofRole,
+            AttrId::Freshness,
+            AttrId::TranscriptMode,
+        ] {
+            for attr in position {
+                assert!(statement_fact < attr);
+            }
         }
     }
 

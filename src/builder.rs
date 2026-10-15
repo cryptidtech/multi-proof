@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{AttrId, Attributes, Error, Multiproof, multiproof::EncodedMultiproof};
 use multi_base::Base;
+use multi_cid::Cid;
 use multi_codec::Codec;
+use multi_trait::EncodeInto;
 use multi_transcript::TranscriptMode;
 use multi_util::{BaseEncoded, EncodingInfo, Varuint};
 
-/// Builder for Multiproofs
+/// Builder for evidence containers
 ///
 /// A consuming builder: each `with_*` call takes ownership of the builder and
 /// returns it, so calls chain into a single `try_build`. Attributes land in a
 /// canonical b-tree keyed by [`AttrId`]; setting an id twice keeps the last
 /// call's value on the built container. Decode rejects duplicate ids, the
-/// builder simply overwrites them.
+/// builder simply overwrites them. The typed helpers stamp the canonical
+/// value encoding of their attribute: the position helpers record the
+/// canonical binary encoding of a `Cid` and the varuint of every counter.
 #[derive(Clone, Default)]
 pub struct Builder {
     codec: Codec,
@@ -151,6 +155,49 @@ impl Builder {
     #[must_use]
     pub fn with_transcript_mode(self, mode: TranscriptMode) -> Self {
         self.with_attribute(AttrId::TranscriptMode, &Vec::from(Varuint(mode.as_u8())))
+    }
+
+    /// add the entry sequence number of the log position the proof binds
+    #[must_use]
+    pub fn with_seq_no(self, seq_no: u64) -> Self {
+        self.with_attribute(AttrId::SeqNo, &Vec::from(Varuint(seq_no)))
+    }
+
+    /// add the canonical binary encoding of the entry's predecessor CID
+    #[must_use]
+    pub fn with_prev_cid(self, cid: &Cid) -> Self {
+        self.with_attribute(AttrId::PrevCid, &cid.encode_into())
+    }
+
+    /// add the canonical binary encoding of the entry's lipmaa link CID
+    ///
+    /// A position that is not a lipmaa position records the null CID.
+    #[must_use]
+    pub fn with_lipmaa_cid(self, cid: &Cid) -> Self {
+        self.with_attribute(AttrId::LipmaaCid, &cid.encode_into())
+    }
+
+    /// add the canonical binary encoding of the log's genesis entry CID
+    ///
+    /// A genesis entry records the null CID.
+    #[must_use]
+    pub fn with_genesis_cid(self, cid: &Cid) -> Self {
+        self.with_attribute(AttrId::GenesisCid, &cid.encode_into())
+    }
+
+    /// add the entry version of the log position
+    #[must_use]
+    pub fn with_entry_version(self, entry_version: u64) -> Self {
+        self.with_attribute(AttrId::EntryVersion, &Vec::from(Varuint(entry_version)))
+    }
+
+    /// add the protocol version of the log position
+    #[must_use]
+    pub fn with_protocol_version(self, protocol_version: u64) -> Self {
+        self.with_attribute(
+            AttrId::ProtocolVersion,
+            &Vec::from(Varuint(protocol_version)),
+        )
     }
 
     /// build a base encoded multiproof

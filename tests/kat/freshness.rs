@@ -26,7 +26,7 @@ fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
 /// a fixed target CID over a sha2-256 multihash of the given bytes
 fn fixed_cid(data: &[u8]) -> Cid {
     multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::Multiproof)
+        .with_target_codec(Codec::MultiproofEvidence)
         .with_hash(&fixed_multihash(data))
         .try_build()
         .unwrap()
@@ -54,23 +54,23 @@ fn base_context() -> PositionContext {
 const KAT: [(&str, &str); 6] = [
     (
         "entry",
-        "1ab42e20b2a58643b077cc4c1c0b4f624b403baf1f8e95c9c006430814ec59b8",
+        "56d8096c9d6cc3ea1b49a9167369d776306fa0706eba2d7c5a3c0b27475c8e7d",
     ),
     (
         "entry-seqno-moved",
-        "f1548115f58ab7e633a64a52127855db30bdb3fbbcfa7fc3f4ba769c1ad174ad",
+        "cd54487592240a04128b914e448e7b4a0d1e9e26f983fef2c2b3c9a1d12b8737",
     ),
     (
         "entry-predecessor-moved",
-        "d363573196a894feb7dd4a99d6faead1774ba1938c4a192a628a62d51be40cc0",
+        "9332c717eff99a97158eaa8be84d69bb844829997d5eb4952019ce6bd802e764",
     ),
     (
         "entry-lipmaa-linked",
-        "8e6f691f56f90188cb25bb3264598d8838a669941b01fb83484a1e85ec6042a6",
+        "e0a15e0f8eef1aefef9f182d329f0d2a37271c34ceffff78b570dbed54f991f0",
     ),
     (
         "entry-subject-moved",
-        "19da546506f5b3cee4ea2d0d21cf2684367cc5e634ed0e03052a419d5055b349",
+        "a7658902ef5cc06370055df048b860e8b60dce603171309e593a72af362fff58",
     ),
     (
         "genesis-entry",

@@ -12,8 +12,8 @@ keywords = ["mpc-in-the-head", "zero-knowledge", "post-quantum", "ml-kem", "cryp
 categories = ["cryptography"]
 
 [dependencies]
-multi-codec = "1.6"
-multi-hash = { version = "2.0", default-features = false }
+multi-codec = "2.0"
+multi-hash = { version = "4.0", default-features = false }
 thiserror = { version = "2.0" }
 zeroize = "1"
 

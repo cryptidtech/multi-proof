@@ -1,59 +1,70 @@
-package cryptid:multiproof@1.0.0;
+// The four script worlds of the multiproof evidence protocol.
+//
+// Each world imports the one vendored host interface
+// `cryptid:wacc/host@2.0.0` and exports exactly one function. The container
+// sigil of a script names its role, and the export name names the kind it
+// serves: `for-great-justice` and `move-every-zig` are the authorization
+// pair, `all-your-base` and `are-belong-to-us` are the proof-of-possession
+// pair. Every export rejects evidence of another kind, and the world of an
+// export is the only surface a script component exposes.
+//
+// The native multi-proof verifier and the native prover API stay out of this
+// surface: secret keys never cross the script boundary.
 
-/// host services a key-publishing script imports from a verifying host
-interface pop {
-    /// the self-identifying proof role of a multiproof statement
-    variant proof-role {
-        /// the authorization role (raw id 0)
-        authorization,
-        /// the key-publication role (raw id 1)
-        key-publication,
-        /// a site-local role carrying its raw wire id
-        site-local(u64),
-    }
+package cryptid:multiproof@2.0.0;
 
-    /// the structured result of a proof-of-possession operation
-    variant verify-result {
-        /// every host check passed
-        valid,
-        /// the first failing host check as a short ASCII reason
-        invalid(string),
-    }
+world multiproof-auth-prover {
+    use cryptid:wacc/host@2.0.0.{update-position};
+    import cryptid:wacc/host@2.0.0;
 
-    /// verify a multiproof for the requested role
+    /// the authorization (unlock) prover export: kind 0 evidence only
     ///
-    /// The host delegates to the native multi-proof verifier. The host
-    /// supplies the publication record values from its pending entry, so
-    /// the script cannot substitute them.
-    verify-pop: func(multiproof: list<u8>, role: proof-role) -> verify-result;
-
-    /// absorb host-namespaced script data into the verification transcript
-    transcript-append: func(label: list<u8>, data: list<u8>) -> verify-result;
-
-    /// squeeze a challenge from the verification transcript
-    transcript-challenge: func(label: list<u8>, out-len: u32) -> list<u8>;
-
-    /// decode a multiproof header without verifying it
-    ///
-    /// Returns the proof-system codec code, the proof role, and the
-    /// key-algorithm codec code when the statement carries one, or none when
-    /// the bytes do not decode.
-    decode-multiproof: func(bytes: list<u8>) -> option<tuple<u64, proof-role, option<u64>>>;
-
-    /// the post-quantum signature codecs authorized for every role
-    pq-only-codecs: func() -> list<u64>;
-
-    /// the KEM public-key codecs of the scheme-suite registry
-    kem-pop-codecs: func() -> list<u64>;
-
-    /// the scheme-suite registry as (key-algorithm code, suite, active) rows
-    scheme-suite-registry: func() -> list<tuple<u64, string, u8>>;
+    /// The script decodes and validates the evidence, traces the named
+    /// transcript over the evidence's step values, seals the transcript
+    /// state, and returns the sealed prover-state blob for the paired lock
+    /// script.
+    export for-great-justice: func(evidence: list<u8>, position: update-position)
+        -> result<list<u8>, string>;
 }
 
-/// the key-publishing script world of the canonical relay component
-world all-your-base-script {
-    import pop;
-    use pop.{verify-result};
+world multiproof-auth-verifier {
+    use cryptid:wacc/host@2.0.0.{update-position, verify-result};
+    import cryptid:wacc/host@2.0.0;
 
-    export all-your-base: func(published-key: list<u8>, published-path: string, multiproof: list<u8>) -> verify-result;
+    /// the authorization (lock) verifier export: kind 0 evidence only
+    ///
+    /// The script opens the prover-state blob of its paired unlock script,
+    /// re-traces the labeled steps, derives the challenges, runs the
+    /// freshness, path, and key binding checks, and verifies the signature
+    /// over its own derived challenge.
+    export move-every-zig: func(evidence: list<u8>, position: update-position, prover-state: list<u8>)
+        -> verify-result;
+}
+
+world multiproof-pop-prover {
+    use cryptid:wacc/host@2.0.0.{update-position};
+    import cryptid:wacc/host@2.0.0;
+
+    /// the proof-of-possession (unlock) prover export: kind 1 evidence only
+    ///
+    /// The script decodes and validates the evidence, traces the named
+    /// transcript over the evidence's step values, seals the transcript
+    /// state, and returns the sealed prover-state blob for the paired lock
+    /// script.
+    export all-your-base: func(evidence: list<u8>, position: update-position)
+        -> result<list<u8>, string>;
+}
+
+world multiproof-pop-verifier {
+    use cryptid:wacc/host@2.0.0.{update-position, verify-result};
+    import cryptid:wacc/host@2.0.0;
+
+    /// the proof-of-possession (lock) verifier export: kind 1 evidence only
+    ///
+    /// The script opens the prover-state blob of its paired unlock script,
+    /// re-traces the labeled steps, derives the challenges, runs the
+    /// freshness, path, and key binding checks, and verifies the signature
+    /// over its own derived challenge.
+    export are-belong-to-us: func(evidence: list<u8>, position: update-position, prover-state: list<u8>)
+        -> verify-result;
 }

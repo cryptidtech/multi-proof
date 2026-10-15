@@ -51,7 +51,20 @@
 //! framing. Extendable-output codecs take policy lengths: 32 bytes for
 //! `Blake3` and `Shake128`, 64 bytes for `Shake256`. A checkpoint advances
 //! the transcript, so replays the same history to compare checkpoints
-//! instead of checkpointing one object twice.
+//! instead of checkpointing one object twice. Sealing freezes the state
+//! instead: a [`SealedMultitranscript`] reports one fixed checkpoint.
+//!
+//! ## Sealing
+//!
+//! A live transcript is deliberately not `Clone`. Two transcribers running
+//! from one mid-protocol copy would derive identical challenge streams,
+//! which is challenge reuse: a related-input failure the protocol cannot
+//! absorb. [`Multitranscript::seal`] consumes the live transcript and
+//! freezes its state as a [`SealedMultitranscript`], the immutable final
+//! state of the run. The sealed type is `Clone` — copies of finished
+//! protocol state cannot misbehave, and every clone reports the identical
+//! checkpoint — and it exposes no absorb, no challenge derivation, and no
+//! path back to a live transcript, so a sealed history cannot extend.
 //!
 //! ## Scope
 //!
@@ -93,6 +106,30 @@ const fn frame_len(len: usize) -> [u8; 8] {
     (len as u64).to_le_bytes()
 }
 
+/// drain the 64-byte state read through the duplex and build the codec's
+/// checkpoint multihash over it
+///
+/// Shared by [`Multitranscript::checkpoint`] and
+/// [`SealedMultitranscript::checkpoint`]: both derive one checkpoint
+/// multihash from one duplex state read. The sealed read runs over a clone
+/// of the frozen state, so it does not advance anything.
+fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> {
+    let mut builder = multi_hash::Builder::new(codec).map_err(|_| Error::UnsupportedHash(codec))?;
+    let mut state = [0u8; CHECKPOINT_STATE_LEN];
+    sponge.duplex(&[], &mut state);
+    builder.update(state);
+    match codec {
+        Codec::Blake3 | Codec::Shake128 => {
+            builder.output_len(XOF_SHORT_OUTPUT_LEN);
+        }
+        Codec::Shake256 => {
+            builder.output_len(XOF_LONG_OUTPUT_LEN);
+        }
+        _ => {}
+    }
+    builder.try_build().map_err(Error::from)
+}
+
 /// an absorb-challenge transcript
 ///
 /// One transcript per protocol run. Absorb statement data under labels
@@ -100,9 +137,16 @@ const fn frame_len(len: usize) -> [u8; 8] {
 /// verifying. The sponge mode is [`TranscriptMode::ACTIVE`], fixed by the
 /// `fips` feature of the build.
 ///
+/// The transcript is a single-owner object and is not `Clone`: two
+/// transcribers running from one mid-protocol copy would derive identical
+/// challenge streams, which is challenge reuse. Finish a run through
+/// [`seal`](Self::seal), whose [`SealedMultitranscript`] is the only
+/// copyable form of transcript state.
+///
 /// # Examples
 ///
 /// ```
+/// use multi_codec::Codec;
 /// use multi_transcript::Multitranscript;
 ///
 /// let domain = b"wacc-pop";
@@ -111,13 +155,15 @@ const fn frame_len(len: usize) -> [u8; 8] {
 /// let mut seed = [0u8; 32];
 /// transcript.challenge_bytes(b"mpcith-seed", &mut seed).unwrap();
 ///
-/// let mut replay = Multitranscript::new(domain);
-/// replay.append_label(b"protocol", b"wacc-pop");
-/// let mut again = [0u8; 32];
-/// replay.challenge_bytes(b"mpcith-seed", &mut again).unwrap();
-/// assert_eq!(seed, again);
+/// // sealing consumes the transcript into the immutable final state: the
+/// // sealed state is the only copyable form, and it derives nothing further
+/// let sealed = transcript.seal();
+/// let checkpoint = sealed.checkpoint(Codec::Blake3).unwrap();
+/// let copy = sealed.clone();
+/// let copied = copy.checkpoint(Codec::Blake3).unwrap();
+/// assert_eq!(checkpoint.as_ref(), copied.as_ref());
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Multitranscript {
     sponge: Sponge,
 }
@@ -186,20 +232,58 @@ impl Multitranscript {
     /// supported hash list, and [`Error::Multihash`] when the builder rejects a
     /// checkpoint digest under the codec's output policy.
     pub fn checkpoint(&mut self, codec: Codec) -> Result<Multihash, Error> {
-        let mut builder =
-            multi_hash::Builder::new(codec).map_err(|_| Error::UnsupportedHash(codec))?;
-        let mut state = [0u8; CHECKPOINT_STATE_LEN];
-        self.sponge.duplex(&[], &mut state);
-        builder.update(state);
-        match codec {
-            Codec::Blake3 | Codec::Shake128 => {
-                builder.output_len(XOF_SHORT_OUTPUT_LEN);
-            }
-            Codec::Shake256 => {
-                builder.output_len(XOF_LONG_OUTPUT_LEN);
-            }
-            _ => {}
+        checkpoint_of(codec, &mut self.sponge)
+    }
+
+    /// seal the transcript into its immutable final state
+    ///
+    /// Consumes the transcript: a sealed state never absorbs, never derives
+    /// a challenge, and never returns to a live transcript. The sealed state
+    /// is the copyable form of transcript state, and every copy reports the
+    /// identical checkpoint. Derive every challenge of the run before the
+    /// seal.
+    ///
+    /// The checkpoint of the sealed state equals the checkpoint the live
+    /// transcript derives at the same point of its history, so a finished
+    /// proof can carry one sealed state as its checkable evidence.
+    #[must_use]
+    pub const fn seal(self) -> SealedMultitranscript {
+        SealedMultitranscript {
+            sponge: self.sponge,
         }
-        builder.try_build().map_err(Error::from)
+    }
+}
+
+/// the immutable final state of a sealed transcript
+///
+/// Sealing is the one finish transition of a transcript: the sealed type
+/// carries the frozen state of a finished absorb history, and the type
+/// system holds the discipline together. It exposes no absorb, no challenge
+/// derivation, and no path back to a live transcript, so a sealed history
+/// cannot extend and cannot feed a second derivation from the same state.
+/// `Clone` is the copy of the finished state, and every clone reports the
+/// identical checkpoint.
+#[derive(Debug, Clone)]
+pub struct SealedMultitranscript {
+    /// the frozen sponge state at the seal point
+    sponge: Sponge,
+}
+
+impl SealedMultitranscript {
+    /// squeeze the sealed state into a multihash checkpoint
+    ///
+    /// Reads the frozen state through the same 64-byte duplex drain as
+    /// [`Multitranscript::checkpoint`], without advancing it: repeated
+    /// calls of one object return one digest, and equal seals of one
+    /// history return one digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedHash`] when the codec is outside the
+    /// supported hash list, and [`Error::Multihash`] when the builder rejects a
+    /// checkpoint digest under the codec's output policy.
+    pub fn checkpoint(&self, codec: Codec) -> Result<Multihash, Error> {
+        let mut sponge = self.sponge.clone();
+        checkpoint_of(codec, &mut sponge)
     }
 }

@@ -22,6 +22,16 @@
 //! that coupling and must derive both from the same public value, or a
 //! proof could bind to a foreign digest while claiming foreign output
 //! bits.
+//!
+//! Until that suite layer exists, this caveat is the only guard the
+//! engine offers. An integration that calls [`Kkw18`] directly must
+//! derive `statement_digest` from exactly the statement bytes the proof
+//! is generated over and must reject digest material whose source it
+//! cannot trace to those bytes. The engine export is not a suite API:
+//! before the `mpcith` feature is productized, a suite-layer
+//! construction API must derive the statement digest internally from the
+//! statement bytes, and a cross-boundary test must prove the two values
+//! share one source.
 
 mod circuit;
 mod engine;

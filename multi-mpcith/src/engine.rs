@@ -80,6 +80,18 @@ impl std::fmt::Debug for Kkw18 {
 impl Kkw18 {
     /// install a circuit under the given parameters and binding inputs
     ///
+    /// The engine treats `fs_seed` and `statement_digest` as opaque
+    /// caller values and never checks their provenance, so the binding
+    /// duty rests with the calling proof suite. The FS seed comes from
+    /// the suite's Fiat-Shamir transcript, and `statement_digest` must
+    /// derive from exactly the statement bits the proof commits to; the
+    /// engine cannot verify that derivation. [`prove`](Kkw18::prove) and
+    /// [`verify`](Kkw18::verify) accept a proof only when both sides
+    /// construct their engines over the identical pair, and any other
+    /// binding input fails [`Error::ChallengeMismatch`]. This contract
+    /// is the only guard on the coupling until a suite-layer API owns
+    /// the derivation (see the crate documentation).
+    ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidParams`] when the parameter set fails

@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats multiproof container and the statement protocol for proofs of possession. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.1"` in `Cargo.toml` after its release, or as a path dependency meanwhile. Import it as `multi_proof` in Rust, for example `use multi_proof::Builder;`. The member crates `multi-transcript` and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
+A Rust implementation of the multiformats multiproof container and the statement protocol for proofs of possession. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.2"` in `Cargo.toml` after its release, or as a path dependency meanwhile. Import it as `multi_proof` in Rust, for example `use multi_proof::Builder;`. The member crates `multi-transcript` and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
 
 ## Table of Contents
 

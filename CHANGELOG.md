@@ -5,6 +5,142 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-10-15
+
+The security-remediation release of the statement protocol. Both decode
+paths carry one strict, budgeted contract, key publication of
+non-post-quantum codecs is gated behind the `compat` feature, statement
+validation consults the suite role tables, the scheme-suite registry
+carries a compile-time invariant, and a transcript run finalizes through
+the seal API. `SECURITY.md` documents the `compat` feature-unification
+caveat, the shared-log-state caveat of the `SignStateGuard`, the
+decode-cap contract of the relay path, and the `multi-key` resolution
+fact. The `multi-mpcith` crate documentation and the `Kkw18::new`
+contract state the KKW18 binding caveat. Both lockfiles are tracked repository files
+and the guest build runs `--locked`. The workspace crates `multi-proof`,
+`multi-transcript`, and `multi-mpcith` all release as 0.2.0.
+
+### Added
+
+#### multi-transcript
+
+- `Multitranscript::seal()` and the `SealedMultitranscript` type. A live
+  transcript finalizes into an immutable sealed state, and the open
+  `Clone` on the transcript type is gone: two transcribers running from
+  one mid-protocol copy would derive identical challenge streams, which
+  is challenge reuse. `seal()` consumes the live transcript and freezes
+  its state as a `SealedMultitranscript`, the immutable final state of
+  the run. The sealed type is `Clone` — copies of finished protocol state
+  cannot misbehave, and every clone reports the identical fixed
+  checkpoint — and it exposes no absorb, no challenge derivation, and no
+  path back to a live transcript; the sealed state is the only copyable
+  form of transcript state.
+
+### Changed
+
+#### multi-proof
+
+- `Multiproof::try_from(&[u8])` is now strict: a nonzero decode remainder
+  rejects with the new error variant `TrailingBytes(usize)`, which
+  reports the number of trailing bytes. This is a declared behavior
+  change: the convenience path previously decoded one container and
+  dropped the remainder. The streaming form `TryDecodeFrom` keeps its
+  remainder contract on purpose: it decodes one container and returns
+  the remainder for the next frame.
+- Key publication of non-post-quantum codecs is now gated behind the
+  `compat` feature through the new allowlist predicate
+  `authorize_key_publication_role`, enforced at both the prover and the
+  verifier. A declined publication reports the new error variant
+  `NonPqKeyPublication(Codec)`. The XEdDSA codec `XeddsaMsig`, suite
+  `xeddsa-x25519-v1`, stays exempt from the gate in every build. This is
+  a declared behavior change: classic-codec key publication was
+  previously unconditional in every build.
+- Statement validation now consults the suite role tables
+  (`SuiteRoles::allows`): a statement whose scheme suite does not allow
+  its proof role fails with the new error variant `RoleNotAllowed {
+  suite, role }`. The consult is build-independent; the feature-gated
+  codec allowlists still decide the build's codec policy. A KEM-list
+  consistency test guards the registry KEM lists against the role logic
+  through the public API.
+
+### Fixed
+
+#### multi-proof
+
+- The human-readable serde decode path now enforces the same decode
+  budgets as the binary wire path: the attribute-count cap
+  `MAX_ATTRIBUTES` (256), the cumulative decoded-size cap
+  `MAX_DECODED_SIZE` (16 MiB), and the comment-field budget check. The
+  path previously had no element-count bound and no byte budget, so
+  human-readable input decoded past both caps.
+
+### Security
+
+#### multi-proof
+
+- Key publication now runs the same policy machinery as authorization:
+  the consult `authorize_key_publication_role` gates the prover and the
+  verifier, every decline reports `NonPqKeyPublication(Codec)` before
+  any signature work, and `XeddsaMsig` (suite `xeddsa-x25519-v1`) stays
+  exempt in every build. With `compat` off, both protocol roles of the
+  six classic codecs decline; reading the switch as "classic codecs off"
+  now describes both roles.
+- The strict trailing-byte rule removes the dispute-resolution hazard of
+  conflicting acceptance records: the convenience path can no longer
+  accept a container with a trailing remainder that the string form and
+  the proof families reject. A nonzero remainder on
+  `Multiproof::try_from` rejects with `TrailingBytes(usize)`, so one
+  input yields one acceptance decision across the decode surfaces.
+- The scheme-suite registry carries a compile-time invariant over
+  `SCHEME_SUITES`, including the `CAP_UNSET` rows: an Active row must
+  carry a cap other than `CAP_UNSET`, and only a GatePending row may
+  carry `CAP_UNSET`. Unit tests pin the same rule.
+- The `multi-key` resolution is documented in `SECURITY.md`: the
+  dependency resolves to the published crates.io release of `multi-key`
+  2.3.0, the root manifest carries no `[patch]` section, and no sibling
+  checkout drives resolution.
+- The `compat` feature-unification caveat is documented in
+  `SECURITY.md`: `compat` is one build-wide boolean, and Cargo unifies
+  features build-wide, so any crate in the dependency graph that enables
+  `multi-proof/compat` authorizes the six classic codecs for the whole
+  build, for both roles. The flip is a deployment decision, not a
+  per-crate decision, and each role's allowlist predicate stays the
+  single gate that consults the build's policy.
+- The shared-log-state caveat of the `SignStateGuard` is documented in
+  `SECURITY.md`: the guard is process-local state, a second verifier
+  session or process accepts the same stateful leaf-index proof again,
+  and the provenance-log round must replace it with shared log state
+  across the integration boundary. No persistence API exists in this
+  release.
+- The decode-cap contract of the relay path is documented in
+  `SECURITY.md`: `MAX_ATTRIBUTES` and `MAX_DECODED_SIZE` bound every wire
+  decode of untrusted input, the relay guest runs only a fail-fast header
+  scan, and the full-cap decode is host-verifier work. Lifting these
+  caps on the relay path waits for relay productization.
+
+#### multi-mpcith
+
+- The KKW18 binding caveat is documented where users read it: the crate
+  documentation and the `Kkw18::new` contract. The suite layer must
+  couple the external binding inputs `fs_seed` and `statement_digest` to
+  the statement bytes a proof commits to, and no enforcement exists in
+  this release: the engine checks the statement bits against the
+  simulated output but cannot check that the caller's `statement_digest`
+  derived from the same statement bits. A direct `Kkw18` caller must
+  derive the digest from exactly the statement bytes the proof is
+  generated over. The suite layer ships productization-gated: before the
+  `mpcith` feature is productized, a suite-layer construction API must
+  derive the statement digest internally from the statement bytes, and a
+  cross-boundary test must prove the two values share one source.
+
+### Dependencies
+
+- Both lockfiles are tracked repository files: `Cargo.lock` at the repo
+  root and `components/all-your-base/Cargo.lock`. The guest build step
+  runs `cargo build --locked`, so `make guests` and `make check` resolve
+  the component build's dependency versions from the tracked lockfile
+  instead of live registry resolution.
+
 ## [0.1.0] - 2026-10-13
 
 The first workspace release. The root changelog groups entries per crate:
@@ -189,7 +325,7 @@ and `multi-mpcith`.
 ### Dependencies
 
 - Added the build dependencies `blake3 = "1.8"` and `sha2 = "0.11"`,
-  resolved to 1.8.7 and 0.11.0. The `sha2` version line matches the
+  resolved to 1.8.7 and 0.11.1. The `sha2` version line matches the
   `multi-hash` build, so both SHA2-256 implementations resolve the same
   crate version and the digest pins never diverge.
 - Added the dev dependency `wasmtime = "49.0"`, resolved to 49.0.2, with the
@@ -199,12 +335,12 @@ and `multi-mpcith`.
 
 ### Notes
 
-- The root manifest resolves `multi-key` through the dev-time
-  `[patch.crates-io]` pin to the sibling checkout at `../multi-key`.
-  `multi-key` 2.3.0 carries the strict XEdDSA signature-component
-  verification that the XEdDSA proof family builds on, and it ships on the
-  `multi-key` release cadence. Remove the patch when the 2.3.0 release
-  lands on crates.io.
+- The root manifest resolves `multi-key` 2.3.0 from the published
+  crates.io release; the manifest carries no `[patch.crates-io]` section
+  and no sibling checkout drives resolution. `multi-key` 2.3.0 carries
+  the strict XEdDSA signature-component verification that the XEdDSA
+  proof family builds on, and it ships on the `multi-key` release
+  cadence.
 - The parent crates and the guest carry `license = "Apache-2.0"`, so the
   committed component bytes packaged with the root crate and every source
   file in the repository are license-covered with the workspace.
@@ -218,4 +354,5 @@ and `multi-mpcith`.
   suites is registered but fail-closed (`GatePending`) in this release.
   See `SECURITY.md` and the gate report.
 
+[0.2.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.1.0

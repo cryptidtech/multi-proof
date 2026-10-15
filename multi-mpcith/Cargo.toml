@@ -1,6 +1,6 @@
 [package]
 name = "multi-mpcith"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -18,7 +18,7 @@ thiserror = { version = "2.0" }
 zeroize = "1"
 
 [dev-dependencies]
-multi-transcript = { path = "../multi-transcript", version = "0.1" }
+multi-transcript = { path = "../multi-transcript", version = "0.2" }
 # reference key-generation cross-checks (FIPS 203) and suite-test fixtures
 ml-kem = "0.3"
 multi-key = "2.3"

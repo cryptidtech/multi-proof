@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "multi-mpcith"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "ml-kem",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "multi-transcript"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "multi-codec",

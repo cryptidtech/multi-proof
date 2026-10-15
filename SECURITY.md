@@ -72,6 +72,14 @@ Exceeding any cap returns a named error (`TooManyAttributes`,
 `InputTooLarge`, or `ProofTooLarge`). The decoder does not panic on
 oversized input.
 
+The `MAX_ATTRIBUTES` and `MAX_DECODED_SIZE` caps bound every wire decode
+of untrusted input. The relay guest performs only a fail-fast header scan
+that re-checks the attribute count against the 256 bound; the full-cap
+decode and enforcement are host-verifier work, so these constants remain
+the effective bound on the container bytes that flow through the relay
+path. No lift of these caps is planned in this release: lifting the
+relay-path cap contract waits for relay productization.
+
 ## Verifier-Derived Challenges
 
 The prover API accepts no prover challenge. Prover and verifier replay one
@@ -100,13 +108,11 @@ The container and the proof families reject non-canonical forms:
   `u`, an off-curve point, a small-order point, and a mixed-order point
   reject before any signature check.
 
-The `multi-key` dependency floor of 2.3 supplies the strict Ed25519 rules
-above and the strict XEdDSA signature-component verification that the
-XEdDSA proof family builds on. The root manifest resolves `multi-key`
-through the dev-time `[patch.crates-io]` pin to the sibling checkout at
-`../multi-key`, because `multi-key` publishes on its own release cadence.
-The pin stays until the 2.3.0 release lands on crates.io. See the
-changelog notes.
+The `multi-key` dependency floor of `2.3` supplies the strict Ed25519
+rules above and the strict XEdDSA signature-component verification that
+the XEdDSA proof family builds on. The dependency resolves to the
+published crates.io release of `multi-key` 2.3.0. The root manifest
+carries no `[patch]` section, and no sibling checkout drives resolution.
 
 ## Freshness Split of Duty
 
@@ -127,8 +133,21 @@ All policy consults explicit allowlists. No rule consults a denylist.
   build. The six classic codecs authorize only under the `compat` feature.
   A codec the build does not authorize rejects closed with
   `NonPqAuthorization` before any signature work.
-- Key publication accepts only registry-registered suites. The registry
-  pairs each suite one-to-one with its proof codec and its key codec.
+- Key publication consults `authorize_key_publication_role` at both the
+  prover and the verifier. It accepts only registry-registered suites, and
+  the registry pairs each suite one-to-one with its proof codec and its
+  key codec. The `XeddsaMsig` codec, whose suite is `xeddsa-x25519-v1`,
+  admits in every build: the XEdDSA family is key-publication only. The 33
+  post-quantum signature sigils admit in every build. The six classic
+  codecs admit only under the `compat` feature. Every other codec rejects
+  closed with `NonPqKeyPublication(Codec)` before any signature work.
+
+The `compat` feature is one build-wide boolean. Cargo feature unification
+means any crate in the dependency graph that enables `multi-proof/compat`
+authorizes the six classic codecs for the whole build, for both the
+authorization role and the key-publication role. The flip is a deployment
+decision, not a per-crate decision. Each role's allowlist predicate stays
+the single gate that consults the build's policy.
 
 ## GatePending Suites Fail Closed
 
@@ -166,6 +185,19 @@ instantiates the component. The instantiating store carries its own host
 state: the harness store carries no `SignStateGuard`, so the
 component-mediated path accepts only stateless proofs there, and a caller
 that needs a stateful proof wires the guard through its own host state.
+
+The guest returns the host's verification verdict as is: the `verify-pop`
+host import is a passthrough, and the relay adds no independent re-check.
+The host is the trusted verifier of the integration, and a disputed
+relayed verification has no independent replica to appeal to inside the
+relay path.
+
+Three hardening caps of the relay path live only in the test harness of
+`tests/component.rs` today: the label cap (`LABEL_CAP`, 128), the
+script-absorb cap (`SCRIPT_ABSORB_CAP`, 1 MiB), and the script-challenge
+cap (`SCRIPT_CHALLENGE_CAP`, 1 KiB). Relay productization lifts them into
+a shared contract the guest can enforce, together with a deliberate
+decision on guest-side verdict echo, a second capped verification.
 
 ## The `fips` Feature
 
@@ -224,8 +256,13 @@ Verification of a stateful statement requires a `SignStateGuard`. The
 unguarded path fails closed with `StatefulKeyUnguarded` before any
 cryptographic work. The guard keys its state by public-key bytes, rejects
 leaf reuse, and rejects a leaf index below a consumed one. The guard is
-process-local state. A future provenance-log round replaces it with shared
-log state across the integration boundary.
+process-local state. A second verifier session or process carries its own
+fresh guard and accepts the same stateful leaf-index proof again; nothing
+in this workspace reconciles or detects that double acceptance, and a
+dispute layer inherits the conflicting claims. The provenance-log
+integration replaces the process-local guard with shared log state across
+the integration boundary, and that replacement is a required part of the
+provenance-log round. No persistence API exists in this release.
 
 ## Memory Safety
 

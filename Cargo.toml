@@ -27,8 +27,9 @@ default = ["serde", "mpcith"]
 # the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values
 # differ between modes, so proofs verify only in the mode they were built in.
 fips = ["multi-transcript/fips", "multi-hash/fips"]
-# Six classic signature codecs additionally authorized by the verifier.
-# Post-quantum remains the default authorization set.
+# Six classic signature codecs additionally authorized for both protocol
+# roles: authorization and key publication. Post-quantum remains the
+# default set in every build.
 compat = []
 # MPC-in-the-head proof engine for KEM key-generation proofs.
 mpcith = ["dep:multi-mpcith"]

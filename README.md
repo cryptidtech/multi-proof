@@ -32,7 +32,7 @@ This implementation supports the complete statement protocol surface: the `Multi
 The active proof families are:
 
 - **Post-quantum signatures** — 33 registered suites. Per-suite proof cap 256 KiB (256 × 1024 bytes). Both protocol roles authorized in every build.
-- **Classic signatures** — 6 registered suites. Per-suite proof cap 4 KiB. Key publication authorized in every build. Authorization additionally under the `compat` feature.
+- **Classic signatures** — 6 registered suites. Per-suite proof cap 4 KiB. Both protocol roles require the `compat` feature: without it, key publication reports `NonPqKeyPublication` and authorization reports `NonPqAuthorization` before any proof work.
 - **XEdDSA over X25519** — the suite `xeddsa-x25519-v1`. Per-suite proof cap 4 KiB. Key publication only.
 
 ML-KEM is gate-pending. The suites `ml-kem-768-vg-v1` and `ml-kem-1024-vg-v1` stay registered with the `GatePending` status. Gate G1 measured the ML-KEM key-generation circuits and failed. The circuits do not fit the engine cap, and their framed proofs exceed the proof caps. Creation and verification of these suites fail closed with `UnsupportedSuite` until a future gate passes. See [The MPC-in-the-Head KEM Family](#the-mpc-in-the-head-kem-family).
@@ -108,10 +108,10 @@ The fail-closed rule binds everything: statement validation and the prover resol
 | MAYO | `mayo-1-v1`, `mayo-3-v1`, `mayo-5-v1` | 256 KiB | all |
 | FN-DSA | `fn-dsa-512-v1`, `fn-dsa-1024-v1` | 256 KiB | all |
 | Lamport-Merkle | `lamport-merkle-sha3-512-v1`, `lamport-merkle-sha3-384-v1`, `lamport-merkle-sha3-256-v1`, `lamport-merkle-sha2-512-v1`, `lamport-merkle-sha2-384-v1`, `lamport-merkle-sha2-256-v1`, `lamport-merkle-blake2b-512-v1`, `lamport-merkle-blake2s-256-v1`, `lamport-merkle-blake3-256-v1`, `lamport-merkle-shake-128-v1`, `lamport-merkle-shake-256-v1` | 256 KiB | all |
-| Classic signatures | `eddsa-msig-v1`, `es256k-msig-v1`, `es256-msig-v1`, `es384-msig-v1`, `es521-msig-v1`, `rs256-msig-v1` | 4 KiB | key publication in every build, authorization under `compat` |
+| Classic signatures | `eddsa-msig-v1`, `es256k-msig-v1`, `es256-msig-v1`, `es384-msig-v1`, `es521-msig-v1`, `rs256-msig-v1` | 4 KiB | key publication and authorization under `compat` |
 | XEdDSA | `xeddsa-x25519-v1` | 4 KiB | key publication only |
 
-"all" means both protocol roles. The authorization role consults the build allowlist on top of the registry: `PQ_ONLY_SIGIL_CODECS` (33 post-quantum codecs) authorizes in every build, and `COMPAT_SIG_CODECS` (6 classic codecs) joins under the `compat` feature. `authorize_authorization_role(codec)` reports `NonPqAuthorization` for every codec outside the active list.
+"all" means both protocol roles. The authorization role consults the build allowlist on top of the registry: `PQ_ONLY_SIGIL_CODECS` (33 post-quantum codecs) authorizes in every build, and `COMPAT_SIG_CODECS` (6 classic codecs) joins under the `compat` feature. `authorize_authorization_role(codec)` reports `NonPqAuthorization` for every codec outside the active list. The key-publication role consults `authorize_key_publication_role(codec)`: it admits the XEdDSA codec (`Codec::XeddsaMsig`, suite `xeddsa-x25519-v1`) and the post-quantum list in every build, admits the classic list only under the `compat` feature, and reports `NonPqKeyPublication` for every other codec.
 
 ### Gate-pending suites
 
@@ -339,7 +339,7 @@ assert!(matches!(
 
 ### Classic Signatures under `compat`
 
-The six classic suites hold their key-publication proofs in every build. Their authorization proofs require the `compat` feature. Without the feature, the prover and the verifier report `NonPqAuthorization` before any proof work:
+The six classic suites hold both protocol roles behind the `compat` feature. Without the feature, the prover and the verifier report `NonPqKeyPublication` for key publication and `NonPqAuthorization` for authorization before any proof work. The example below shows the authorization flow the feature enables:
 
 ```rust
 use multi_key::Builder as MultikeyBuilder;
@@ -574,7 +574,7 @@ The engine crate binds every proof to the caller-supplied `fs_seed` and `stateme
 | `serde` | yes | serde serialization. Human-readable formats use named fields, and binary formats use the canonical wire bytes. |
 | `mpcith` | yes | the MPC-in-the-head proof engine through `multi-mpcith`. |
 | `fips` | no | the SHA2-256 relay pin hash and the SHAKE256 transcript duplex replace the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values differ between modes, so a proof verifies only in the mode it was built in. |
-| `compat` | no | the six classic signature codecs join the authorization allowlist beside the post-quantum default set. |
+| `compat` | no | the six classic signature codecs join the authorization and key-publication allowlists beside the post-quantum default set. Enabling the feature on any crate in the build authorizes the classic codecs build-wide (Cargo feature unification), so the switch is a deployment decision. |
 | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 
 ## Links

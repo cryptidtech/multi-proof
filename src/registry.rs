@@ -460,6 +460,40 @@ pub const SCHEME_SUITES: [SuiteRow; 57] = [
     ),
 ];
 
+/// whether every row of a scheme-suite slice pairs its cap and status legally
+///
+/// A [`SuiteStatus::Active`] row must carry a cap other than [`CAP_UNSET`],
+/// and only a [`SuiteStatus::GatePending`] row may carry [`CAP_UNSET`]:
+/// statement validation only rejects proof payloads that exceed a row's
+/// cap, so an active row without a cap would accept proof payloads up to
+/// the container decode limit. The `const` block next to [`SCHEME_SUITES`]
+/// asserts this over the registry, so a registry edit that breaks the
+/// pairing stops the build.
+const fn registry_caps_complete(rows: &[SuiteRow]) -> bool {
+    let mut i = 0;
+    while i < rows.len() {
+        let row = &rows[i];
+        if matches!(row.status, SuiteStatus::Active) && row.cap == CAP_UNSET {
+            return false;
+        }
+        if row.cap == CAP_UNSET && !matches!(row.status, SuiteStatus::GatePending) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// the compile-time cap-status invariant of [`SCHEME_SUITES`]
+///
+/// The assertion runs [`registry_caps_complete`] over the registry, so a
+/// registry edit that breaks the pairing above fails to build with this
+/// message.
+const _: () = assert!(
+    registry_caps_complete(&SCHEME_SUITES),
+    "the scheme-suite registry has an Active row with cap CAP_UNSET, or a CAP_UNSET row whose status is not GatePending",
+);
+
 /// the registered suite row of a scheme-suite string, matching case-sensitively
 ///
 /// The lookup is total over [`SCHEME_SUITES`]: every registered suite string
@@ -489,4 +523,48 @@ pub fn suite_for_proof_codec(codec: Codec) -> Option<&'static SuiteRow> {
     SCHEME_SUITES
         .iter()
         .find(|row| row.proof_codec == Some(codec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_registry_rows_pair_caps_and_status() {
+        for row in &SCHEME_SUITES {
+            if row.status == SuiteStatus::Active {
+                assert_ne!(
+                    row.cap, CAP_UNSET,
+                    "suite {} is Active with cap CAP_UNSET",
+                    row.suite
+                );
+            }
+            if row.cap == CAP_UNSET {
+                assert_eq!(
+                    row.status,
+                    SuiteStatus::GatePending,
+                    "suite {} carries cap CAP_UNSET but is not GatePending",
+                    row.suite
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_registry_caps_complete_rejects_active_uncapped_row() {
+        assert!(registry_caps_complete(&SCHEME_SUITES));
+
+        let uncapped_active = SuiteRow {
+            suite: "synthetic-uncapped-active-v1",
+            key_codec: Codec::MlDsa65Msig,
+            proof_codec: Some(Codec::MlDsa65Msig),
+            roles: SuiteRoles {
+                authorization: AuthorizationPolicy::Always,
+                key_publication: true,
+            },
+            cap: CAP_UNSET,
+            status: SuiteStatus::Active,
+        };
+        assert!(!registry_caps_complete(&[uncapped_active]));
+    }
 }

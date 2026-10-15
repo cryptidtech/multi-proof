@@ -3,7 +3,7 @@
 #![allow(clippy::explicit_iter_loop)]
 
 use multi_codec::Codec;
-use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError};
+use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError, ProofRole};
 use multi_trait::{Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::CodecInfo;
@@ -41,6 +41,26 @@ fn authorization(codec: Codec, comment: &str) -> Builder {
         .with_transcript_mode(TranscriptMode::ACTIVE)
 }
 
+/// a complete key-publication statement builder for `codec`: the X25519
+/// key facts and the application context of the published key
+fn key_publication(codec: Codec, comment: &str) -> Builder {
+    let public_key = x25519_pub_multikey();
+    Builder::new(codec)
+        .with_comment(comment)
+        .with_proof_data(&[0x42u8; 64])
+        .with_proof_role(1)
+        .with_key_algorithm(Codec::X25519Pub)
+        .with_public_key(&public_key)
+        .with_context(&b"path"[..])
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite(
+            multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
+                .suite,
+        )
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+}
+
 /// a complete statement padded with `junk`: the same padded byte string the
 /// strict conversion and remainder-contract tests share
 fn padded_statement(junk: &[u8]) -> (Multiproof, Vec<u8>) {
@@ -54,12 +74,22 @@ fn padded_statement(junk: &[u8]) -> (Multiproof, Vec<u8>) {
 
 /// Every proof-system codec of the statement protocol roundtrips through
 /// the wire format losslessly: identical after decode, and byte-identical
-/// when re-encoded. Signature codecs outside the registry, such as the
-/// BLS12-381 G1 one, cannot carry a statement and stay outside this loop.
+/// when re-encoded. Each codec carries a proof role its registered suite
+/// role table allows: the authorization role for the suites that admit
+/// it, the key-publication role otherwise. Signature codecs outside the
+/// registry, such as the BLS12-381 G1 one, cannot carry a statement and
+/// stay outside this loop.
 #[test]
 fn test_all_proof_codecs_wire_roundtrip() {
     for codec in multi_proof::PROOF_CODECS {
-        let mp = authorization(codec, "roundtrip").try_build().unwrap();
+        let suite = multi_proof::registry::suite_for_proof_codec(codec)
+            .unwrap_or_else(|| panic!("no registered suite for {codec:?}"));
+        let builder = if suite.roles.allows(ProofRole::Authorization) {
+            authorization(codec, "roundtrip")
+        } else {
+            key_publication(codec, "roundtrip")
+        };
+        let mp = builder.try_build().unwrap();
         assert_eq!(mp.codec(), codec);
 
         let bytes: Vec<u8> = mp.clone().into();
@@ -222,6 +252,50 @@ fn test_incomplete_statement_decode_rejected() {
         ),
         "unexpected error: {err:?}"
     );
+}
+
+/// An authorization-role statement over the `XEdDSA` suite rejects at the
+/// build: the registered `xeddsa-x25519-v1` row allows the
+/// key-publication role only.
+#[test]
+fn test_role_not_allowed_rejects_at_build() {
+    let err = Builder::new(Codec::XeddsaMsig)
+        .with_proof_data(&[0xA5u8; 32])
+        .with_proof_role(0)
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .try_build()
+        .unwrap_err();
+
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+        panic!("unexpected error: {err:?}");
+    };
+    assert_eq!(suite, "xeddsa-x25519-v1");
+    assert_eq!(role, ProofRole::Authorization);
+}
+
+/// An authorization-role statement over the `XEdDSA` suite rejects at the
+/// decode too: flipping the proof role of a well-formed key-publication
+/// statement to the authorization role fails the same registered role
+/// table over raw wire bytes.
+#[test]
+fn test_role_not_allowed_rejects_at_decode() {
+    let valid: Multiproof = key_publication(Codec::XeddsaMsig, "role flip")
+        .try_build()
+        .unwrap();
+
+    let mut flipped = valid;
+    flipped.attributes.insert(AttrId::ProofRole, vec![0x00]);
+    let bytes: Vec<u8> = flipped.into();
+
+    let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+        panic!("unexpected error: {err:?}");
+    };
+    assert_eq!(suite, "xeddsa-x25519-v1");
+    assert_eq!(role, ProofRole::Authorization);
 }
 
 /// Equality is structural and clone is equal.

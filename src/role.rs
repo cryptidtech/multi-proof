@@ -172,12 +172,15 @@ pub(crate) fn canonical_codec(value: &Vec<u8>) -> Result<Codec, Error> {
 /// bind: the proof payload first, then the proof role and its paired
 /// role-name, then per-attribute value rules, then the mandatory and
 /// codec-conditional attribute sets, then the registry pairing of the
-/// scheme suite with the proof codec and its per-suite proof cap, and the
-/// transcript mode last.
+/// scheme suite with the statement's proof role, the proof codec, and the
+/// per-suite proof cap, and the transcript mode last.
 ///
-/// The registry pairing does not consult the authorization-role allowlist:
-/// a statement whose proof codec is a compat signature codec still builds
-/// and transcribes in a PQ-only build, and a verifier separately consults
+/// The registry pairing consults the registered suite's role table: a
+/// statement whose proof role the suite does not allow rejects with
+/// [`MultiproofError::RoleNotAllowed`]. That consult is
+/// build-independent — a statement whose proof codec is a compat
+/// signature codec still builds and transcribes in a PQ-only build, and a
+/// verifier separately consults
 /// [`crate::allowlist::authorize_authorization_role`] before trusting an
 /// authorization statement.
 pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
@@ -295,10 +298,12 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
     }
 
     // a non-identity statement pairs its scheme suite with the registry:
-    // the suite must be registered and past its proof gate, its proof
-    // codec must be the statement's codec, and the proof payload must fit
-    // the suite cap; the checks run fail-closed in this order, so an
-    // unknown or gate-pending suite rejects before any codec comparison
+    // the suite must be registered and past its proof gate, the suite's
+    // registered role table must allow the statement's proof role, its
+    // proof codec must be the statement's codec, and the proof payload
+    // must fit the suite cap; the checks run fail-closed in this order, so
+    // an unknown or gate-pending suite rejects first, and a gate-pending
+    // suite never reaches the role consult
     if mp.codec() != Codec::Identity {
         let suite_value = attributes
             .get(&AttrId::SchemeSuite)
@@ -308,6 +313,17 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
             .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.clone()))?;
         if matches!(row.status, crate::registry::SuiteStatus::GatePending) {
             return Err(MultiproofError::UnsupportedSuite(suite).into());
+        }
+
+        // the statement's proof role must be one the suite's registered
+        // role table allows; the consult is build-independent, and the
+        // feature-gated codec allowlists run in the verifier afterwards
+        if !row.roles.allows(role) {
+            return Err(MultiproofError::RoleNotAllowed {
+                suite: suite.clone(),
+                role,
+            }
+            .into());
         }
         if row.proof_codec != Some(mp.codec()) {
             return Err(MultiproofError::UnknownSchemeSuite(suite).into());
@@ -438,5 +454,84 @@ mod tests {
             "site-local(4294967296)"
         );
         assert_eq!(ProofRole::SiteLocal(7).to_string(), "site-local(7)");
+    }
+
+    /// The registry KEM list and the suite role logic agree: every KEM
+    /// codec publishes through exactly one gate-pending suite row whose
+    /// role logic denies the authorization role, and every other suite row
+    /// whose role logic denies the authorization role is the
+    /// key-publication-only XEdDSA suite. The codec list and the role
+    /// tables cannot drift apart silently, in either direction.
+    #[test]
+    fn test_registry_kem_list_consistency() {
+        use crate::allowlist::{KEM_POP_CODECS, is_kem_pop_codec};
+        use crate::registry::{SuiteStatus, suite_for_key_codec};
+
+        // every KEM codec registers through exactly one gate-pending suite
+        // row with no proof system, and the row's role logic denies the
+        // authorization role while admitting key publication
+        for codec in KEM_POP_CODECS {
+            let row = suite_for_key_codec(codec)
+                .unwrap_or_else(|| panic!("KEM codec {codec:?} is not registered"));
+            assert_eq!(
+                row.status,
+                SuiteStatus::GatePending,
+                "suite `{}` of KEM codec {codec:?} must stay gate-pending",
+                row.suite
+            );
+            assert!(
+                row.proof_codec.is_none(),
+                "gate-pending suite `{}` publishes no proof codec",
+                row.suite
+            );
+            assert!(
+                !row.roles.allows(ProofRole::Authorization),
+                "suite `{}` must not allow the authorization role",
+                row.suite
+            );
+            assert!(
+                row.roles.allows(ProofRole::KeyPublication),
+                "suite `{}` must allow the key-publication role",
+                row.suite
+            );
+        }
+
+        // every suite row whose role logic denies the authorization role is
+        // a KEM codec's gate-pending row or the XEdDSA suite, and the
+        // gate-pending rows are exactly the KEM list's rows
+        let pending = crate::registry::SCHEME_SUITES
+            .iter()
+            .filter(|row| row.status == SuiteStatus::GatePending)
+            .count();
+        assert_eq!(
+            pending,
+            KEM_POP_CODECS.len(),
+            "the gate-pending rows are exactly the KEM list's rows"
+        );
+        for row in crate::registry::SCHEME_SUITES.iter() {
+            if row.roles.allows(ProofRole::Authorization) {
+                continue;
+            }
+            if is_kem_pop_codec(row.key_codec) {
+                assert_eq!(
+                    row.status,
+                    SuiteStatus::GatePending,
+                    "suite `{}` denies the authorization role and must stay gate-pending",
+                    row.suite
+                );
+            } else {
+                assert_eq!(
+                    row.suite, "xeddsa-x25519-v1",
+                    "suite `{}` denies the authorization role outside the KEM list",
+                    row.suite
+                );
+                assert_eq!(
+                    row.status,
+                    SuiteStatus::Active,
+                    "suite `{}` must stay active",
+                    row.suite
+                );
+            }
+        }
     }
 }

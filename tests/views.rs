@@ -362,7 +362,16 @@ fn test_mutated_container_equals_builder_construction() {
 #[test]
 fn test_every_proof_codec_dispatches_all_view_kinds() {
     for codec in PROOF_CODECS {
-        let mp = authorization_statement(codec);
+        // a proof role the suite's registered role table allows: the
+        // sparse authorization statement where the suite admits it, the
+        // full key-publication statement otherwise
+        let suite = multi_proof::registry::suite_for_proof_codec(codec)
+            .unwrap_or_else(|| panic!("no registered suite for {codec:?}"));
+        let mp = if suite.roles.allows(ProofRole::Authorization) {
+            authorization_statement(codec)
+        } else {
+            full_statement(codec)
+        };
         let attrs = ViewBuilder::new(&mp).attr().build();
         let data = ViewBuilder::new(&mp).data().build();
         let statement = ViewBuilder::new(&mp).statement().build();

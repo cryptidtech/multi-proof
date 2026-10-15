@@ -20,9 +20,11 @@
 //! direction: every codec of the checked lists — the post-quantum list,
 //! the compat list, and the `XEdDSA` codec — resolves to an active
 //! registered suite whose key-publication role flag allows the statement.
-//! The authorization gate stays outside the publication exemption: a
-//! hand-built `XEdDSA` statement with the authorization role still rejects
-//! with `MultiproofError::NonPqAuthorization`.
+//! The authorization gate stays outside the publication exemption: the
+//! `XEdDSA` codec rejects the authorization consult with
+//! `MultiproofError::NonPqAuthorization`, and the registered
+//! `xeddsa-x25519-v1` role table rejects an authorization-role statement
+//! at the build with `MultiproofError::RoleNotAllowed`.
 //!
 //! Every fixture is a fixed seed and deterministic across runs and
 //! machines; the `XEdDSA` signature payload draws fresh nonce randomness per
@@ -35,14 +37,14 @@ use multi_key::{Builder as MultikeyBuilder, Multikey};
 #[cfg(not(feature = "compat"))]
 use multi_proof::Multiproof;
 use multi_proof::allowlist::{
-    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_key_publication_role,
-    is_compat_signature_codec, is_pq_signature_codec,
+    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
+    authorize_key_publication_role, is_compat_signature_codec, is_pq_signature_codec,
 };
 use multi_proof::freshness::PositionContext;
 use multi_proof::registry::{SCHEME_SUITES, SuiteStatus, suite_for_proof_codec};
 use multi_proof::{
     Builder as StatementBuilder, Error, MultiproofError, ProofRole, SignStateGuard,
-    create_key_publication_pop, verify_authorization_pop, verify_key_publication_pop,
+    create_key_publication_pop, verify_key_publication_pop,
 };
 use multi_trait::Null as _;
 use multi_transcript::TranscriptMode;
@@ -414,12 +416,23 @@ fn test_admitted_codecs_resolve_to_active_publication_rows() {
 // -- the authorization gate stays outside the publication exemption
 
 /// the publication exemption for the `XEdDSA` codec does not leak into the
-/// authorization gate: a hand-built `XEdDSA` statement with the
-/// authorization role rejects with the authorization gate's error
+/// authorization gate: the authorization consult rejects the codec with
+/// `NonPqAuthorization`, and the registered `xeddsa-x25519-v1` role table
+/// rejects the authorization statement itself at the build
 #[test]
 fn test_authorization_gate_rejects_xeddsa() {
+    let err = authorize_authorization_role(Codec::XeddsaMsig)
+        .expect_err("an XEdDSA authorization consult rejects closed");
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig))
+        ),
+        "expected NonPqAuthorization, got {err:?}"
+    );
+
     let key = x25519_pub(&ALICE_U);
-    let statement = StatementBuilder::new(Codec::XeddsaMsig)
+    let err = StatementBuilder::new(Codec::XeddsaMsig)
         .with_comment("key-publication-gate unit statement")
         .with_proof_data(&[0u8; 1])
         .with_proof_role(ProofRole::Authorization.id())
@@ -431,14 +444,10 @@ fn test_authorization_gate_rejects_xeddsa() {
         .with_scheme_suite(XEDDSA_SUITE)
         .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
-        .expect("an xeddsa authorization statement builds in every build");
-    let err = verify_authorization_pop(&statement, &position(), None)
-        .expect_err("an XEdDSA authorization consult rejects closed");
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig))
-        ),
-        "expected NonPqAuthorization, got {err:?}"
-    );
+        .expect_err("the xeddsa role table rejects an authorization statement");
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+        panic!("expected RoleNotAllowed, got {err:?}")
+    };
+    assert_eq!(suite, XEDDSA_SUITE);
+    assert_eq!(role, ProofRole::Authorization);
 }

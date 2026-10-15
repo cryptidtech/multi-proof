@@ -27,7 +27,7 @@ use multi_proof::freshness::PositionContext;
 use multi_proof::{
     AttrId, Builder as StatementBuilder, Error, Multiproof, MultiproofError, ProofRole,
     SignStateGuard, create_authorization_pop, create_key_publication_pop, transcript,
-    verify_authorization_pop, verify_key_publication_pop, xeddsa,
+    verify_key_publication_pop, xeddsa,
 };
 use multi_sig::{Builder as MultisigBuilder, Multisig, ViewBuilder as MultisigViewBuilder};
 use multi_trait::{Null as _, TryDecodeFrom};
@@ -167,23 +167,6 @@ fn xeddsa_statement_with_payload(key: &Multikey, proof: &[u8]) -> Multiproof {
         .with_transcript_mode(TranscriptMode::ACTIVE)
         .try_build()
         .expect("a placeholder xeddsa statement builds")
-}
-
-/// a placeholder xeddsa authorization statement over the given key
-fn xeddsa_authorization_statement(key: &Multikey) -> Multiproof {
-    StatementBuilder::new(Codec::XeddsaMsig)
-        .with_comment("pop-xeddsa unit statement")
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(ProofRole::Authorization.id())
-        .with_key_algorithm(key.codec())
-        .with_public_key(&Vec::from(key.clone()))
-        .with_key_purpose(0)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_subject(&position().subject)
-        .with_scheme_suite(SUITE)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
-        .try_build()
-        .expect("a placeholder xeddsa authorization statement builds")
 }
 
 /// the family challenge of a statement, replayed through the documented
@@ -484,37 +467,30 @@ fn test_flipped_statement_byte_rejects() {
 
 // -- role and codec gates
 
-/// the `XEdDSA` suite is key-publication only: the authorization entry point
-/// consults the build's allowlist and rejects closed, the key-publication
-/// entry point rejects a mismatched role, and the prover's authorization
-/// call fails closed before any signature work
+/// the `XEdDSA` suite is key-publication only: an authorization statement
+/// over the suite cannot build — its registered role table allows the
+/// key-publication role only — and the prover's authorization entry consult
+/// rejects the codec closed
 #[test]
 fn test_role_misuse_rejects() {
-    let key = x25519_pub(&ALICE_U);
-
-    let statement = xeddsa_authorization_statement(&key);
-    let err = verify_authorization_pop(&statement, &position(), None)
-        .expect_err("an XEdDSA authorization statement rejects");
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig))
-        ),
-        "expected NonPqAuthorization, got {err:?}"
-    );
-
-    let err = verify_key_publication_pop(&statement, &position(), None)
-        .expect_err("an authorization statement rejects at the key-publication entry");
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::RoleMismatch {
-                expected: ProofRole::KeyPublication,
-                found: ProofRole::Authorization,
-            })
-        ),
-        "expected RoleMismatch, got {err:?}"
-    );
+    let err = StatementBuilder::new(Codec::XeddsaMsig)
+        .with_comment("pop-xeddsa unit statement")
+        .with_proof_data(&[0u8; 1])
+        .with_proof_role(ProofRole::Authorization.id())
+        .with_key_algorithm(Codec::X25519Pub)
+        .with_public_key(&Vec::from(x25519_pub(&ALICE_U)))
+        .with_key_purpose(0)
+        .with_freshness(&position().derive_freshness().unwrap())
+        .with_subject(&position().subject)
+        .with_scheme_suite(SUITE)
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .try_build()
+        .expect_err("the xeddsa role table rejects an authorization statement");
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+        panic!("expected RoleNotAllowed, got {err:?}")
+    };
+    assert_eq!(suite, SUITE);
+    assert_eq!(role, ProofRole::Authorization);
 
     let err = create_authorization_pop(&alice_secret(), SUITE, &position())
         .expect_err("an XEdDSA authorization prover call rejects");

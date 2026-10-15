@@ -149,6 +149,21 @@ pub enum MultiproofError {
     /// builds yet
     #[error("scheme suite {0} is not registered or pending its proof gate")]
     UnsupportedSuite(String),
+    /// the registered suite does not allow the proof role the statement
+    /// carries
+    ///
+    /// Statement validation consults the registered suite's role table
+    /// with [`crate::registry::SuiteRoles::allows`]: a suite that rejects
+    /// the role rejects every statement of that role naming the suite.
+    /// This consult is build-independent; the verifier separately consults
+    /// the feature-gated codec allowlists afterwards.
+    #[error("scheme suite {suite} does not allow the {role} proof role")]
+    RoleNotAllowed {
+        /// the scheme-suite string the statement carries
+        suite: String,
+        /// the proof role the statement carries
+        role: ProofRole,
+    },
     /// the proof payload exceeds the per-suite proof cap registered for the
     /// statement's scheme suite
     #[error("proof data size {size} exceeds suite cap {max}")]
@@ -237,6 +252,7 @@ impl MultiproofError {
             Self::InvalidAttribute(_, _) => "InvalidAttribute",
             Self::UnknownSchemeSuite(_) => "UnknownSchemeSuite",
             Self::UnsupportedSuite(_) => "UnsupportedSuite",
+            Self::RoleNotAllowed { .. } => "RoleNotAllowed",
             Self::ProofTooLarge { .. } => "ProofTooLarge",
             Self::FreshnessMismatch => "FreshnessMismatch",
             Self::TranscriptModeMismatch { .. } => "TranscriptModeMismatch",
@@ -309,6 +325,14 @@ mod tests {
             "RoleMismatch"
         );
         assert_eq!(
+            MultiproofError::RoleNotAllowed {
+                suite: "xeddsa-x25519-v1".to_string(),
+                role: ProofRole::Authorization,
+            }
+            .kind(),
+            "RoleNotAllowed"
+        );
+        assert_eq!(
             MultiproofError::StatefulKeyUnguarded(Codec::LamportMerkleBlake3256Sig).kind(),
             "StatefulKeyUnguarded"
         );
@@ -371,6 +395,11 @@ mod tests {
         let err = MultiproofError::RoleMismatch {
             expected: ProofRole::KeyPublication,
             found: ProofRole::Authorization,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::RoleNotAllowed {
+            suite: "xeddsa-x25519-v1".to_string(),
+            role: ProofRole::Authorization,
         };
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::StatefulKeyUnguarded(Codec::XmssSha210256Msig);

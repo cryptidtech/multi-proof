@@ -206,6 +206,40 @@ fn montgomery_bytes(mp: &Multiproof) -> Result<[u8; 32], Error> {
     Ok(u)
 }
 
+/// the labels of the XEdDSA family's two transcript-specialization steps,
+/// in absorb order
+///
+/// The steps ride directly behind the fourteen base steps of
+/// [`crate::transcript::STEP_LABELS`]; no other label is absorbed between
+/// them.
+pub(crate) const SPECIALIZATION_LABELS: [&[u8]; 2] =
+    [b"montgomery-public-key", b"edwards-public-key"];
+
+/// the labeled absorb steps of the family's transcript specialization
+///
+/// Returns the `(label, data)` pairs [`absorb_specialization`] absorbs: the
+/// Montgomery point bytes of the statement's public key and their canonical
+/// Edwards lift, in that order. The pair list is what the host's
+/// `evidence-step-values` operation reports behind the base steps for
+/// XEdDSA-family statements.
+///
+/// # Errors
+///
+/// Reports the point-validation errors of [`canonical_lift`].
+pub(crate) fn specialization_steps(
+    mp: &Multiproof,
+) -> Result<Vec<crate::transcript::StepBytes>, Error> {
+    let u = montgomery_bytes(mp)?;
+    let a_ed = canonical_lift(&u)?;
+    Ok(vec![
+        (SPECIALIZATION_LABELS[0], u.to_vec()),
+        (
+            SPECIALIZATION_LABELS[1],
+            a_ed.compress().to_bytes().to_vec(),
+        ),
+    ])
+}
+
 /// absorb the family's transcript-specialization steps into a transcript
 ///
 /// Absorbs `montgomery-public-key` and `edwards-public-key`, in that order,
@@ -223,10 +257,9 @@ pub(crate) fn absorb_specialization(
     transcript: &mut Multitranscript,
     mp: &Multiproof,
 ) -> Result<(), Error> {
-    let u = montgomery_bytes(mp)?;
-    let a_ed = canonical_lift(&u)?;
-    transcript.append_label(b"montgomery-public-key", &u);
-    transcript.append_label(b"edwards-public-key", &a_ed.compress().to_bytes());
+    for (label, data) in specialization_steps(mp)? {
+        transcript.append_label(label, &data);
+    }
     Ok(())
 }
 
@@ -647,6 +680,63 @@ mod tests {
             err,
             Error::Multiproof(MultiproofError::UnsupportedProofCodec(Codec::EddsaMsig))
         ));
+    }
+
+    #[test]
+    fn test_specialization_steps_pair_with_the_absorb() {
+        // the (label, data) pairs of the family specialization replay into
+        // the identical transcript state absorb_specialization builds
+        let secret = multi_key::Builder::new(Codec::X25519Priv)
+            .with_key_bytes(&[0x42u8; 32])
+            .try_build()
+            .unwrap();
+        let public = MultikeyViewBuilder::new(&secret)
+            .conv()
+            .build()
+            .unwrap()
+            .to_public_key()
+            .unwrap();
+        let position = PositionContext {
+            log_genesis_cid: Cid::null(),
+            prev_cid: Cid::null(),
+            seqno: 9,
+            lipmaa_cid: Cid::null(),
+            entry_version: 1,
+            protocol_version: 1,
+            subject: b"spec-steps-subject".to_vec(),
+        };
+        let mp = Builder::new(Codec::XeddsaMsig)
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(1)
+            .with_key_algorithm(public.codec())
+            .with_public_key(&Vec::from(public))
+            .with_context(b"unit-context")
+            .with_subject(&position.subject)
+            .with_freshness(&position.derive_freshness().unwrap())
+            .with_scheme_suite("xeddsa-x25519-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap();
+
+        let steps = specialization_steps(&mp).unwrap();
+        assert_eq!(steps.len(), SPECIALIZATION_LABELS.len());
+        for (step, label) in steps.iter().zip(SPECIALIZATION_LABELS.iter()) {
+            assert_eq!(step.0, *label);
+        }
+
+        let mut direct = Multitranscript::new(b"wacc-pop");
+        crate::transcript::absorb(&mp, &mut direct);
+        absorb_specialization(&mut direct, &mp).unwrap();
+        let mut replay = Multitranscript::new(b"wacc-pop");
+        crate::transcript::absorb(&mp, &mut replay);
+        for (label, data) in &steps {
+            replay.append_label(label, data);
+        }
+        let mut cd = [0u8; 32];
+        let mut cr = [0u8; 32];
+        direct.challenge_bytes(b"pin", &mut cd).unwrap();
+        replay.challenge_bytes(b"pin", &mut cr).unwrap();
+        assert_eq!(cd, cr);
     }
 
     #[test]

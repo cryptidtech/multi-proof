@@ -21,7 +21,7 @@ zeroize = "1"
 multi-transcript = { path = "../multi-transcript", version = "0.2" }
 # reference key-generation cross-checks (FIPS 203) and suite-test fixtures
 ml-kem = "0.3"
-multi-key = "2.3"
+multi-key = "3.0"
 # byte-level SHA-3 fixed-output oracle shared with the reference
 sha3 = "0.12"
 # byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here

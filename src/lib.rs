@@ -77,18 +77,19 @@
 //! use multi_proof::{
 //!     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
 //!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, COMPAT_SIG_CODECS,
-//!     CreatedPop, DataView, DataKind, EncodedMultiproof, Error, KEM_POP_CODECS,
-//!     MAX_ATTRIBUTES,
-//!     MAX_DECODED_SIZE, Multiproof, MultiproofError, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS,
-//!     PROVER_SCRIPT_SIGIL, PositionContext, ProofKind, ProofRole, ProverScript,
-//!     ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
-//!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, Unselected,
-//!     VERIFIER_SCRIPT_SIGIL, VerifierScript, ViewBuilder, ViewKind,
-//!     authorize_authorization_role,
-//!     authorize_key_publication_role, create_authorization_pop,
-//!     create_key_publication_pop, create_site_local_pop, is_compat_signature_codec,
-//!     is_kem_pop_codec, is_pq_signature_codec, suite_for_key_codec, suite_for_name,
-//!     suite_for_proof_codec, verify_authorization_pop, verify_key_publication_pop,
+//!     CreatedPop, DataView, DataKind, EncodedMultiproof, Error, KEM_POP_CODECS, KvpPairs,
+//!     KvpValue, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof, MultiproofError,
+//!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL, PositionContext, PrefixPolicy,
+//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE,
+//!     SCHEME_SUITE_MAX, ScriptContext, ScriptDescriptor, ScriptSelector, SIGN_MESSAGE_LABEL,
+//!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, TranscriptStep,
+//!     Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL, VerifierScript, VerifyResult,
+//!     ViewBuilder, ViewKind, authorize_authorization_role, authorize_key_publication_role,
+//!     check_key, check_path, create_authorization_pop, create_key_publication_pop,
+//!     create_site_local_pop, is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
+//!     sign_message_challenge, suite_for_key_codec, suite_for_name, suite_for_proof_codec,
+//!     update_position, verify_authorization_pop, verify_evidence, verify_key_publication_pop,
+//!     verify_proof,
 //! };
 //!
 //! fn assert_kind<K: ViewKind>(_: K) {}
@@ -104,6 +105,8 @@
 //!     is_compat_signature_codec,
 //!     is_kem_pop_codec,
 //! );
+//! let _ = (verify_evidence, verify_proof, sign_message_challenge);
+//! let _ = (check_path, check_key, update_position);
 //! // the generic site-local entry point binds through its own signature
 //! let site_local: for<'a> fn(
 //!     SiteLocalInputs<'a>,
@@ -112,7 +115,13 @@
 //! let _ = site_local;
 //!
 //! // constants bind as values
-//! let _ = (SIGIL, MAX_ATTRIBUTES, MAX_DECODED_SIZE, PROOF_CODECS);
+//! let _ = (
+//!     SIGIL,
+//!     MAX_ATTRIBUTES,
+//!     MAX_DECODED_SIZE,
+//!     PROOF_CODECS,
+//!     SIGN_MESSAGE_LABEL,
+//! );
 //! let _ = (ROLE_SITE_LOCAL_BASE, ROLE_NAME_MAX, SCHEME_SUITE_MAX);
 //! let _ = (
 //!     PQ_ONLY_SIGIL_CODECS,
@@ -139,6 +148,14 @@
 //!     core::mem::size_of::<Error>(),
 //!     core::mem::size_of::<MultiproofError>(),
 //!     core::mem::size_of::<AttributesError>(),
+//!     core::mem::size_of::<UpdateContext>(),
+//!     core::mem::size_of::<PrefixPolicy>(),
+//!     core::mem::size_of::<ScriptDescriptor>(),
+//!     core::mem::size_of::<ScriptContext>(),
+//!     core::mem::size_of::<KvpValue>(),
+//!     core::mem::size_of::<KvpPairs>(),
+//!     core::mem::size_of::<TranscriptStep>(),
+//!     core::mem::size_of::<VerifyResult>(),
 //! );
 //!
 //! // the evidence kind and the script containers bind through their size,
@@ -154,6 +171,7 @@
 //! assert_kind(AttrKind);
 //! assert_kind(DataKind);
 //! assert_kind(StatementKind);
+//! let _: Option<Box<dyn ScriptSelector>> = None;
 //! let _ = core::mem::size_of::<ViewBuilder<'_, Unselected>>();
 //! let _: Option<Box<dyn AttrView>> = None;
 //! let _: Option<Box<dyn DataView>> = None;
@@ -215,6 +233,15 @@ mod error;
 /// Position-derived freshness derivation for publication entries
 pub mod freshness;
 
+/// the script-context host backend of the four script worlds
+pub mod host;
+
+/// the proposed-update-event input surface and the binding checks
+pub mod update;
+
+/// key-path script policy selection
+pub mod policy;
+
 mod multiproof;
 
 /// The scheme-suite registry table and its accessors
@@ -252,8 +279,22 @@ pub use attribute::AttrId;
 /// Multi-proof proof roles with their table constants
 pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX};
 
-/// The statement protocol verifier entry points and the stateful-key guard
-pub use verifier::{SignStateGuard, verify_authorization_pop, verify_key_publication_pop};
+/// the statement protocol verifier entry points and the stateful-key guard
+pub use verifier::{
+    SIGN_MESSAGE_LABEL, SignStateGuard, sign_message_challenge, verify_authorization_pop,
+    verify_evidence, verify_key_publication_pop, verify_proof,
+};
+
+/// the proposed-update-event input surface and the binding checks every
+/// verification consumes
+pub use update::{UpdateContext, check_key, check_path};
+
+/// the key-path script policy selection surface
+pub use policy::{PrefixPolicy, ScriptDescriptor, ScriptSelector};
+
+/// the script-context host backend: the native operations of the four
+/// script worlds, their check results, and their record conversion
+pub use host::{KvpPairs, KvpValue, ScriptContext, TranscriptStep, VerifyResult, update_position};
 
 /// The statement protocol prover entry points and the prover result
 pub use prover::{

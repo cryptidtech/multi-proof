@@ -1779,24 +1779,10 @@ name = "multi-cid"
 version = "0.4.0"
 dependencies = [
  "multi-base",
- "multi-codec 2.0.0",
- "multi-hash 4.0.0",
+ "multi-codec",
+ "multi-hash",
  "multi-trait",
- "multi-util 2.0.0",
- "thiserror",
-]
-
-[[package]]
-name = "multi-codec"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c145381b5ece0a65085d23ba6e2477c4caaecfffe29e37e42b875285428e410e"
-dependencies = [
- "convert_case",
- "csv",
- "multi-trait",
- "serde",
- "serde_derive",
+ "multi-util",
  "thiserror",
 ]
 
@@ -1816,33 +1802,6 @@ dependencies = [
 
 [[package]]
 name = "multi-hash"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c5d7ad4b2161d806aebbe88803f1305d7d1af68372c7e46f330916c0d438d7d"
-dependencies = [
- "blake2",
- "blake3",
- "digest 0.11.3",
- "hex",
- "md-5",
- "multi-base",
- "multi-codec 1.6.0",
- "multi-trait",
- "multi-util 1.2.0",
- "ripemd",
- "serde",
- "sha1",
- "sha2 0.11.1",
- "sha3 0.12.0",
- "shake",
- "subtle",
- "thiserror",
- "typenum",
- "unsigned-varint",
-]
-
-[[package]]
-name = "multi-hash"
 version = "4.0.0"
 dependencies = [
  "blake2",
@@ -1851,9 +1810,9 @@ dependencies = [
  "hex",
  "md-5",
  "multi-base",
- "multi-codec 2.0.0",
+ "multi-codec",
  "multi-trait",
- "multi-util 2.0.0",
+ "multi-util",
  "ripemd",
  "serde",
  "sha1",
@@ -1864,70 +1823,6 @@ dependencies = [
  "thiserror",
  "typenum",
  "unsigned-varint",
-]
-
-[[package]]
-name = "multi-key"
-version = "2.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0981195f82c6e0fedb0595f12a9a2f1c60db2bd6731aba534fbbb2949d1b193c"
-dependencies = [
- "aes-gcm",
- "bcrypt-pbkdf",
- "blake2",
- "blake3",
- "blsful",
- "chacha20",
- "chacha20poly1305",
- "ciborium",
- "curve25519-dalek",
- "ed25519-dalek",
- "elliptic-curve 0.14.1",
- "fn-dsa",
- "frodo-kem-rs",
- "getrandom 0.2.17",
- "getrandom 0.4.3",
- "hex",
- "hkdf",
- "k256",
- "lamport_signature_plus",
- "ml-dsa",
- "ml-kem",
- "multi-base",
- "multi-codec 1.6.0",
- "multi-hash 2.0.1",
- "multi-sig 1.6.0",
- "multi-trait",
- "multi-util 1.2.0",
- "p256",
- "p384",
- "p521",
- "pkcs1",
- "poly1305",
- "pq-mayo",
- "rand",
- "rand_chacha 0.3.1",
- "rand_core 0.10.1",
- "rand_core 0.6.4",
- "sad-rsa",
- "sec1",
- "serde",
- "sha2 0.11.1",
- "sha3 0.12.0",
- "shake",
- "signature 3.0.0",
- "slh-dsa",
- "sntrup",
- "ssh-encoding",
- "ssh-key",
- "subtle",
- "thiserror",
- "typenum",
- "unsigned-varint",
- "vsss-rs",
- "x25519-dalek",
- "xmss",
- "zeroize",
 ]
 
 [[package]]
@@ -1956,11 +1851,11 @@ dependencies = [
  "ml-dsa",
  "ml-kem",
  "multi-base",
- "multi-codec 2.0.0",
- "multi-hash 4.0.0",
- "multi-sig 3.0.0",
+ "multi-codec",
+ "multi-hash",
+ "multi-sig",
  "multi-trait",
- "multi-util 2.0.0",
+ "multi-util",
  "p256",
  "p384",
  "p521",
@@ -1998,9 +1893,9 @@ version = "0.2.0"
 dependencies = [
  "criterion",
  "ml-kem",
- "multi-codec 2.0.0",
- "multi-hash 4.0.0",
- "multi-key 2.3.0",
+ "multi-codec",
+ "multi-hash",
+ "multi-key",
  "multi-transcript",
  "sha3 0.12.0",
  "shake",
@@ -2018,14 +1913,14 @@ dependencies = [
  "curve25519-dalek",
  "multi-base",
  "multi-cid",
- "multi-codec 2.0.0",
- "multi-hash 4.0.0",
- "multi-key 3.0.0",
+ "multi-codec",
+ "multi-hash",
+ "multi-key",
  "multi-mpcith",
- "multi-sig 3.0.0",
+ "multi-sig",
  "multi-trait",
  "multi-transcript",
- "multi-util 2.0.0",
+ "multi-util",
  "proptest",
  "rand",
  "serde",
@@ -2034,36 +1929,6 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror",
  "wasmtime",
-]
-
-[[package]]
-name = "multi-sig"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8976f531815072cd97bb7f6e00eaee8356a2e94a34c2e526220086637da23cc3"
-dependencies = [
- "blake2",
- "blake3",
- "blsful",
- "chacha20poly1305",
- "ciborium",
- "elliptic-curve 0.14.1",
- "getrandom 0.4.3",
- "lamport_signature_plus",
- "multi-base",
- "multi-codec 1.6.0",
- "multi-trait",
- "multi-util 1.2.0",
- "serde",
- "sha2 0.11.1",
- "sha3 0.12.0",
- "shake",
- "ssh-encoding",
- "ssh-key",
- "thiserror",
- "unsigned-varint",
- "xmss",
- "zeroize",
 ]
 
 [[package]]
@@ -2079,9 +1944,9 @@ dependencies = [
  "getrandom 0.4.3",
  "lamport_signature_plus",
  "multi-base",
- "multi-codec 2.0.0",
+ "multi-codec",
  "multi-trait",
- "multi-util 2.0.0",
+ "multi-util",
  "serde",
  "sha2 0.11.1",
  "sha3 0.12.0",
@@ -2109,8 +1974,8 @@ name = "multi-transcript"
 version = "0.2.0"
 dependencies = [
  "hex",
- "multi-codec 2.0.0",
- "multi-hash 4.0.0",
+ "multi-codec",
+ "multi-hash",
  "sha3 0.12.0",
  "shake",
  "thiserror",
@@ -2119,23 +1984,10 @@ dependencies = [
 
 [[package]]
 name = "multi-util"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f844733fa8f28788219d15361f08fd07220ccfb7222812043de9647ec11438f"
-dependencies = [
- "multi-base",
- "multi-codec 1.6.0",
- "multi-trait",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "multi-util"
 version = "2.0.0"
 dependencies = [
  "multi-base",
- "multi-codec 2.0.0",
+ "multi-codec",
  "multi-trait",
  "serde",
  "thiserror",

@@ -164,3 +164,22 @@ pub fn authorize_key_publication_role(codec: Codec) -> Result<(), crate::Error> 
     }
     Err(MultiproofError::NonPqKeyPublication(codec).into())
 }
+
+/// consult the codec allowlist of a proof kind in this build
+///
+/// The kind gate of the uniform pipeline: an evidence self-identifies its
+/// kind through the proof-role attribute, and the kind's role consults its
+/// own allowlist — the authorization consult for the authorization kind,
+/// the key-publication consult for the proof-of-possession kind.
+///
+/// # Errors
+///
+/// Reports the consult's named error when the codec is outside the
+/// allowlist the kind's role consults in this build.
+pub fn authorize_kind(kind: crate::ProofKind, codec: Codec) -> Result<(), crate::Error> {
+    if kind == crate::ProofKind::Authorization {
+        authorize_authorization_role(codec)
+    } else {
+        authorize_key_publication_role(codec)
+    }
+}

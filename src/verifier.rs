@@ -18,6 +18,13 @@
 //! challenge from the statement transcript and hand the statement to its
 //! proof family for the proof rules.
 //!
+//! The two entry points are the legacy role-paired convenience surface: they
+//! take the position values alone. The uniform pipeline entry
+//! [`verify_evidence`] is the one mechanism that verifies both kinds: it
+//! takes the proposed-update-event `UpdateContext`, self-identifies the
+//! evidence's kind, and runs the canonical sequence with the path and key
+//! binding checks against the event.
+//!
 //! ## The stateful-key guard
 //!
 //! [`SignStateGuard`] backs the leaf consumption of the stateful signature
@@ -40,7 +47,8 @@
 
 use crate::error::MultiproofError;
 use crate::{
-    Error, Multiproof, ProofRole, ViewBuilder, allowlist, freshness, signature, transcript, xeddsa,
+    Error, Multiproof, ProofRole, UpdateContext, ViewBuilder, allowlist, freshness, signature,
+    transcript, xeddsa,
 };
 use multi_transcript::Multitranscript;
 use multi_util::CodecInfo;
@@ -49,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// the label the verifier derives the verification challenge under.
 /// Prover and verifier derive over the same transcript object, so both
 /// sides agree on this label by the protocol definition.
-const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
+pub const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 
 /// verify a statement's key-publication proof-of-possession
 ///
@@ -110,7 +118,79 @@ pub fn verify_authorization_pop(
     verify_statement(mp, ProofRole::Authorization, position, guard)
 }
 
-/// the shared verification flow of the two entry points
+/// verify a statement's proof through the uniform pipeline
+///
+/// The native convenience entry of the uniform pipeline: one mechanism
+/// verifies both kinds, and the evidence self-identifies its kind through
+/// the proof-role attribute, so the entry dispatches on the kind instead of
+/// taking one. The canonical sequence runs in the order the checks bind:
+///
+/// 1. the kind resolution and the container's statement rules (the decode
+///    and attribute-validation steps of the pipeline; the container arrives
+///    decoded, and its decode already re-ran the rules);
+/// 2. the codec allowlist consult of the self-identified kind;
+/// 3. the freshness check against the pending entry's position values;
+/// 4. the path binding check ([`crate::update::check_path`]) against the
+///    event's claims;
+/// 5. the key binding check ([`crate::update::check_key`]) against the
+///    published key;
+/// 6. the signature check: the `sign-message` challenge derives over the
+///    evidence transcript (specialized where the family defines its steps)
+///    and the proof payload verifies over it.
+///
+/// The seventh step of the pipeline, the policy check, is the runtime's
+/// script selection ([`crate::policy::ScriptSelector`]): a verification run
+/// resolves the descriptor for the event's key path before the script
+/// instantiates, and the native entry is the mechanism that run drives.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::UnknownKind`] for evidence of no protocol
+/// kind, the kind consult's named error for a codec the build does not
+/// authorize, the freshness-check error for a position the freshness
+/// attribute does not match, the binding-check errors of
+/// [`crate::update::check_path`] and [`crate::update::check_key`], and every
+/// statement and proof-family error of the statement rules and the
+/// signature family rules.
+pub fn verify_evidence(
+    mp: &Multiproof,
+    update: &UpdateContext,
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    // the freshness gate the evidence operations of the script surface
+    // share: the kind, the statement rules, the kind's codec allowlist
+    // consult, and the freshness attribute against the pending entry
+    freshness_gate(mp, &update.position())?;
+    // the binding checks bind the evidence's claims to the event
+    crate::update::check_path(mp, update)?;
+    crate::update::check_key(mp, update)?;
+
+    // the signature check binds the proof payload to the challenge the
+    // evidence transcript derives
+    let mut transcript = transcript::statement_transcript(mp)?;
+    let challenge = sign_message_challenge(mp, &mut transcript)?;
+    verify_proof(mp, &challenge, guard)
+}
+
+/// the freshness gate of the uniform pipeline's verification entries
+///
+/// The evidence self-identifies its kind, and the kind consults its own
+/// codec allowlist before any verification work: the kind resolution and
+/// the container's statement rules, the codec allowlist consult, and the
+/// freshness check against the pending entry's position values. The
+/// evidence operations of the script surface run the same gate alone
+/// before their binding steps.
+pub(crate) fn freshness_gate(
+    mp: &Multiproof,
+    position: &freshness::PositionContext,
+) -> Result<(), Error> {
+    let kind = mp.kind()?;
+    mp.validate_statement()?;
+    allowlist::authorize_kind(kind, mp.codec())?;
+    freshness::check_freshness(mp, position)
+}
+
+/// the shared verification flow of the two role entry points
 ///
 /// Rules run in the order they bind: the statement's role first, the
 /// role's allowlist consult, the position freshness, the statement
@@ -147,14 +227,10 @@ fn verify_statement(
 
     // the `sign-message` challenge derives over that absorb history,
     // specialized where the statement's proof family defines its steps
-    let challenge = challenge_of(mp, &mut transcript)?;
+    let challenge = sign_message_challenge(mp, &mut transcript)?;
 
     // the proof rules bind the statement's proof payload to that challenge
-    if xeddsa::is_xeddsa_codec(mp.codec()) {
-        xeddsa::verify(mp, &challenge)
-    } else {
-        signature::verify(mp, &challenge, guard)
-    }
+    verify_proof(mp, &challenge, guard)
 }
 
 /// the `sign-message` challenge of a statement
@@ -164,20 +240,51 @@ fn verify_statement(
 /// transcript binds the statement's key in both its Montgomery and Edwards
 /// forms. Each derivation replays the absorb history of
 /// [`transcript::statement_transcript`]'s result, which binds the
-/// proof-free statement.
+/// proof-free statement. The challenge step of the uniform pipeline derives
+/// every challenge through this one function over one transcript object.
 ///
 /// # Errors
 ///
 /// Reports the statement-rule errors of the base transcript constructor,
 /// the point-validation errors of the family's lift, and the transparent
 /// multitranscript error of a failed squeeze.
-fn challenge_of(mp: &Multiproof, transcript: &mut Multitranscript) -> Result<[u8; 32], Error> {
+pub fn sign_message_challenge(
+    mp: &Multiproof,
+    transcript: &mut Multitranscript,
+) -> Result<[u8; 32], Error> {
     if xeddsa::is_xeddsa_codec(mp.codec()) {
         xeddsa::absorb_specialization(transcript, mp)?;
     }
     let mut challenge = [0u8; 32];
     transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
     Ok(challenge)
+}
+
+/// the signature check step of the uniform pipeline
+///
+/// The proof payload verifies for a caller-derived challenge under the
+/// statement's proof family: the XEdDSA families verify their own strict
+/// rule set, and the signature families verify a multi-sig payload over the
+/// challenge bytes. A stateful signing key requires the caller's
+/// [`SignStateGuard`] as the statement rules require it, and a stateless
+/// key verifies with or without one.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::UnsupportedProofCodec`] for a codec outside
+/// both protocol families, [`MultiproofError::StatefulKeyUnguarded`] for a
+/// stateful signature presented without its guard, and the multi-key,
+/// multi-sig, and statement errors the family verification rules report.
+pub fn verify_proof(
+    mp: &Multiproof,
+    challenge: &[u8; 32],
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    if xeddsa::is_xeddsa_codec(mp.codec()) {
+        xeddsa::verify(mp, challenge)
+    } else {
+        signature::verify(mp, challenge, guard)
+    }
 }
 
 /// the stateful-key guard of signature-family verification
@@ -633,5 +740,95 @@ mod tests {
             ),
             "expected StatefulKeyUnguarded, got {err:?}"
         );
+    }
+
+    /// the update context a hand-built proposed update event carries
+    ///
+    /// The position fields come from the tests' fixed position, and the
+    /// event publishes `public` on the fixed key path.
+    fn update_context(position: &freshness::PositionContext, public: &Multikey) -> UpdateContext {
+        UpdateContext {
+            subject: position.subject.clone(),
+            seqno: position.seqno,
+            prev_cid: position.prev_cid.clone(),
+            lipmaa_cid: position.lipmaa_cid.clone(),
+            log_genesis_cid: position.log_genesis_cid.clone(),
+            entry_version: position.entry_version,
+            protocol_version: position.protocol_version,
+            published_key: Vec::from(public.clone()),
+            published_path: "verifier-unit/published-path".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_verify_evidence_runs_the_uniform_pipeline() {
+        // a hand-built proposed update event and its evidence run every
+        // step of the canonical sequence: kind and attribute validation,
+        // the codec allowlist consult, freshness, the path and key binding
+        // checks, and the signature check
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+        verify_evidence(&pop.proof, &update, None).unwrap();
+        let mut guard = SignStateGuard::new();
+        verify_evidence(&pop.proof, &update, Some(&mut guard)).unwrap();
+
+        // the authorization kind runs the same mechanism with its own
+        // codec consult and its vacuous key binding
+        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
+        verify_evidence(&pop.proof, &update, None).unwrap();
+    }
+
+    #[test]
+    fn test_verify_evidence_rejects_a_foreign_binding() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+
+        // a foreign subject rejects the binding: the freshness digest folds
+        // the subject in, so the failure surfaces first at the freshness
+        // check, and [`crate::update::check_path`] covers the subject
+        // attribute variant on its own
+        let mut foreign = update.clone();
+        foreign.subject = b"another-subject".to_vec();
+        let err = verify_evidence(&pop.proof, &foreign, None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::FreshnessMismatch)
+        ));
+
+        // an event that publishes another key rejects the key binding
+        let (_, other) = ed25519_keypair();
+        let mut foreign = update.clone();
+        foreign.published_key = Vec::from(other);
+        let err = verify_evidence(&pop.proof, &foreign, None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::KeyBindingMismatch)
+        ));
+
+        // an event whose key path the evidence's context does not carry
+        // rejects the path binding
+        let mut foreign = update.clone();
+        foreign.published_path = "another/path".to_string();
+        let err = verify_evidence(&pop.proof, &foreign, None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::PathBindingMismatch)
+        ));
     }
 }

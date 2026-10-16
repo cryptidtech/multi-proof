@@ -248,6 +248,22 @@ pub enum MultiproofError {
     /// index verified for the same public key
     #[error("stateful signature leaf index {0} is not above the last verified index")]
     StatefulLeafRegression(u64),
+    /// a carried position attribute does not equal the value the proposed
+    /// update event's pending entry derives
+    #[error("the evidence's {} attribute does not match the proposed update event", .0.as_str())]
+    PositionAttributeMismatch(AttrId),
+    /// the evidence carries a context attribute that does not equal the key
+    /// path the proposed update event modifies
+    #[error("the evidence's context does not bind the key path of the proposed update event")]
+    PathBindingMismatch,
+    /// a proof-of-possession evidence does not carry the key the proposed
+    /// update event publishes
+    #[error("the evidence's public key does not equal the key the proposed update event publishes")]
+    KeyBindingMismatch,
+    /// the proposed update event publishes a key whose wire carries no
+    /// parseable codec
+    #[error("the published key does not carry a parseable codec")]
+    InvalidPublishedKey,
 }
 
 impl MultiproofError {
@@ -287,6 +303,10 @@ impl MultiproofError {
             Self::StatefulKeyUnguarded(_) => "StatefulKeyUnguarded",
             Self::StatefulLeafReuse(_) => "StatefulLeafReuse",
             Self::StatefulLeafRegression(_) => "StatefulLeafRegression",
+            Self::PositionAttributeMismatch(_) => "PositionAttributeMismatch",
+            Self::PathBindingMismatch => "PathBindingMismatch",
+            Self::KeyBindingMismatch => "KeyBindingMismatch",
+            Self::InvalidPublishedKey => "InvalidPublishedKey",
         }
     }
 }
@@ -341,6 +361,22 @@ mod tests {
             "RemovedSigil"
         );
         assert_eq!(MultiproofError::UnknownKind(0x40).kind(), "UnknownKind");
+        assert_eq!(
+            MultiproofError::PositionAttributeMismatch(AttrId::SeqNo).kind(),
+            "PositionAttributeMismatch"
+        );
+        assert_eq!(
+            MultiproofError::PathBindingMismatch.kind(),
+            "PathBindingMismatch"
+        );
+        assert_eq!(
+            MultiproofError::KeyBindingMismatch.kind(),
+            "KeyBindingMismatch"
+        );
+        assert_eq!(
+            MultiproofError::InvalidPublishedKey.kind(),
+            "InvalidPublishedKey"
+        );
         assert_eq!(
             MultiproofError::MissingPositionAttribute(AttrId::SeqNo).kind(),
             "MissingPositionAttribute"
@@ -454,6 +490,14 @@ mod tests {
         let err = MultiproofError::UnknownKind(0x40);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::MissingPositionAttribute(AttrId::PrevCid);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::PositionAttributeMismatch(AttrId::Subject);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::PathBindingMismatch;
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::KeyBindingMismatch;
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::InvalidPublishedKey;
         assert_ne!(err.to_string(), "");
     }
 

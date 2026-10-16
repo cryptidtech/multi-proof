@@ -10,12 +10,17 @@ readme = "README.md"
 license = "Apache-2.0"
 keywords = ["multiformats", "multiproof", "proof-of-possession", "post-quantum"]
 categories = ["cryptography", "encoding"]
-# The committed relay bytes live beside the guest package at
-# components/all-your-base.wasm, because cargo skips sub-package
-# directories (any directory with a Cargo.toml file) when it lists a
-# parent package. The guest keeps its own target directory; the exclude
-# keeps that directory out of the packaged root-crate contents as well.
-exclude = ["components/all-your-base/target"]
+# The committed script bytes live beside the guest packages at
+# components/<name>.wasm, because cargo skips sub-package directories (any
+# directory with a Cargo.toml file) when it lists a parent package. The
+# guests keep their own target directories; the exclude list keeps those
+# directories out of the packaged root-crate contents as well.
+exclude = [
+    "components/all-your-base/target",
+    "components/are-belong-to-us/target",
+    "components/for-great-justice/target",
+    "components/move-every-zig/target",
+]
 
 [workspace]
 members = ["multi-transcript", "multi-mpcith"]
@@ -23,9 +28,10 @@ exclude = ["components"]
 
 [features]
 default = ["serde", "mpcith"]
-# SHA2-256 canonical relay pin hash and SHAKE256 transcript duplex instead of
-# the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values
-# differ between modes, so proofs verify only in the mode they were built in.
+# SHA2-256 canonical script pin hashes and SHAKE256 transcript duplex
+# instead of the blake3 and Keccak-f1600 defaults. Challenge and
+# checkpoint values differ between modes, so proofs verify only in the
+# mode they were built in.
 fips = ["multi-transcript/fips", "multi-hash/fips"]
 # Six classic signature codecs additionally authorized for both protocol
 # roles: authorization and key publication. Post-quantum remains the
@@ -53,8 +59,8 @@ multi-util = "2.0"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
 
-# The relay component digests are computed over the committed
-# components/all-your-base.wasm at build time. blake3 and sha2 resolve to
+# The canonical script component digests are computed over the committed
+# components/<name>.wasm files at build time. blake3 and sha2 resolve to
 # the same versions the crate's hashing layers use; the digest values are
 # independent of the version choice anyway.
 [build-dependencies]
@@ -70,7 +76,7 @@ rand = "0.10"
 sha2 = "0.11"
 serde_json = "1.0"
 serde_test = "1.0"
-# the component harness instantiates the committed relay component
+# the component harness instantiates the committed script components
 wasmtime = { version = "49.0", default-features = false, features = [
     "component-model",
     "cranelift",

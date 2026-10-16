@@ -60,8 +60,8 @@
 //!
 //! - **`serde`** (default): serde serialization, human-readable via named
 //!   fields and binary via the canonical wire bytes
-//! - **`fips`**: SHA2-256 canonical relay pin hash and SHAKE256 transcript
-//!   duplex instead of the blake3 and Keccak-f1600 defaults
+//! - **`fips`**: SHA2-256 canonical script pin hashes and SHAKE256
+//!   transcript duplex instead of the blake3 and Keccak-f1600 defaults
 //! - **`compat`**: six classic signature codecs additionally authorized
 //!   alongside the post-quantum defaults
 //! - **`mpcith`** (default): the MPC-in-the-head proof engine
@@ -76,17 +76,23 @@
 //! ```rust
 //! use multi_proof::{
 //!     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
-//!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, COMPAT_SIG_CODECS,
-//!     CreatedPop, DataView, DataKind, EncodedMultiproof, Error, KEM_POP_CODECS, KvpPairs,
-//!     KvpValue, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof, MultiproofError,
+//!     ARE_BELONG_TO_US_BLAKE3, ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_SHA2_256,
+//!     ARE_BELONG_TO_US_WASM, AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder,
+//!     CANONICAL_AUTH_PROVER, CANONICAL_AUTH_VERIFIER, CANONICAL_POP_PROVER,
+//!     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, COMPAT_SIG_CODECS, CreatedPop, DataView,
+//!     DataKind, EncodedMultiproof, Error, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
+//!     FOR_GREAT_JUSTICE_SHA2_256, FOR_GREAT_JUSTICE_WASM, KEM_POP_CODECS, KvpPairs, KvpValue,
+//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
+//!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError,
 //!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL, PositionContext, PrefixPolicy,
-//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE,
-//!     SCHEME_SUITE_MAX, ScriptContext, ScriptDescriptor, ScriptSelector, SIGN_MESSAGE_LABEL,
-//!     SIGIL, SiteLocalInputs, SignStateGuard, StatementKind, StatementView, TranscriptStep,
-//!     Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL, VerifierScript, VerifyResult,
-//!     ViewBuilder, ViewKind, authorize_authorization_role, authorize_key_publication_role,
-//!     check_key, check_path, create_authorization_pop, create_key_publication_pop,
-//!     create_site_local_pop, is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
+//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
+//!     ScriptArtifact, ScriptContext, ScriptDescriptor, ScriptRole, ScriptSelector,
+//!     SIGN_MESSAGE_LABEL, SIGIL, SiteLocalInputs, SignStateGuard, StatementKind,
+//!     StatementView, TranscriptStep, Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL,
+//!     VerifierScript, VerifyResult, ViewBuilder, ViewKind, authorize_authorization_role,
+//!     authorize_key_publication_role, canonical_script, check_key, check_path,
+//!     create_authorization_pop, create_key_publication_pop, create_site_local_pop,
+//!     is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
 //!     sign_message_challenge, suite_for_key_codec, suite_for_name, suite_for_proof_codec,
 //!     update_position, verify_authorization_pop, verify_evidence, verify_key_publication_pop,
 //!     verify_proof,
@@ -131,6 +137,23 @@
 //!     ALL_YOUR_BASE_HASH,
 //!     ALL_YOUR_BASE_BLAKE3,
 //!     ALL_YOUR_BASE_SHA2_256,
+//!     FOR_GREAT_JUSTICE_WASM,
+//!     FOR_GREAT_JUSTICE_HASH,
+//!     FOR_GREAT_JUSTICE_BLAKE3,
+//!     FOR_GREAT_JUSTICE_SHA2_256,
+//!     MOVE_EVERY_ZIG_WASM,
+//!     MOVE_EVERY_ZIG_HASH,
+//!     MOVE_EVERY_ZIG_BLAKE3,
+//!     MOVE_EVERY_ZIG_SHA2_256,
+//!     ARE_BELONG_TO_US_WASM,
+//!     ARE_BELONG_TO_US_HASH,
+//!     ARE_BELONG_TO_US_BLAKE3,
+//!     ARE_BELONG_TO_US_SHA2_256,
+//!     CANONICAL_SCRIPTS,
+//!     CANONICAL_AUTH_PROVER,
+//!     CANONICAL_AUTH_VERIFIER,
+//!     CANONICAL_POP_PROVER,
+//!     CANONICAL_POP_VERIFIER,
 //! );
 //!
 //! // types bind through their size, markers through the view-kind bound,
@@ -159,11 +182,14 @@
 //! );
 //!
 //! // the evidence kind and the script containers bind through their size,
-//! // the script sigils bind as values
+//! // the script sigils and the canonical dispatch bind as values
 //! let _ = (
 //!     PROVER_SCRIPT_SIGIL,
 //!     VERIFIER_SCRIPT_SIGIL,
+//!     canonical_script(ScriptRole::Prover, ProofKind::ProofOfPossession),
 //!     core::mem::size_of::<ProofKind>(),
+//!     core::mem::size_of::<ScriptArtifact>(),
+//!     core::mem::size_of::<ScriptRole>(),
 //!     core::mem::size_of::<ProverScript>(),
 //!     core::mem::size_of::<VerifierScript>(),
 //! );
@@ -221,7 +247,8 @@
 /// Codec allowlists with their predicates and the authorization policy
 pub mod allowlist;
 
-/// The canonical relay component bytes and their pinned digests
+/// The canonical script component bytes, their pinned digests, and the
+/// typed artifact handles
 pub mod component;
 
 mod attribute;
@@ -315,11 +342,16 @@ pub use allowlist::{
     is_pq_signature_codec,
 };
 
-/// the canonical relay component bytes, their pinned digests, and the
-/// script container types
+/// the canonical script component bytes, their pinned digests, the typed
+/// artifact handles, and the script container types
 pub use component::{
     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
-    PROVER_SCRIPT_SIGIL, ProverScript, VERIFIER_SCRIPT_SIGIL, VerifierScript,
+    ARE_BELONG_TO_US_BLAKE3, ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_SHA2_256,
+    ARE_BELONG_TO_US_WASM, CANONICAL_AUTH_PROVER, CANONICAL_AUTH_VERIFIER, CANONICAL_POP_PROVER,
+    CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
+    FOR_GREAT_JUSTICE_SHA2_256, FOR_GREAT_JUSTICE_WASM, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
+    MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, PROVER_SCRIPT_SIGIL, ProverScript,
+    ScriptArtifact, ScriptRole, VERIFIER_SCRIPT_SIGIL, VerifierScript, canonical_script,
 };
 
 /// the MPC-in-the-head proof engine, behind the `mpcith` feature

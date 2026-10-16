@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The canonical `all-your-base` relay component
+//! The four canonical script components
 //!
-//! The relay is thin by construction: it carries no cryptography, it only
-//! self-identifies a container header as a key-publication multiproof and
-//! delegates to the host's verifier through the `pop` imports of
-//! `wit/pop.wit`. The guest source lives in `components/all-your-base/`, a
-//! Cargo project outside the workspace membership that builds for the
+//! The four canonical scripts are the committed artifacts of the protocol:
+//!
+//! | artifact | role | kind | export |
+//! |----------|------|------|--------|
+//! | [`FOR_GREAT_JUSTICE_WASM`] | prover | authorization | `for-great-justice` |
+//! | [`MOVE_EVERY_ZIG_WASM`] | verifier | authorization | `move-every-zig` |
+//! | [`ALL_YOUR_BASE_WASM`] | prover | proof-of-possession | `all-your-base` |
+//! | [`ARE_BELONG_TO_US_WASM`] | verifier | proof-of-possession | `are-belong-to-us` |
+//!
+//! Each component carries no cryptography of its own: it imports the host
+//! operations of `cryptid:wacc/host@2.0.0` and drives the pipeline's steps
+//! itself. The guest sources live in `components/<name>/`, one Cargo project
+//! each outside the workspace membership, and build for the
 //! `wasm32-wasip2` target.
 //!
-//! The committed bytes at `components/all-your-base.wasm` are immutable
-//! content: a byte change takes a crate release and a pass of `make check`,
-//! which rebuilds the guest and byte-compares the rebuilt component against
-//! the committed bytes. The bytes sit outside the guest package directory,
+//! The committed bytes at `components/<name>.wasm` are immutable content: a
+//! byte change takes a crate release and a pass of `make check`, which
+//! rebuilds every guest and byte-compares the rebuilt components against
+//! the committed bytes. The bytes sit outside the guest package directories,
 //! because cargo packages only the files of a parent package that live
 //! outside sub-package directories.
 //!
@@ -29,49 +37,112 @@
 //! ```
 //!
 //! The containers validate sigils and framing only. The identity of the
-//! component they carry is the caller's pin check against
-//! [`ALL_YOUR_BASE_HASH`], not a property of the container itself.
+//! component they carry is the caller's pin check, not a property of the
+//! container itself.
 //!
 //! ## The pin hashes
 //!
-//! The build script computes the blake3-256 and SHA2-256 digests of the
-//! committed bytes and pins them as constants here. A verifying
+//! The build script computes the blake3-256 and SHA2-256 digests of every
+//! committed artifact and pins them as constants here. A verifying
 //! implementation computes the digest of the bytes it is about to
-//! instantiate and compares against [`ALL_YOUR_BASE_HASH`] before
+//! instantiate and compares against the artifact's pin before
 //! instantiation, so a component the verifier does not publish cannot enter
 //! its verification path.
 //!
-//! The [`fips`](crate) feature switches the active pin hash: the default is
-//! the blake3 value, and under `fips` it is the SHA2-256 value. The
-//! companion constants [`ALL_YOUR_BASE_BLAKE3`] and [`ALL_YOUR_BASE_SHA2_256`]
-//! stay available in every configuration, so a verifier can pin either form.
+//! The [`fips`](crate) feature switches every active pin hash: the default
+//! is the blake3 value, and under `fips` it is the SHA2-256 value. The
+//! companion `*_BLAKE3` and `*_SHA2_256` constants stay available in every
+//! configuration, so a verifier can pin either form.
+//!
+//! ## The typed artifact handles
+//!
+//! [`ScriptArtifact`] pairs one committed artifact with its script role and
+//! evidence kind, and the four `CANONICAL_*` constants name those handles
+//! directly: [`CANONICAL_AUTH_PROVER`], [`CANONICAL_AUTH_VERIFIER`],
+//! [`CANONICAL_POP_PROVER`], and [`CANONICAL_POP_VERIFIER`]. A caller that
+//! needs the artifact of one role and kind dispatches through
+//! [`canonical_script`], and [`CANONICAL_SCRIPTS`] walks the whole set.
 
-use crate::{Error, error::MultiproofError, multiproof::decode_container_sigil};
+use crate::{
+    Error,
+    error::MultiproofError,
+    multiproof::{ProofKind, decode_container_sigil},
+    policy::ScriptDescriptor,
+};
 use multi_codec::Codec;
 
 include!(concat!(env!("OUT_DIR"), "/component_hashes.rs"));
 
-/// the committed `all-your-base` relay component bytes
+/// the committed `all-your-base` component bytes, the canonical
+/// proof-of-possession prover
 ///
 /// The path is relative to this file, so the constant survives any build
 /// directory layout; the bytes are the exact content `make check` guards.
 pub const ALL_YOUR_BASE_WASM: &[u8] = include_bytes!("../components/all-your-base.wasm");
 
-/// the active pin hash of the committed component bytes: blake3-256
+/// the committed `for-great-justice` component bytes, the canonical
+/// authorization prover
+///
+/// The path is relative to this file, so the constant survives any build
+/// directory layout; the bytes are the exact content `make check` guards.
+pub const FOR_GREAT_JUSTICE_WASM: &[u8] = include_bytes!("../components/for-great-justice.wasm");
+
+/// the committed `move-every-zig` component bytes, the canonical
+/// authorization verifier
+///
+/// The path is relative to this file, so the constant survives any build
+/// directory layout; the bytes are the exact content `make check` guards.
+pub const MOVE_EVERY_ZIG_WASM: &[u8] = include_bytes!("../components/move-every-zig.wasm");
+
+/// the committed `are-belong-to-us` component bytes, the canonical
+/// proof-of-possession verifier
+///
+/// The path is relative to this file, so the constant survives any build
+/// directory layout; the bytes are the exact content `make check` guards.
+pub const ARE_BELONG_TO_US_WASM: &[u8] = include_bytes!("../components/are-belong-to-us.wasm");
+
+/// the active pin hash of the committed `all-your-base` bytes: blake3-256
 #[cfg(not(feature = "fips"))]
 pub const ALL_YOUR_BASE_HASH: [u8; 32] = ALL_YOUR_BASE_BLAKE3;
 
-/// the active pin hash of the committed component bytes: SHA2-256 under the
-/// `fips` feature
+/// the active pin hash of the committed `all-your-base` bytes: SHA2-256
+/// under the `fips` feature
 #[cfg(feature = "fips")]
 pub const ALL_YOUR_BASE_HASH: [u8; 32] = ALL_YOUR_BASE_SHA2_256;
+
+/// the active pin hash of the committed `for-great-justice` bytes: blake3-256
+#[cfg(not(feature = "fips"))]
+pub const FOR_GREAT_JUSTICE_HASH: [u8; 32] = FOR_GREAT_JUSTICE_BLAKE3;
+
+/// the active pin hash of the committed `for-great-justice` bytes: SHA2-256
+/// under the `fips` feature
+#[cfg(feature = "fips")]
+pub const FOR_GREAT_JUSTICE_HASH: [u8; 32] = FOR_GREAT_JUSTICE_SHA2_256;
+
+/// the active pin hash of the committed `move-every-zig` bytes: blake3-256
+#[cfg(not(feature = "fips"))]
+pub const MOVE_EVERY_ZIG_HASH: [u8; 32] = MOVE_EVERY_ZIG_BLAKE3;
+
+/// the active pin hash of the committed `move-every-zig` bytes: SHA2-256
+/// under the `fips` feature
+#[cfg(feature = "fips")]
+pub const MOVE_EVERY_ZIG_HASH: [u8; 32] = MOVE_EVERY_ZIG_SHA2_256;
+
+/// the active pin hash of the committed `are-belong-to-us` bytes: blake3-256
+#[cfg(not(feature = "fips"))]
+pub const ARE_BELONG_TO_US_HASH: [u8; 32] = ARE_BELONG_TO_US_BLAKE3;
+
+/// the active pin hash of the committed `are-belong-to-us` bytes: SHA2-256
+/// under the `fips` feature
+#[cfg(feature = "fips")]
+pub const ARE_BELONG_TO_US_HASH: [u8; 32] = ARE_BELONG_TO_US_SHA2_256;
 
 /// the sigil codec of a prover script container: 0xd04000 in the
 /// multicodec table
 ///
 /// A prover script drives the protocol's prover-side host operations. A
 /// container decoded through [`ProverScript`] rejects every other sigil,
-/// including the evidence sigil and the two retired statement and relay
+/// including the evidence sigil and the retired statement and relay
 /// sigils, which the shared sigil decode reports as
 /// [`MultiproofError::RemovedSigil`].
 pub const PROVER_SCRIPT_SIGIL: Codec = Codec::MultiproofProver;
@@ -81,10 +152,159 @@ pub const PROVER_SCRIPT_SIGIL: Codec = Codec::MultiproofProver;
 ///
 /// A verifier script drives the protocol's verifier-side host operations.
 /// A container decoded through [`VerifierScript`] rejects every other
-/// sigil, including the evidence sigil and the two retired statement and
-/// relay sigils, which the shared sigil decode reports as
+/// sigil, including the evidence sigil and the retired statement and relay
+/// sigils, which the shared sigil decode reports as
 /// [`MultiproofError::RemovedSigil`].
 pub const VERIFIER_SCRIPT_SIGIL: Codec = Codec::MultiproofVerifier;
+
+/// the script role a canonical artifact serves
+///
+/// The role pairs the export name of a component with the side of the
+/// paired script run it implements: the prover scripts produce the prover
+/// state the verifier scripts re-trace.
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
+pub enum ScriptRole {
+    /// the prover (unlock) role, container sigil [`PROVER_SCRIPT_SIGIL`]
+    Prover,
+    /// the verifier (lock) role, container sigil [`VERIFIER_SCRIPT_SIGIL`]
+    Verifier,
+}
+
+impl ScriptRole {
+    /// the script container sigil of the role
+    #[must_use]
+    pub const fn sigil(self) -> Codec {
+        match self {
+            Self::Prover => PROVER_SCRIPT_SIGIL,
+            Self::Verifier => VERIFIER_SCRIPT_SIGIL,
+        }
+    }
+}
+
+/// one canonical committed script artifact, typed by its role and kind
+///
+/// The handle carries the wrapped component bytes of the committed
+/// artifact and both pinned digests of those bytes. The pin a verifying
+/// run checks before instantiation is [`ScriptArtifact::digest`], the
+/// active digest of the feature selection; the companion digests stay
+/// available as the fields.
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
+pub struct ScriptArtifact {
+    /// the script role the artifact serves
+    pub role: ScriptRole,
+    /// the evidence kind the artifact's script covers
+    pub kind: ProofKind,
+    /// the committed component bytes
+    pub bytes: &'static [u8],
+    /// the blake3-256 pin of the committed bytes
+    pub blake3: [u8; 32],
+    /// the SHA2-256 pin of the committed bytes
+    pub sha2_256: [u8; 32],
+}
+
+impl ScriptArtifact {
+    /// the active pin digest of the committed bytes: blake3-256 in the
+    /// default build, SHA2-256 under the `fips` feature
+    #[must_use]
+    pub const fn digest(&self) -> [u8; 32] {
+        #[cfg(not(feature = "fips"))]
+        {
+            self.blake3
+        }
+        #[cfg(feature = "fips")]
+        {
+            self.sha2_256
+        }
+    }
+
+    /// the script descriptor of the artifact: the bytes and the active pin
+    ///
+    /// A [`ScriptDescriptor`] is the value a policy resolves for a key
+    /// path. The canonical artifacts are the pinned descriptors a caller's
+    /// default selector typically serves as its fallback, and this method
+    /// carries one over.
+    #[must_use]
+    pub fn descriptor(&self) -> ScriptDescriptor {
+        ScriptDescriptor {
+            component: self.bytes.to_vec(),
+            digest: self.digest(),
+        }
+    }
+}
+
+/// the canonical authorization prover artifact: `for-great-justice`
+pub const CANONICAL_AUTH_PROVER: ScriptArtifact = ScriptArtifact {
+    role: ScriptRole::Prover,
+    kind: ProofKind::Authorization,
+    bytes: FOR_GREAT_JUSTICE_WASM,
+    blake3: FOR_GREAT_JUSTICE_BLAKE3,
+    sha2_256: FOR_GREAT_JUSTICE_SHA2_256,
+};
+
+/// the canonical authorization verifier artifact: `move-every-zig`
+pub const CANONICAL_AUTH_VERIFIER: ScriptArtifact = ScriptArtifact {
+    role: ScriptRole::Verifier,
+    kind: ProofKind::Authorization,
+    bytes: MOVE_EVERY_ZIG_WASM,
+    blake3: MOVE_EVERY_ZIG_BLAKE3,
+    sha2_256: MOVE_EVERY_ZIG_SHA2_256,
+};
+
+/// the canonical proof-of-possession prover artifact: `all-your-base`
+pub const CANONICAL_POP_PROVER: ScriptArtifact = ScriptArtifact {
+    role: ScriptRole::Prover,
+    kind: ProofKind::ProofOfPossession,
+    bytes: ALL_YOUR_BASE_WASM,
+    blake3: ALL_YOUR_BASE_BLAKE3,
+    sha2_256: ALL_YOUR_BASE_SHA2_256,
+};
+
+/// the canonical proof-of-possession verifier artifact: `are-belong-to-us`
+pub const CANONICAL_POP_VERIFIER: ScriptArtifact = ScriptArtifact {
+    role: ScriptRole::Verifier,
+    kind: ProofKind::ProofOfPossession,
+    bytes: ARE_BELONG_TO_US_WASM,
+    blake3: ARE_BELONG_TO_US_BLAKE3,
+    sha2_256: ARE_BELONG_TO_US_SHA2_256,
+};
+
+/// the four canonical script artifacts
+///
+/// The order is authorization first, then proof-of-possession, and the
+/// prover artifact before the verifier artifact of each kind:
+/// [`CANONICAL_AUTH_PROVER`], [`CANONICAL_AUTH_VERIFIER`],
+/// [`CANONICAL_POP_PROVER`], [`CANONICAL_POP_VERIFIER`].
+pub const CANONICAL_SCRIPTS: [ScriptArtifact; 4] = [
+    CANONICAL_AUTH_PROVER,
+    CANONICAL_AUTH_VERIFIER,
+    CANONICAL_POP_PROVER,
+    CANONICAL_POP_VERIFIER,
+];
+
+/// the canonical artifact of one script role and evidence kind
+///
+/// Every role-kind pair has a canonical artifact, so the dispatch is total.
+///
+/// # Examples
+///
+/// ```
+/// use multi_proof::{ProofKind, ScriptRole, canonical_script};
+///
+/// // every role-kind pair dispatches to one artifact
+/// let verifier = canonical_script(ScriptRole::Verifier, ProofKind::ProofOfPossession);
+/// assert_eq!(verifier.role, ScriptRole::Verifier);
+/// assert_eq!(verifier.kind, ProofKind::ProofOfPossession);
+/// assert_eq!(verifier.role.sigil(), multi_proof::VERIFIER_SCRIPT_SIGIL);
+/// ```
+#[must_use]
+pub const fn canonical_script(role: ScriptRole, kind: ProofKind) -> &'static ScriptArtifact {
+    match (role, kind) {
+        (ScriptRole::Prover, ProofKind::Authorization) => &CANONICAL_AUTH_PROVER,
+        (ScriptRole::Verifier, ProofKind::Authorization) => &CANONICAL_AUTH_VERIFIER,
+        (ScriptRole::Prover, ProofKind::ProofOfPossession) => &CANONICAL_POP_PROVER,
+        (ScriptRole::Verifier, ProofKind::ProofOfPossession) => &CANONICAL_POP_VERIFIER,
+    }
+}
 
 /// decode the script sigil and split off the wrapped wasm bytes
 ///
@@ -119,7 +339,8 @@ fn decode_script(bytes: &[u8], expected: Codec) -> Result<Vec<u8>, Error> {
 /// component bytes, byte for byte, with no framing of its own. The type
 /// validates the sigil and the framing and nothing else — it carries the
 /// bytes, and the identity of the component is the caller's pin check
-/// against [`ALL_YOUR_BASE_HASH`], not a property of the container.
+/// against the artifact's pin (see [`ScriptArtifact`]), not a property of
+/// the container.
 ///
 /// # Examples
 ///
@@ -183,11 +404,12 @@ impl<'a> TryFrom<&'a [u8]> for ProverScript {
 ///
 /// The script container makes wasm code a first-class codec value: a log
 /// may store a script on a key path and a policy entry may reference it
-/// there. The wire form is [`VERIFIER_SCRIPT_SIGIL`] followed by the
-/// wrapped component bytes, byte for byte, with no framing of its own. The
-/// type validates the sigil and the framing and nothing else — it carries
-/// the bytes, and the identity of the component is the caller's pin check
-/// against [`ALL_YOUR_BASE_HASH`], not a property of the container.
+/// there. The wire form is [`VERIFIER_SCRIPT_SIGIL`] followed by the wrapped
+/// component bytes, byte for byte, with no framing of its own. The type
+/// validates the sigil and the framing and nothing else — it carries the
+/// bytes, and the identity of the component is the caller's pin check
+/// against the artifact's pin (see [`ScriptArtifact`]), not a property of
+/// the container.
 ///
 /// # Examples
 ///
@@ -208,8 +430,8 @@ pub struct VerifierScript {
 }
 
 impl From<Vec<u8>> for VerifierScript {
-    /// wraps wasm component bytes as a verifier script; every byte vector
-    /// is a valid container, so the conversion is total
+    /// wraps wasm component bytes as a verifier script; every byte vector is
+    /// a valid container, so the conversion is total
     fn from(bytes: Vec<u8>) -> Self {
         Self { bytes }
     }
@@ -273,10 +495,10 @@ mod tests {
 
     #[test]
     fn test_verifier_script_round_trip() {
-        let script = VerifierScript::from(ALL_YOUR_BASE_WASM.to_vec());
+        let script = VerifierScript::from(ARE_BELONG_TO_US_WASM.to_vec());
         let wire: Vec<u8> = script.clone().into();
         let (_, rest) = Codec::try_decode_from(&wire).unwrap();
-        assert_eq!(rest, ALL_YOUR_BASE_WASM);
+        assert_eq!(rest, ARE_BELONG_TO_US_WASM);
         let decoded = VerifierScript::try_from(wire.as_slice()).unwrap();
         assert_eq!(decoded, script);
     }
@@ -336,12 +558,12 @@ mod tests {
         let decoded = ProverScript::try_from(wire.as_slice()).unwrap();
         assert_eq!(decoded.bytes, vec![1, 2, 3, 0x00]);
 
-        let script = VerifierScript::from(ALL_YOUR_BASE_WASM.to_vec());
+        let script = VerifierScript::from(ARE_BELONG_TO_US_WASM.to_vec());
         let mut wire: Vec<u8> = script.clone().into();
         wire.extend_from_slice(b"junk");
         let decoded = VerifierScript::try_from(wire.as_slice()).unwrap();
         assert_ne!(decoded, script);
-        let mut extended = ALL_YOUR_BASE_WASM.to_vec();
+        let mut extended = ARE_BELONG_TO_US_WASM.to_vec();
         extended.extend_from_slice(b"junk");
         assert_eq!(decoded.bytes, extended);
     }
@@ -354,5 +576,93 @@ mod tests {
         assert_eq!(err.kind(), "Multicodec");
         let err = VerifierScript::try_from([0xffu8, 0xff, 0xff, 0xff].as_slice()).unwrap_err();
         assert_eq!(err.kind(), "Multicodec");
+    }
+
+    /// the wasm component magic, per the build script's load-time gate
+    const COMPONENT_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+
+    #[test]
+    fn test_every_canonical_artifact_is_a_component() {
+        for artifact in &CANONICAL_SCRIPTS {
+            assert_eq!(
+                artifact.bytes.get(..8),
+                Some(&COMPONENT_MAGIC[..]),
+                "the committed bytes of {artifact:?} are a component-model binary"
+            );
+        }
+    }
+
+    #[test]
+    fn test_canonical_dispatch_matches_the_named_handles() {
+        for artifact in &CANONICAL_SCRIPTS {
+            let dispatched = canonical_script(artifact.role, artifact.kind);
+            assert_eq!(dispatched.bytes, artifact.bytes);
+            assert_eq!(dispatched.blake3, artifact.blake3);
+            assert_eq!(dispatched.sha2_256, artifact.sha2_256);
+            // the role rides its container sigil
+            match artifact.role {
+                ScriptRole::Prover => {
+                    assert_eq!(artifact.role.sigil(), PROVER_SCRIPT_SIGIL);
+                }
+                ScriptRole::Verifier => {
+                    assert_eq!(artifact.role.sigil(), VERIFIER_SCRIPT_SIGIL);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_the_canonical_kind_sets_match_the_sigils() {
+        // each canonical artifact wraps in its role's container
+        for artifact in CANONICAL_SCRIPTS {
+            match artifact.role {
+                ScriptRole::Prover => {
+                    let script = ProverScript::from(artifact.bytes.to_vec());
+                    let wire: Vec<u8> = script.into();
+                    let decoded = ProverScript::try_from(wire.as_slice()).unwrap();
+                    assert_eq!(decoded.bytes, artifact.bytes);
+                }
+                ScriptRole::Verifier => {
+                    let script = VerifierScript::from(artifact.bytes.to_vec());
+                    let wire: Vec<u8> = script.into();
+                    let decoded = VerifierScript::try_from(wire.as_slice()).unwrap();
+                    assert_eq!(decoded.bytes, artifact.bytes);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "fips"))]
+    #[test]
+    fn test_the_default_build_pins_the_blake3_digest() {
+        for artifact in &CANONICAL_SCRIPTS {
+            assert_eq!(artifact.digest(), artifact.blake3);
+        }
+    }
+
+    #[cfg(feature = "fips")]
+    #[test]
+    fn test_the_fips_build_pins_the_sha2_256_digest() {
+        for artifact in &CANONICAL_SCRIPTS {
+            assert_eq!(artifact.digest(), artifact.sha2_256);
+        }
+    }
+
+    #[test]
+    fn test_the_canonical_descriptors_carry_the_active_pin() {
+        for artifact in &CANONICAL_SCRIPTS {
+            let descriptor = artifact.descriptor();
+            assert_eq!(descriptor.component, artifact.bytes);
+            assert_eq!(descriptor.digest, artifact.digest());
+        }
+    }
+
+    #[test]
+    fn test_the_canonical_artifacts_have_distinct_bytes() {
+        for (i, left) in CANONICAL_SCRIPTS.iter().enumerate() {
+            for right in &CANONICAL_SCRIPTS[i + 1..] {
+                assert_ne!(left.bytes, right.bytes);
+            }
+        }
     }
 }

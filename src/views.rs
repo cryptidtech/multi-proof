@@ -6,10 +6,11 @@
 //! ([`AttrView`]), proof payload and key data ([`DataView`]), and
 //! statement mutation ([`StatementView`]).
 //!
-//! Construct views with [`ViewBuilder`](crate::views::builder::ViewBuilder):
+//! Construct views with [`crate::views::builder::ViewBuilder`]:
 //! a fluent kind selector plus optional local-codec factories for
 //! site-local proof systems. A site-local proof system stores
-//! [`Codec::Identity`] as its proof-system codec and names itself through
+//! [`multi_codec::Codec::Identity`] as its proof-system codec and names
+//! itself through
 //! the `algorithm-name` attribute, mirroring the custom-protocol keys of the
 //! `multi-key` crate; it has no built-in views, so it dispatches to the
 //! factory registered for its kind. The full site-local factory example is

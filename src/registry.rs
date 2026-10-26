@@ -8,7 +8,7 @@
 //! proof it accepts, and which proof roles its statements may carry.
 //!
 //! Suites the crate registers without implementing are
-//! [`SuiteStatus::GatePending`] and fail closed at statement validation
+//! [`registry::SuiteStatus::GatePending`] and fail closed at statement validation
 //! until their proof gate passes. The registry deliberately carries no
 //! Classic McEliece suite: key-recovery attacks now solve the TII McEliece
 //! challenges, and the scheme is cut from the statement protocol. Suite

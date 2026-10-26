@@ -178,7 +178,7 @@ impl TryFrom<&str> for AttrId {
     type Error = Error;
 
     /// The name contract is exact lowercase: [`Self::as_str`] and
-    /// [`Display`] yield the canonical lowercase form and nothing else is
+    /// [`std::fmt::Display`] yield the canonical lowercase form and nothing else is
     /// accepted.
     fn try_from(s: &str) -> Result<Self, Self::Error> {
         match s {

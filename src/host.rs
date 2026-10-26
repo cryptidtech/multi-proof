@@ -43,8 +43,9 @@
 //! name the bound namespace, and a re-init of the bound name resets the
 //! namespace to the fresh domain-seeded state. The host holds one slot, so
 //! a name the run cannot bind takes the slot only while the run has bound
-//! none yet; a follow-up operation under an unbound name fails with
-//! [`HOST_REASON_NOT_BOUND`], and a failed operation absorbs nothing.
+//! none yet; a follow-up operation under an unbound name fails with the
+//! reason `the namespace is not bound to this run`, and a failed operation
+//! absorbs nothing.
 //!
 //! The paired prover (unlock) script and verifier (lock) script of one run
 //! therefore pass one namespace name. The handoff pairs the produced state:
@@ -65,17 +66,19 @@
 //! Every operation that accepts script-supplied data enforces its cap
 //! before it does work, and a capped call does nothing:
 //!
-//! - [`LABEL_CAP`], [`SCRIPT_ABSORB_CAP`], and [`SCRIPT_CHALLENGE_CAP`]
+//! - [`host::LABEL_CAP`], [`host::SCRIPT_ABSORB_CAP`], and
+//!   [`host::SCRIPT_CHALLENGE_CAP`]
 //!   carry the relay harness's bounds, so the relay retirement loses no
 //!   bound;
-//! - [`KVP_KEY_CAP`], [`PSTACK_CAP`], [`CHECK_FAIL_CAP`], and [`LOG_CAP`]
+//! - [`host::KVP_KEY_CAP`], [`host::PSTACK_CAP`], [`host::CHECK_FAIL_CAP`],
+//!   and [`host::LOG_CAP`]
 //!   mirror the WACC VM's own limits;
-//! - [`TRANSCRIPT_NAME_CAP`] bounds the namespace name.
+//! - [`host::TRANSCRIPT_NAME_CAP`] bounds the namespace name.
 //!
 //! The bool-returning vendored operations reply to the script with the bool
 //! alone. [`ScriptContext::take_failure`] carries the reason of the most
 //! recent failure for the diagnostics a WACC runtime reads off its result
-//! stack; the check operations consume a check from [`CHECK_FAIL_CAP`]
+//! stack; the check operations consume a check from [`host::CHECK_FAIL_CAP`]
 //! for every failure, and past the limit every check fails, a passing
 //! check included.
 //!
@@ -1074,7 +1077,7 @@ fn gate(evidence: &[u8], position: &crate::update::UpdateContext) -> Result<(), 
 }
 
 /// convert the script surface's `update-position` record into the native
-/// [`UpdateContext`] the binding checks consume
+/// [`crate::update::UpdateContext`] the binding checks consume
 ///
 /// This is the conversion the host runs for `evidence-validate`,
 /// `evidence-check-freshness`, `evidence-check-path`, `evidence-check-key`,

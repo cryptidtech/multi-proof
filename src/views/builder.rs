@@ -2,11 +2,11 @@
 
 //! Builder-pattern view creation over Multiproofs.
 //!
-//! A [`ViewBuilder`] selects one view kind, optionally registers local codec
+//! A [`crate::views::builder::ViewBuilder`] selects one view kind, optionally registers local codec
 //! factories for that kind, and builds the view. It dispatches through the
 //! crate-internal dispatch core and covers built-in proof systems and
 //! site-local ones alike: a codec listed in
-//! [`PROOF_CODECS`](crate::views::PROOF_CODECS) reaches its built-in view,
+//! [`PROOF_CODECS`] reaches its built-in view,
 //! and every other codec falls through to the factory registered for its
 //! kind.
 //!
@@ -137,7 +137,7 @@
 //! # Dispatch order
 //!
 //! `build` consults the built-in codec dispatch first. A codec listed in
-//! [`PROOF_CODECS`](crate::views::PROOF_CODECS) reaches its built-in view.
+//! [`PROOF_CODECS`] reaches its built-in view.
 //! Only when the built-in dispatch reports
 //! [`MultiproofError::UnsupportedProofCodec`](crate::MultiproofError::UnsupportedProofCodec)
 //! for the codec carried by the `Multiproof` is a registered local factory
@@ -322,7 +322,7 @@ impl<'mp> ViewBuilder<'mp, AttrKind> {
     /// # Errors
     ///
     /// The built-in fallthrough
-    /// [`MultiproofError::UnsupportedProofCodec`](crate::MultiproofError::UnsupportedProofCodec)
+    /// [`MultiproofError::UnsupportedProofCodec`]
     /// propagates, with the codec value it carries, when no factory is
     /// registered for that codec; a factory error and every other dispatch
     /// error propagate unchanged.
@@ -367,7 +367,7 @@ impl<'mp> ViewBuilder<'mp, DataKind> {
     /// # Errors
     ///
     /// The built-in fallthrough
-    /// [`MultiproofError::UnsupportedProofCodec`](crate::MultiproofError::UnsupportedProofCodec)
+    /// [`MultiproofError::UnsupportedProofCodec`]
     /// propagates, with the codec value it carries, when no factory is
     /// registered for that codec; a factory error and every other dispatch
     /// error propagate unchanged.
@@ -412,7 +412,7 @@ impl<'mp> ViewBuilder<'mp, StatementKind> {
     /// # Errors
     ///
     /// The built-in fallthrough
-    /// [`MultiproofError::UnsupportedProofCodec`](crate::MultiproofError::UnsupportedProofCodec)
+    /// [`MultiproofError::UnsupportedProofCodec`]
     /// propagates, with the codec value it carries, when no factory is
     /// registered for that codec; a factory error and every other dispatch
     /// error propagate unchanged.

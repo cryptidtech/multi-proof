@@ -5,7 +5,7 @@
 //! and revalidates the result against the complete statement rule set, so
 //! mutation never produces an invalid container. A site-local proof system
 //! supplies its own view through a factory registered on the
-//! [`ViewBuilder`](crate::views::builder::ViewBuilder).
+//! [`crate::views::builder::ViewBuilder`].
 
 use crate::{AttrId, Error, Multiproof, ProofRole, StatementView};
 use multi_util::Varuint;

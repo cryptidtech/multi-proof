@@ -14,7 +14,7 @@
 //! `wit/deps/wacc.wit` field for field: the script caller of an export
 //! supplies `update-position`, and the host implementation converts it to
 //! this native struct. Representations follow [`PositionContext`]: the CID
-//! fields hold [`Cid`] values, and every binding compares their canonical
+//! fields hold [`multi_cid::Cid`] values, and every binding compares their canonical
 //! binary encodings, so the canonical encoding of a native null CID is what
 //! the null entry binds. No field has a
 //! default, and no field is ever blank in a fresh derivation.
@@ -100,7 +100,7 @@ impl UpdateContext {
     /// the pending entry's position context
     ///
     /// The freshness derivation reads the position values through
-    /// [`PositionContext`]; the helper reconstructs it from the record.
+    /// [`freshness::PositionContext`]; the helper reconstructs it from the record.
     #[must_use]
     pub fn position(&self) -> freshness::PositionContext {
         freshness::PositionContext {
@@ -121,7 +121,8 @@ impl UpdateContext {
     ///
     /// # Errors
     ///
-    /// Reports the same derivation error [`PositionContext::derive_freshness`]
+    /// Reports the same derivation error
+    /// [`freshness::PositionContext::derive_freshness`]
     /// reports.
     pub fn derived_freshness(&self) -> Result<[u8; freshness::FRESHNESS_LEN], Error> {
         self.position().derive_freshness()
@@ -146,8 +147,8 @@ impl UpdateContext {
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::MissingPositionAttribute(AttrId::Subject)`]
-/// for evidence that carries no subject, and
+/// Reports [`MultiproofError::MissingPositionAttribute`] for evidence that
+/// carries no subject attribute, and
 /// [`MultiproofError::PositionAttributeMismatch`] and
 /// [`MultiproofError::PathBindingMismatch`] for every carried attribute
 /// that does not equal its record value.

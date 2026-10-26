@@ -5,6 +5,280 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-10-26
+
+The script-container release of the statement protocol. The `Multiproof`
+container becomes the self-describing evidence container of the new
+multicodec sigil `0xd04001`, the attribute table gains the six position
+attributes, and one uniform verification pipeline with explicit path and
+key binding checks covers both evidence kinds. The four wasm script
+components — the prover and verifier scripts of the authorization and
+proof-of-possession kinds — replace the single relay component, the WIT
+contract moves to package `cryptid:multiproof@2.0.0`, and the root crate
+releases as 0.3.0 on the breaking `multi-codec` 2.0. The member crates
+`multi-transcript` and `multi-mpcith` stay at 0.2.0. `README.md` documents
+the new design, and `SECURITY.md` documents the new trust model, including
+the publication-record trust boundary and the patch window, consistent
+with the manifest.
+
+### Added
+
+#### multi-proof
+
+- The two script container types `ProverScript` (`0xd04000`) and
+  `VerifierScript` (`0xd04002`). They wrap wasm component bytes as
+  first-class codec values a log can store on key paths and a policy can
+  reference. The wire form is the script sigil followed by the wrapped
+  bytes byte for byte, with no length framing: the wrapped component
+  extends to the end of the input. The containers validate the sigil and
+  the framing only; the identity of the wrapped component is the caller's
+  pin check.
+- The typed artifact handles and the canonical scripts:
+  `ScriptRole` (`Prover`, `Verifier`, with its sigil), `ScriptArtifact`
+  (the committed bytes with role, kind, and pinned digest), the four
+  constants `CANONICAL_AUTH_PROVER`, `CANONICAL_AUTH_VERIFIER`,
+  `CANONICAL_POP_PROVER`, and `CANONICAL_POP_VERIFIER`, the set
+  `CANONICAL_SCRIPTS`, and the dispatch `canonical_script(role, kind)`.
+  Every artifact carries pin constants of the forms `*_WASM`, `*_HASH`
+  (blake3-256 by default, SHA2-256 under `fips`), and the companions
+  `*_BLAKE3` and `*_SHA2_256`.
+- The six position attributes of the ordered attribute table, mirroring
+  the freshness position: `0x0C` seq-no, `0x0D` prev-cid, `0x0E`
+  lipmaa-cid, `0x0F` genesis-cid, `0x10` entry-version, and `0x11`
+  protocol-version, with the builder setters `with_seq_no`,
+  `with_prev_cid`, `with_lipmaa_cid`, `with_genesis_cid`,
+  `with_entry_version`, and `with_protocol_version`. The CID fields bind
+  through their canonical binary encodings, and null CIDs target
+  `Codec::Identity`.
+- The proposed-update-event input surface `UpdateContext` in the `update`
+  module — the key path the event modifies, the key it publishes, the
+  actor claim, and the position values — with the binding checks
+  `check_path` and `check_key` that compare the evidence attributes
+  against it. `check_path` requires the subject. The subject attribute the
+  path binding check requires rejects closed with
+  `MissingPositionAttribute(AttrId)` when the container lacks it.
+- The uniform pipeline entry `verify_evidence(evidence, &update, guard)`.
+  The canonical sequence runs in the order the checks bind: kind
+  resolution and statement rules, the codec allowlist consult, the
+  freshness check, the path binding check, the key binding check, and the
+  signature check. The seventh step, the policy consult, is the run's
+  script selection over `ScriptSelector`. The mechanism surface gains the
+  public `verify_proof` and the challenge surface `sign_message_challenge`
+  with `SIGN_MESSAGE_LABEL`. The role-specific entries
+  `verify_authorization_pop` and `verify_key_publication_pop` keep their
+  signatures and run the shared step decomposition.
+- The host backend `src/host.rs`: the native implementation of every
+  `cryptid:wacc/host@2.0.0` operation over the shared step functions, the
+  integration surface for hosts and the `wasmtime` test harness. The
+  fail-closed caps of the relay harness carry forward: `LABEL_CAP` (128),
+  `SCRIPT_ABSORB_CAP` (1 MiB), `SCRIPT_CHALLENGE_CAP` (1024),
+  `TRANSCRIPT_NAME_CAP` (128), `KVP_KEY_CAP` (256), `PSTACK_CAP` (256),
+  `CHECK_FAIL_CAP` (256), and `LOG_CAP` (64 KiB); past the check-fail cap
+  every check fails, a passing check included. The transcript sequence
+  guard admits the fourteen canonical labels and then the family
+  specialization labels, in order, a failed append absorbs nothing, and a
+  zero-length challenge squeeze rejects. `check-sig` cross-checks the
+  32-byte challenge equality against the named namespace's last squeeze
+  and verifies through `verify_proof`. The public surface carries
+  `ScriptContext`, `TranscriptStep`, `VerifyResult`, `update_position`,
+  `KvpPairs`, and `KvpValue`.
+- The seal/open state handoff of the paired runs: a seal records the
+  blake3 checkpoint of the sealed state per namespace, a second seal
+  rejects and leaves the record pairable, an open pairs only an equal
+  blob, consumes the record, and resets the namespace fresh. One
+  namespace belongs to one paired script run, and a failed open is a
+  state error, not a verification verdict.
+- The key-path script policy in the `policy` module: `ScriptDescriptor`,
+  the `ScriptSelector` trait with its lookup by key-path, and
+  `PrefixPolicy` for delegated entries keyed by key-path prefix. The
+  default descriptor serves the canonical embedded artifact, and a
+  previous update event writes the delegated entries.
+- The new error variants: `UnknownSigil(Codec)` for a mismatched
+  container sigil, `RemovedSigil(u64)` for the retired sigil codes,
+  `UnknownKind(u64)` for evidence of no protocol kind, and
+  `MissingPositionAttribute(AttrId)` for the closed rejection of a
+  binding check without its position attribute.
+- The known-answer regeneration mode: `MULTIPROOF_KAT_REGEN=1`
+  regenerates the committed constants of the affected known-answer tests,
+  one splice per process, and heals to the HEAD bytes. See the
+  known-answer vector notes at the end of this entry.
+- Two examples. `cargo run --example update_pipeline` builds one proposed
+  update event and the evidence of both kinds through the native prover
+  API, then walks the uniform pipeline and prints each step result.
+  `cargo run --example script_containers` loads the four committed
+  artifacts through the typed handles, wraps them in their script
+  containers, decodes the containers back, and prints role, kind, sigil,
+  and digest; it runs no wasm runtime.
+- The component test harness instantiates all four committed components
+  and pins the paired host-call sequences per family: the prover decodes,
+  validates, initializes, appends one step per step value, and seals; the
+  lock opens, re-traces, derives the 32-byte `sign-message` challenge,
+  checks freshness, path, and key, and closes on `check-sig`. The
+  pipeline tests cover the binding-check mismatches, the wrong-kind and
+  wrong-mode cases, the challenge-mismatch rejection, and the key-path
+  policy cases.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the evidence container sigil.** The container sigil is the
+  evidence codec `Codec::MultiproofEvidence`, allocated as `0xd04001` and
+  re-exported as the constant `SIGIL`. The grammar keeps the proof-system
+  codec, the comment field, and the ordered attribute table:
+  `<evidence> ::= 0xd04001 <varuint proof-system codec> <varbytes comment> <varuint num attributes> (<varuint attribute id> <varbytes attribute value>)+`.
+  The kind identifier is the proof-role attribute (`0x01`): raw id `0` is
+  the authorization kind, raw id `1` the proof-of-possession kind, and
+  every other value rejects closed with `UnknownKind(u64)`.
+- **Breaking — the retired sigils reject.** `0xd01330` (statement
+  container) and `0xd01331` (relay script) left the multicodec table in
+  the `multi-codec` 2.0.0 allocation. Their wire bytes report
+  `RemovedSigil(u64)` on decode; a mismatched sigil reports
+  `UnknownSigil(Codec)`.
+- **Breaking — the relay recipe retires.** The single relay script, the
+  `pop` WIT surface, the `verify-pop` passthrough, the header scan, and
+  the sidecar publication appends give way to the four paired script
+  components. The authoritative publication values reach the pipeline
+  through the host-supplied position record that the binding checks
+  compare, no publication append exists on any script, and no transcript
+  step was added.
+- **Breaking — the WIT contract moves to `cryptid:multiproof@2.0.0`.**
+  `wit/pop.wit` defines the four script worlds `multiproof-auth-prover`,
+  `multiproof-auth-verifier`, `multiproof-pop-prover`, and
+  `multiproof-pop-verifier`; each world exports exactly one function, the
+  container sigil names the role, and the export name names the kind:
+  authorization pairs `for-great-justice` (prover) with `move-every-zig`
+  (verifier), proof-of-possession pairs `all-your-base` (prover) with
+  `are-belong-to-us` (verifier). Every script-visible host operation
+  rides the vendored interface `cryptid:wacc/host@2.0.0`, which keeps the
+  eight WACC host operations unchanged and adds the Merlin transcript
+  operations, the state handoff, the evidence operations, `check-sig`,
+  and the registry operations. The shared types live with the host
+  interface at `wit/deps/wacc.wit`. The `update-position` record carries
+  subject, seq-no, prev-cid, lipmaa-cid, genesis-cid, entry-version,
+  protocol-version, published-key, and published-path.
+- **The canonical scripts re-pin.** The committed bytes at
+  `components/<name>.wasm` are `for-great-justice` (`d86d6aa5…`),
+  `move-every-zig` (`ebd9dbcc…`), `are-belong-to-us` (`0b8b726a…`), and
+  the rebuilt `all-your-base` (`83ea26d9…`, re-pinned from the retired
+  relay bytes). Each guest is a wasm32-wasip2 component that imports
+  `cryptid:wacc/host@2.0.0` and carries no cryptography: the prover
+  validates, traces, and seals; the verifier opens the sealed state,
+  re-traces one append per step, derives the challenge, and closes on
+  the binding checks and `check-sig`. A wrong kind exits at the kind
+  gate and never consumes a recorded seal. A byte change takes a crate
+  release and a pass of `make check`.
+- The known-answer vectors whose input bytes the new attribute table
+  changed renew, with an env-gated regeneration procedure; the complete
+  ledger is in the known-answer vector notes at the end of this entry.
+- The documentation renews: `README.md` documents the evidence container,
+  the uniform pipeline with the binding checks, the script components and
+  their pins, script selection by key path, and the examples;
+  `SECURITY.md` documents the kind rules, the position attributes, the
+  host-operation caps, the challenge cross-check and state handoff, the
+  publication-record trust boundary, and the residual policy-gate note
+  for the lock scripts.
+
+### Security
+
+#### multi-proof
+
+- The host operations carry the fail-closed caps of the retired relay
+  harness (label, absorb, challenge, namespace name, key, parameter
+  stack, check failures, and log), so the relay retirement loses no
+  bound. `MAX_ATTRIBUTES` and `MAX_DECODED_SIZE` stay the wire bounds of
+  the evidence container, and the scripts do no wire scanning.
+- The binding checks fail closed: the subject attribute the path binding
+  check requires rejects with
+  `MissingPositionAttribute` when the container lacks it, and the shared
+  freshness gate runs for the
+  pipeline entries and the host's `evidence-validate`, so the native and
+  script-driven paths cannot drift.
+- The script pairing blocks forgery without the statement gate: the lock
+  scripts run no `evidence-validate` statement gate, and the
+  recorded-seal precondition, the one-namespace run binding, and the
+  `check-sig` challenge cross-check block a forged verification. The
+  residual policy-gate exposure exists only under a hostile or
+  mis-sequencing host; `SECURITY.md` documents it as a known residual.
+- Stateful signature codecs fail closed in the host's `check-signature`.
+- The patch window is documented in `SECURITY.md` and here: the root
+  manifest carries a temporary `[patch.crates-io]` section resolving
+  multi-cid 0.4, multi-hash 4.0, multi-key 3.0, multi-sig 3.0, and
+  multi-util 2.0 to sibling checkouts until their crates.io publishes
+  land, `multi-codec` 2.0.0 itself is published and unpatched, and the
+  section is removed before `cargo publish`, which cargo rejects for a
+  manifest with a `[patch]` section.
+
+### Dependencies
+
+- `multi-codec = "2.0"` — the breaking codec-table release that withdrew
+  the retired sigils and allocated the script and evidence codecs
+  `0xd04000`, `0xd04001`, and `0xd04002`. The sibling requirements follow
+  the 2.0 graph: `multi-util 2.0`, `multi-hash 4.0`, `multi-cid 0.4`,
+  `multi-key 3.0`, and `multi-sig 3.0`. `multi-key` 3.0 carries the
+  strict Ed25519 and XEdDSA signature-component verification the proof
+  families build on.
+- The four guest crates `all-your-base`, `for-great-justice`,
+  `move-every-zig`, and `are-belong-to-us` release as 0.2.0 under
+  `wit-bindgen` 0.46. Each carries its own tracked lockfile, and the
+  guest builds run `--locked`.
+- The release gate: `multi-proof` publishes after the five sibling
+  2.0-graph crates are on crates.io and the root `[patch.crates-io]`
+  section is removed.
+
+### Migration notes
+
+- Upgrade `multi-codec` to 2.0 first: its table removes the retired
+  codecs, so earlier versions cannot decode the new containers.
+- Re-encode statements under the evidence sigil: old wire bytes decode
+  with `RemovedSigil`, and the statement container has no compatibility
+  path.
+- Feed the position values: producers move the freshness position into
+  the six position attributes through the builder setters or the record,
+  and verifiers supply `UpdateContext` to `verify_evidence` to run the
+  binding checks.
+- Rebuild script components against `cryptid:multiproof@2.0.0` and its
+  vendored host interface, and replace any relay-script invocation with
+  the paired prover and verifier scripts of the evidence kind.
+- Hosts: implement `cryptid:wacc/host@2.0.0`, resolve verifier scripts
+  for a key path through `ScriptSelector` (or serve the canonical
+  embedded artifacts), and carry the publication record from the log's
+  pending entry.
+- Release order: publish the five sibling 2.0-graph crates to crates.io,
+  remove the root `[patch.crates-io]` section, then publish
+  `multi-proof` 0.3.0.
+
+### Known-answer vector notes
+
+The release renews the known-answer vectors whose input bytes the new
+attribute table changes. The renewal is predominantly additive — net +567
+lines, 647 insertions against 80 replaced, across
+the freshness, transcript, signature, and XEdDSA files — the committed
+constants heal to the HEAD bytes, and the no-drift check covers the
+default and `fips+compat` modes:
+
+- Freshness: five of the six digests renew. The genesis-entry vector is
+  unchanged, because its null CIDs target `Codec::Identity` and its
+  input fields did not change.
+- Transcript: twelve constants renew in both sponge-mode tables, for the
+  position attributes the attribute framing absorbs.
+- Signatures: rows renew in every tested mode combination (default,
+  `fips`, `compat`, `fips+compat`), including the `ES256_HIGH_S_PAYLOAD`
+  row the derived-complement self-check forces.
+- XEdDSA: the wire and challenge vectors renew per mode. The
+  `EDDSA_ATTRS` and `SITE_ATTRS` framing constants stay byte-stable.
+
+Excluded columns, with reasons:
+
+- The `mayo-1`, `mayo-3`, and `mayo-5` payload and wire columns stay,
+  because the payload embeds fresh per-call signing randomness and the
+  wire column is one representative signature product of its run.
+- The XEdDSA wire column stays, because the nonce is fresh per run; its
+  key and challenge spans recompute from the committed inputs, and the
+  challenge absorbs no proof data.
+- The transcript `MODE_ID` column carries no span: it is a committed
+  input the tests pin.
+
 ## [0.2.0] - 2026-10-15
 
 The security-remediation release of the statement protocol. Both decode
@@ -354,5 +628,6 @@ and `multi-mpcith`.
   suites is registered but fail-closed (`GatePending`) in this release.
   See `SECURITY.md` and the gate report.
 
+[0.3.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.1.0

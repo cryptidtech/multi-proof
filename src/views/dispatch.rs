@@ -2,13 +2,13 @@
 //! Crate-internal view dispatch for `Multiproof`.
 //!
 //! Every view-kind construction site shares this dispatch: a codec listed in
-//! [`PROOF_CODECS`](crate::views::PROOF_CODECS) maps to its built-in view,
+//! [`PROOF_CODECS`] maps to its built-in view,
 //! and every other codec — the site-local `Codec::Identity` systems
 //! included — reports
 //! [`MultiproofError::UnsupportedProofCodec`](crate::MultiproofError::UnsupportedProofCodec)
 //! with the codec carried by the container on fallthrough. The fallthrough
 //! error is the key the local-codec factories registered on
-//! [`ViewBuilder`](crate::views::builder::ViewBuilder) dispatch on, so this
+//! [`crate::views::builder::ViewBuilder`] dispatch on, so this
 //! module stays the single authority on which codecs the built-in views
 //! serve.
 

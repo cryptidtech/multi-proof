@@ -4,7 +4,7 @@
 //! The view reads the statement attributes common to every registered
 //! proof-system codec; a site-local proof system supplies its own view
 //! through a factory registered on the
-//! [`ViewBuilder`](crate::views::builder::ViewBuilder).
+//! [`crate::views::builder::ViewBuilder`].
 
 use crate::{
     AttrId, AttrView, Error, Multiproof, ProofRole,

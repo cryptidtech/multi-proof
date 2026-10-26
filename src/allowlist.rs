@@ -21,7 +21,7 @@ use multi_codec::Codec;
 
 /// the post-quantum signature sigils authorized for the authorization role
 /// in every build, in the order of
-/// [`crate::PROOF_CODECS`](crate::views::PROOF_CODECS)
+/// [`PROOF_CODECS`](crate::views::PROOF_CODECS)
 ///
 /// The list covers the XMSS, ML-DSA, SLH-DSA, MAYO, Fn-DSA, and
 /// Lamport-Merkle families. Plain Lamport codecs and signature-share codecs

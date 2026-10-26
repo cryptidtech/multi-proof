@@ -40,7 +40,7 @@
 //!
 //! A genesis entry has no genesis CID and no predecessor yet, and a
 //! position that is not a lipmaa position carries no lipmaa link: callers
-//! supply [`Cid::null`] for those fields and the null CID's canonical
+//! supply `Cid::null()` for those fields and the null CID's canonical
 //! encoding hashes. The provenance-log integration fixes the exact values
 //! a committed log uses for these fields.
 

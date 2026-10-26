@@ -5,8 +5,8 @@
 //! name ([`SIGIL`]) with the fields `codec`, `comment`, and `attributes`; an
 //! attribute id rides as its name string and an attribute value rides as a
 //! base-encoded varbytes string. The binary form is the canonical wire
-//! encoding carried as raw bytes. Every impl splits on [`serde::Serializer::is_human_readable`]
-//! (or the [`serde::Deserializer`] counterpart), mirroring the `multi-key`
+//! encoding carried as raw bytes. Every impl splits on `serde::Serializer::is_human_readable`
+//! (or the `serde::Deserializer` counterpart), mirroring the `multi-key`
 //! family convention.
 mod de;
 mod ser;

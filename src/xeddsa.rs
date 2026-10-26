@@ -47,7 +47,7 @@
 //! The verifier recomputes the lift itself from the statement's public key
 //! before deriving the challenge, so the transcript binds both coordinate
 //! forms of the verified point. Provers and verifiers replay one absorb
-//! history over one transcript object through [`sign_message`]; no
+//! history over one transcript object through [`xeddsa::sign_message`]; no
 //! prover-supplied challenge exists anywhere.
 //!
 //! ## Roles

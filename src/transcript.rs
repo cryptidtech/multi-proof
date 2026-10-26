@@ -3,7 +3,8 @@
 //! The statement protocol transcript.
 //!
 //! A multiproof binds its statement through an absorb-challenge transcript
-//! built over [`Multitranscript`] with the [`DOMAIN`] separator. The
+//! built over [`multi_transcript::Multitranscript`] with the
+//! [`transcript::DOMAIN`] separator. The
 //! transcript absorbs fourteen labeled steps in this exact order:
 //!
 //! 1. `protocol` — the domain separator bytes
@@ -42,7 +43,8 @@
 //!
 //! ## Verifier-derived challenges
 //!
-//! Every challenge derives through [`Multitranscript::challenge_bytes`] on
+//! Every challenge derives through
+//! [`multi_transcript::Multitranscript::challenge_bytes`] on
 //! the same transcript object. The API accepts no prover-supplied challenge
 //! input anywhere: a proof that carries a claimed challenge never re-enters
 //! this layer, and the per-family verification steps draw their challenges
@@ -153,7 +155,7 @@ pub fn statement_transcript(mp: &Multiproof) -> Result<Multitranscript, Error> {
 ///
 /// Returns the fourteen `(label, data)` pairs of the canonical statement
 /// transcript, in absorb order. The function is the single source of the
-/// step bytes: [`absorb`] replays it into a transcript, and the host's
+/// step bytes: `absorb` replays it into a transcript, and the host's
 /// `evidence-step-values` operation reports it to the scripts that re-trace
 /// the statement. The proof-free absorb rule stays: no step carries the
 /// proof payload or any function of it.

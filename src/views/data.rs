@@ -4,7 +4,7 @@
 //! The view reads the proof payload and decodes the proven public key from
 //! its canonical `Multikey` wire form; a site-local proof system supplies
 //! its own view through a factory registered on the
-//! [`ViewBuilder`](crate::views::builder::ViewBuilder).
+//! [`crate::views::builder::ViewBuilder`].
 
 use crate::{AttrId, DataView, Error, Multiproof, error::MultiproofError, views::attribute_bytes};
 

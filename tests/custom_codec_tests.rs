@@ -7,11 +7,12 @@
 //! codec.
 
 use multi_codec::Codec;
+use multi_proof::freshness::PositionContext;
 use multi_proof::{
     AttrId, AttrView, Builder, DataView, Error, Multiproof, MultiproofError, ProofRole,
     ROLE_SITE_LOCAL_BASE, StatementView, ViewBuilder,
 };
-use multi_trait::TryDecodeFrom;
+use multi_trait::{EncodeInto, Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 
@@ -593,4 +594,127 @@ fn assert_missing(result: Result<impl Sized, Error>, id: AttrId) {
         ),
         "unexpected error: {err:?}"
     );
+}
+
+// -- a site-local container with position attributes
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// the fixed position context of these tests: real genesis and predecessor
+/// CIDs, a non-lipmaa position, and a fixed subject
+fn position() -> PositionContext {
+    PositionContext {
+        log_genesis_cid: fixed_cid(b"custom-codec genesis entry"),
+        prev_cid: fixed_cid(b"custom-codec previous entry"),
+        seqno: 42,
+        lipmaa_cid: multi_cid::Cid::null(),
+        entry_version: 1,
+        protocol_version: 2,
+        subject: b"custom-codec-subject".to_vec(),
+    }
+}
+
+/// A site-local container carries the position attributes like any
+/// statement: the typed position setters build it through the statement
+/// rules, the ids hold one canonical sequence with the role name and the
+/// algorithm name between the payload and the position values, the wire
+/// roundtrips, the site-local views see every attribute, and the
+/// statement view mutates a position value under the rules.
+#[test]
+fn test_site_local_container_carries_the_position_attributes() {
+    let position = position();
+    let built = Builder::new(Codec::Identity)
+        .with_comment("positioned site-local proof")
+        .with_proof_data(&[0x5Au8; 32])
+        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
+        .with_role_name("site")
+        .with_algorithm_name("my-protocol")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_seq_no(position.seqno)
+        .with_prev_cid(&position.prev_cid)
+        .with_lipmaa_cid(&position.lipmaa_cid)
+        .with_genesis_cid(&position.log_genesis_cid)
+        .with_entry_version(position.entry_version)
+        .with_protocol_version(position.protocol_version)
+        .try_build()
+        .unwrap();
+
+    // the ids hold one canonical sequence: the statement facts first, the
+    // position attributes after them
+    let ids: Vec<u8> = built.attributes.keys().map(AttrId::code).collect();
+    assert_eq!(
+        ids.as_slice(),
+        &[
+            0x00, 0x01, 0x02, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11
+        ]
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::SeqNo).unwrap(),
+        &Vec::from(Varuint(position.seqno))
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::PrevCid).unwrap(),
+        &position.prev_cid.encode_into()
+    );
+
+    // the wire roundtrips the canonical attribute set
+    let bytes: Vec<u8> = built.clone().into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, built);
+    let reencoded: Vec<u8> = decoded.into();
+    assert_eq!(reencoded, bytes);
+
+    // the built container has no protocol kind: its site-local role is
+    // no kind through the kind read
+    let kind_err = built.kind().unwrap_err();
+    assert!(
+        matches!(
+            kind_err,
+            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 7
+        ),
+        "expected UnknownKind, got {kind_err:?}"
+    );
+
+    // the site-local attributes view sees the position attributes: the
+    // count and the typed value read through the factory dispatch
+    let attrs = ViewBuilder::new(&built)
+        .attr()
+        .with_local_codec(Codec::Identity, attr_factory)
+        .build()
+        .unwrap();
+    assert_eq!(attrs.attribute_count(), 11);
+    assert_eq!(
+        varuint_value(&built, AttrId::SeqNo).unwrap().to_inner(),
+        position.seqno
+    );
+
+    // the statement view moves a position value and validates the result
+    let statement = ViewBuilder::new(&built)
+        .statement()
+        .with_local_codec(Codec::Identity, statement_factory)
+        .build()
+        .unwrap();
+    let mutated = statement
+        .set_attribute(AttrId::SeqNo, &Vec::from(Varuint(43u64)))
+        .unwrap();
+    assert_eq!(
+        mutated.attributes.get(&AttrId::SeqNo).unwrap(),
+        &Vec::from(Varuint(43u64))
+    );
+    let bytes: Vec<u8> = mutated.into();
+    assert!(Multiproof::try_from(bytes.as_ref()).is_ok());
 }

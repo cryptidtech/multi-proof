@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! View layer tests: built-in statement reads, proof-data reads, statement
-//! mutations, and built-in codec dispatch across `PROOF_CODECS`.
+//! mutations, and built-in codec dispatch across `PROOF_CODECS`, over the
+//! evidence container's wire form and attribute layout: the evidence sigil
+//! on the wire, the kind attribute (id 0x01), and the six position
+//! attributes 0x0C to 0x11 the freshness and binding checks compare.
 
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, PROOF_CODECS, ProofRole,
-    ROLE_SITE_LOCAL_BASE, ViewBuilder,
+    AttrId, Builder, Error, Multiproof, MultiproofError, PROOF_CODECS, ProofKind, ProofRole,
+    ROLE_SITE_LOCAL_BASE, SIGIL, ViewBuilder,
 };
+use multi_trait::{EncodeInto as _, Null as _, TryDecodeFrom as _};
 use multi_transcript::TranscriptMode;
-use multi_util::CodecInfo;
+use multi_util::{CodecInfo, Varuint};
+
+/// the entry sequence number of the position-attribute fixtures
+const SEQ_NO: u64 = 7;
+
+/// the entry version and protocol version of the position-attribute fixtures
+const VERSIONS: [u64; 2] = [1, 1];
 
 /// a deterministic X25519 public key in canonical `Multikey` wire form
 fn x25519_pub_multikey() -> Vec<u8> {
@@ -415,4 +425,271 @@ fn test_view_builder_send_sync() {
     assert_send_sync::<ViewBuilder<'static, multi_proof::AttrKind>>();
     assert_send_sync::<ViewBuilder<'static, multi_proof::DataKind>>();
     assert_send_sync::<ViewBuilder<'static, multi_proof::StatementKind>>();
+}
+
+// -- views over the evidence container's new facts: the kind attribute, the
+// six position attributes, and the evidence sigil
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// a key-publication statement carrying every position attribute, over a
+/// built-in codec and the fixtures' position values
+fn position_statement() -> Multiproof {
+    Builder::new(Codec::EddsaMsig)
+        .with_comment("views")
+        .with_proof_data(&[0xA5u8; 64])
+        .with_proof_role(ProofKind::ProofOfPossession.id())
+        .with_key_algorithm(Codec::X25519Pub)
+        .with_public_key(&x25519_pub_multikey())
+        .with_subject(&[0x0B; 16])
+        .with_key_purpose(2)
+        .with_context(&b"/published/path"[..])
+        .with_freshness(&[0x0C; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_seq_no(SEQ_NO)
+        .with_prev_cid(&fixed_cid(b"views previous entry"))
+        .with_lipmaa_cid(&multi_cid::Cid::null())
+        .with_genesis_cid(&fixed_cid(b"views genesis entry"))
+        .with_entry_version(VERSIONS[0])
+        .with_protocol_version(VERSIONS[1])
+        .try_build()
+        .unwrap()
+}
+
+/// the evidence kind reads from the proof-role attribute exactly as the kind
+/// table says, and the kind survives the wire round trip
+#[test]
+fn test_kind_attribute_serves_both_evidence_kinds() {
+    for mp in [
+        authorization_statement(Codec::EddsaMsig),
+        full_statement(Codec::EddsaMsig),
+    ] {
+        let kind = mp.kind().unwrap();
+        assert_eq!(
+            mp.attributes.get(&AttrId::ProofRole).unwrap().as_slice(),
+            Vec::from(Varuint(kind.id())).as_slice(),
+            "the kind attribute carries the kind's raw id as a canonical varuint"
+        );
+        assert_eq!(kind.role().id(), kind.id(), "the kind rides its role's id");
+        assert!(!kind.role().is_site_local());
+
+        let bytes: Vec<u8> = mp.clone().into();
+        let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+        assert_eq!(decoded.kind().unwrap(), kind);
+    }
+    assert_eq!(
+        authorization_statement(Codec::EddsaMsig).kind().unwrap(),
+        ProofKind::Authorization
+    );
+    assert_eq!(
+        full_statement(Codec::EddsaMsig).kind().unwrap(),
+        ProofKind::ProofOfPossession
+    );
+}
+
+/// the kind attribute reports its named errors: an unknown raw id —
+/// site-local or reserved-band — reports `UnknownKind`, a missing
+/// attribute the named miss, and a non-canonical encoding the attribute
+/// error
+#[test]
+fn test_kind_attribute_named_errors() {
+    let site_local = site_local_statement(Codec::EddsaMsig);
+    let err = site_local.kind().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownKind(id))
+                if id == ROLE_SITE_LOCAL_BASE + 7
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // a raw id of the reserved band has no kind either
+    let mut reserved = authorization_statement(Codec::EddsaMsig);
+    reserved.attributes.insert(AttrId::ProofRole, vec![0x03u8]);
+    let err = reserved.kind().unwrap_err();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::UnknownKind(3)),),
+        "unexpected error: {err:?}"
+    );
+
+    let mut missing = authorization_statement(Codec::EddsaMsig);
+    missing.attributes.remove(&AttrId::ProofRole);
+    let err = missing.kind().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::MissingAttribute(AttrId::ProofRole))
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let mut non_canonical = authorization_statement(Codec::EddsaMsig);
+    // a trailing byte behind a one-byte value is not the canonical encoding
+    non_canonical
+        .attributes
+        .insert(AttrId::ProofRole, vec![0x05u8, 0x00]);
+    let err = non_canonical.kind().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(
+                AttrId::ProofRole,
+                reason
+            )) if reason == "not a canonical varuint"
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+/// the position attributes read through both read views with their
+/// canonical encodings, and the wire ids of the table stay pinned
+#[test]
+fn test_position_attributes_read_through_both_views() {
+    for (id, code) in [
+        (AttrId::SeqNo, 0x0Cu8),
+        (AttrId::PrevCid, 0x0D),
+        (AttrId::LipmaaCid, 0x0E),
+        (AttrId::GenesisCid, 0x0F),
+        (AttrId::EntryVersion, 0x10),
+        (AttrId::ProtocolVersion, 0x11),
+    ] {
+        assert_eq!(id.code(), code, "the position table moves: {id:?}");
+    }
+    assert_eq!(AttrId::ProofRole.code(), 0x01);
+
+    let mp = position_statement();
+    let attrs = ViewBuilder::new(&mp).attr().build().unwrap();
+    // the ten statement attributes plus the six position attributes
+    assert_eq!(attrs.attribute_count(), 16);
+
+    let (seq_no, consumed) =
+        Varuint::<u64>::try_decode_from(attrs.attribute_value(AttrId::SeqNo).unwrap()).unwrap();
+    assert_eq!(consumed, []);
+    assert_eq!(seq_no.to_inner(), SEQ_NO);
+
+    let (entry_version, _) =
+        Varuint::<u64>::try_decode_from(attrs.attribute_value(AttrId::EntryVersion).unwrap())
+            .unwrap();
+    assert_eq!(entry_version.to_inner(), VERSIONS[0]);
+    let (protocol_version, _) =
+        Varuint::<u64>::try_decode_from(attrs.attribute_value(AttrId::ProtocolVersion).unwrap())
+            .unwrap();
+    assert_eq!(protocol_version.to_inner(), VERSIONS[1]);
+
+    for (id, cid) in [
+        (AttrId::PrevCid, fixed_cid(b"views previous entry")),
+        (AttrId::LipmaaCid, multi_cid::Cid::null()),
+        (AttrId::GenesisCid, fixed_cid(b"views genesis entry")),
+    ] {
+        // the value is the canonical binary CID encoding, and it decodes
+        // back to the CID with an empty tail
+        assert_eq!(
+            attrs.attribute_value(id).unwrap(),
+            cid.encode_into().as_slice(),
+            "{id:?} must carry the canonical CID encoding"
+        );
+        let (decoded_cid, tail) =
+            multi_cid::Cid::try_decode_from(attrs.attribute_value(id).unwrap()).unwrap();
+        assert_eq!(tail, []);
+        assert_eq!(decoded_cid, cid);
+    }
+
+    // the data view reads the same values beside the proof payload
+    let data = ViewBuilder::new(&mp).data().build().unwrap();
+    for id in [
+        AttrId::SeqNo,
+        AttrId::PrevCid,
+        AttrId::LipmaaCid,
+        AttrId::GenesisCid,
+        AttrId::EntryVersion,
+        AttrId::ProtocolVersion,
+    ] {
+        assert_eq!(
+            data.attribute_value(id).unwrap(),
+            attrs.attribute_value(id).unwrap(),
+            "{id:?} must read identically through both views"
+        );
+    }
+    assert_eq!(data.proof_data().unwrap(), &[0xA5u8; 64]);
+}
+
+/// the statement view mutates position values under the canonical rules and
+/// the mutations survive the wire round trip with the viewed container
+/// untouched
+#[test]
+fn test_statement_view_mutates_position_values() {
+    let mp = position_statement();
+    let stmt = ViewBuilder::new(&mp).statement().build().unwrap();
+
+    // a sequence number changes to its new canonical varuint
+    let mutated = stmt
+        .set_attribute(AttrId::SeqNo, &Vec::from(Varuint(SEQ_NO + 1)))
+        .unwrap();
+    assert_eq!(
+        mutated.attributes.get(&AttrId::SeqNo).unwrap().as_slice(),
+        Vec::from(Varuint(SEQ_NO + 1)).as_slice()
+    );
+    assert_eq!(mutated.kind().unwrap(), ProofKind::ProofOfPossession);
+
+    // a position attribute removes cleanly: the position attributes are
+    // optional under the statement rules
+    let mutated = stmt.remove_attribute(AttrId::LipmaaCid).unwrap();
+    assert!(!mutated.attributes.contains_key(&AttrId::LipmaaCid));
+    assert_eq!(mutated.attributes.len(), 15);
+
+    // both mutations survive the wire round trip
+    let bytes: Vec<u8> = mutated.into();
+    assert!(Multiproof::try_from(bytes.as_slice()).is_ok());
+
+    // the viewed statement is untouched
+    assert_eq!(
+        ViewBuilder::new(&position_statement())
+            .attr()
+            .build()
+            .unwrap()
+            .attribute_value(AttrId::SeqNo)
+            .unwrap(),
+        Vec::from(Varuint(SEQ_NO)).as_slice()
+    );
+}
+
+/// the evidence sigil prefixes every wire form and the prefixed wire
+/// re-decodes to the built container
+#[test]
+fn test_evidence_wire_carries_the_sigil() {
+    let mp = full_statement(Codec::EddsaMsig);
+    assert_eq!(Multiproof::preferred_codec(), SIGIL);
+
+    let bytes: Vec<u8> = mp.clone().into();
+    let sigil = Vec::<u8>::from(SIGIL);
+    assert!(
+        bytes.starts_with(sigil.as_slice()),
+        "the wire must start with the evidence sigil"
+    );
+    // the proof-system codec follows the sigil on the wire
+    let codec = Vec::<u8>::from(mp.codec());
+    assert!(
+        bytes[sigil.len()..].starts_with(codec.as_slice()),
+        "the proof-system codec must follow the sigil"
+    );
+
+    let (decoded, rest) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(decoded, mp);
 }

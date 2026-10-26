@@ -4,7 +4,9 @@
 
 use multi_codec::Codec;
 use multi_proof::statement::{canonical_attributes, canonical_statement};
-use multi_proof::transcript::{DOMAIN, PROTOCOL_VERSION, statement_transcript};
+use multi_proof::transcript::{
+    DOMAIN, PROTOCOL_VERSION, STEP_LABELS, statement_steps, statement_transcript,
+};
 use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError};
 use multi_trait::EncodeInto;
 use multi_transcript::{Multitranscript, TranscriptMode};
@@ -73,8 +75,7 @@ fn attr_or<'a>(mp: &'a Multiproof, id: AttrId, empty: &'a [u8]) -> &'a [u8] {
 }
 
 /// derive a 32-byte challenge from a transcript
-fn challenge(mp: &Multiproof, ts: &mut Multitranscript, label: &[u8]) -> [u8; 32] {
-    let _ = mp;
+fn challenge(ts: &mut Multitranscript, label: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     ts.challenge_bytes(label, &mut out).unwrap();
     out
@@ -88,12 +89,12 @@ fn test_deterministic_identical_challenges() {
     let mut a = statement_transcript(&mp).unwrap();
     let mut b = statement_transcript(&mp).unwrap();
     assert_eq!(
-        challenge(&mp, &mut a, b"sign-message"),
-        challenge(&mp, &mut b, b"sign-message")
+        challenge(&mut a, b"sign-message"),
+        challenge(&mut b, b"sign-message")
     );
     assert_eq!(
-        challenge(&mp, &mut a, b"mpcith-seed"),
-        challenge(&mp, &mut b, b"mpcith-seed")
+        challenge(&mut a, b"mpcith-seed"),
+        challenge(&mut b, b"mpcith-seed")
     );
 }
 
@@ -105,8 +106,8 @@ fn test_rebuild_matches_the_documented_order() {
     let mut built = statement_transcript(&mp).unwrap();
     let mut replayed = replay_transcript(&mp);
     assert_eq!(
-        challenge(&mp, &mut built, b"sign-message"),
-        challenge(&mp, &mut replayed, b"sign-message")
+        challenge(&mut built, b"sign-message"),
+        challenge(&mut replayed, b"sign-message")
     );
 }
 
@@ -129,8 +130,8 @@ fn test_freshness_change_diverges() {
     let mut live = statement_transcript(&mp).unwrap();
     let mut old = statement_transcript(&stale).unwrap();
     assert_ne!(
-        challenge(&mp, &mut live, b"sign-message"),
-        challenge(&mp, &mut old, b"sign-message")
+        challenge(&mut live, b"sign-message"),
+        challenge(&mut old, b"sign-message")
     );
 }
 
@@ -286,9 +287,9 @@ fn test_proof_cap_admits_exact_cap() {
         .try_build()
         .unwrap();
     let mut ts = statement_transcript(&mp).unwrap();
-    let a = challenge(&mp, &mut ts, b"sign-message");
+    let a = challenge(&mut ts, b"sign-message");
     let mut ts2 = statement_transcript(&mp).unwrap();
-    let b = challenge(&mp, &mut ts2, b"sign-message");
+    let b = challenge(&mut ts2, b"sign-message");
     assert_eq!(a, b);
 }
 
@@ -307,8 +308,8 @@ fn test_identity_container_stays_outside_the_registry() {
     let mut ts = statement_transcript(&mp).unwrap();
     let mut replay = replay_transcript(&mp);
     assert_eq!(
-        challenge(&mp, &mut ts, b"sign-message"),
-        challenge(&mp, &mut replay, b"sign-message")
+        challenge(&mut ts, b"sign-message"),
+        challenge(&mut replay, b"sign-message")
     );
 }
 
@@ -326,4 +327,95 @@ fn test_fips_safe_codec_membership() {
         // keeps this test compilable in both configurations
         assert_eq!(TranscriptMode::ACTIVE, TranscriptMode::Keccak);
     }
+}
+
+// -- host-visible step order facts
+
+/// The step trace carries the canonical labels in absorb order: fourteen
+/// steps, the domain separator first and the canonical statement last, the
+/// mode step carrying the active mode's wire id, and the replay of the
+/// trace reproducing the built transcript's challenge. The two sponge
+/// modes hold their protocol ids in every build.
+#[test]
+fn test_statement_steps_carry_the_canonical_label_order() {
+    let mp = eddsa_statement();
+    let steps = statement_steps(&mp);
+
+    // fourteen steps over the canonical labels, in absorb order
+    assert_eq!(steps.len(), STEP_LABELS.len());
+    for (step, label) in steps.iter().zip(STEP_LABELS.iter()) {
+        assert_eq!(step.0, *label);
+    }
+    assert_eq!(steps[0].0, STEP_LABELS[0]);
+    assert_eq!(steps.last().unwrap().0, b"statement");
+
+    // the protocol step absorbs the domain separator bytes
+    assert_eq!(steps[0].1.as_slice(), DOMAIN);
+    assert_eq!(DOMAIN, b"wacc-pop");
+
+    // the mode step absorbs the active mode's own wire id
+    assert_eq!(
+        steps[2].1,
+        Vec::from(Varuint(u64::from(TranscriptMode::ACTIVE.as_u8())))
+    );
+    assert_eq!(TranscriptMode::Keccak.as_u8(), 0);
+    assert_eq!(TranscriptMode::Shake256.as_u8(), 1);
+
+    // the replay of the trace derives the built transcript's challenge
+    let mut replay = Multitranscript::new(DOMAIN);
+    for (label, data) in &steps {
+        replay.append_label(label, data);
+    }
+    let built_challenge = challenge(&mut statement_transcript(&mp).unwrap(), b"sign-message");
+    assert_eq!(challenge(&mut replay, b"sign-message"), built_challenge);
+}
+
+/// The step trace is proof-free: statements that differ only in their
+/// proof payload carry identical traces, so the absorb history binds the
+/// proof-free statement.
+#[test]
+fn test_step_trace_is_proof_free() {
+    let base = eddsa_statement();
+    let other = Builder::new(Codec::EddsaMsig)
+        .with_comment(&base.comment)
+        .with_proof_data(&[0xC7u8; 2048])
+        .with_proof_role(0)
+        .with_subject(b"subject-bytes")
+        .with_key_purpose(0)
+        .with_freshness(&[7u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .try_build()
+        .unwrap();
+    assert_ne!(base.attributes, other.attributes);
+    assert_eq!(statement_steps(&base), statement_steps(&other));
+}
+
+/// A tampered step order diverges: a replaced label and a swapped pair of
+/// steps each derive a challenge different from the canonical one, so the
+/// order facts stay bindable.
+#[test]
+fn test_tampered_trace_diverges() {
+    let mp = eddsa_statement();
+    let mut built = statement_transcript(&mp).unwrap();
+    let canonical = challenge(&mut built, b"sign-message");
+
+    // a replaced label moves the absorb history even over equal data
+    let mut renamed = statement_steps(&mp);
+    renamed[7].0 = b"tampered";
+    let mut replay = Multitranscript::new(DOMAIN);
+    for (label, data) in &renamed {
+        replay.append_label(label, data);
+    }
+    assert_ne!(challenge(&mut replay, b"sign-message"), canonical);
+
+    // the labels and data move together: two consecutive steps swapped in
+    // order also diverge
+    let mut swapped = statement_steps(&mp);
+    swapped.swap(6, 7);
+    let mut replay = Multitranscript::new(DOMAIN);
+    for (label, data) in &swapped {
+        replay.append_label(label, data);
+    }
+    assert_ne!(challenge(&mut replay, b"sign-message"), canonical);
 }

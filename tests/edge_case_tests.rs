@@ -316,3 +316,170 @@ fn test_error_send_sync() {
     assert_send::<AttributesError>();
     assert_sync::<AttributesError>();
 }
+
+// -- retired sigils and position attribute value shapes
+
+/// The varint bytes of the two retired sigil codes report their removal
+/// instead of an unknown-code error: the container decoder maps the
+/// `multiproof 0xd01330` statement sigil and the `wacc-script-with-pop
+/// 0xd01331` relay sigil to the named removal variant, whose error kind
+/// stays the container kind.
+#[test]
+fn test_retired_sigils_rejected() {
+    for raw in [0xd0_1330u64, 0xd0_1331] {
+        let mut wire = Vec::from(Varuint(raw));
+        wire.extend_from_slice(&[0x01, 0x02]);
+
+        let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
+            ),
+            "unexpected error for {raw:x}: {err:?}"
+        );
+        assert_eq!(err.kind(), "Multiproof");
+    }
+}
+
+/// the base attribute pairs of a complete authorization statement over the
+/// `eddsa-msig-v1` suite, in canonical order
+fn complete_authorization_pairs() -> Vec<(u8, Vec<u8>)> {
+    vec![
+        (0x00, vec![1, 2, 3]),
+        (0x01, Vec::from(Varuint(0u64))),
+        (0x08, vec![0u8; 32]),
+        (0x09, b"eddsa-msig-v1".to_vec()),
+        (
+            0x0B,
+            Vec::from(Varuint(u64::from(
+                multi_transcript::TranscriptMode::ACTIVE.as_u8(),
+            ))),
+        ),
+    ]
+}
+
+/// a container wire over a complete authorization base plus one attribute
+/// pair of `id` and `value`
+fn wire_with_one_position_pair(id: u8, value: Vec<u8>) -> Vec<u8> {
+    let mut attrs = complete_authorization_pairs();
+    attrs.push((id, value));
+    let mut bytes = crafted_header(Codec::EddsaMsig, &[], attrs.len());
+    for (pair_id, pair_value) in &attrs {
+        bytes.push(*pair_id);
+        bytes.append(&mut Varbytes::new(pair_value.clone()).encode_into());
+    }
+    bytes
+}
+
+/// The position attribute value shapes reject closed at the statement
+/// rules: a sequence number that carries trailing bytes is the named
+/// invalid-attribute error, an overlong varuint never decodes at all and
+/// surfaces as the transparent multiutil error, and a predecessor CID
+/// value that is not a CID is the named invalid-attribute error.
+#[test]
+fn test_position_attribute_value_shapes() {
+    // a seq-no value that is a canonical varuint with a trailing byte
+    let err = Multiproof::try_from(wire_with_one_position_pair(0x0C, vec![0x2A, 0x00]).as_slice())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::SeqNo, _))
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(err.kind(), "Multiproof");
+
+    // a non-minimal varuint does not decode at all and surfaces as the
+    // transparent multiutil error, not the named attribute error
+    let err = Multiproof::try_from(wire_with_one_position_pair(0x10, vec![0x80, 0x00]).as_slice())
+        .unwrap_err();
+    assert_eq!(err.kind(), "Multiutil");
+
+    // a lipmaa value that is not a CID is the named invalid-attribute error
+    let err = Multiproof::try_from(wire_with_one_position_pair(0x0E, vec![0xDE, 0xAD]).as_slice())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::LipmaaCid, _))
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// Zero position values are canonical statement facts: a site-local
+/// container built at the log start carries the zero sequence number, the
+/// zero entry and protocol versions, and the null CID lipmaa link, every
+/// one of them in canonical one-byte wire form, and the container
+/// roundtrips through the wire unchanged.
+#[test]
+fn test_zero_position_values_are_canonical() {
+    let genesis = fixed_cid(b"zero position genesis entry");
+    let prev = fixed_cid(b"zero position previous entry");
+    let built = Builder::new(Codec::Identity)
+        .with_comment("zero position")
+        .with_proof_data(&[0x5Au8; 32])
+        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
+        .with_role_name("site")
+        .with_algorithm_name("zero-position-v1")
+        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_seq_no(0)
+        .with_prev_cid(&prev)
+        .with_lipmaa_cid(&multi_cid::Cid::null())
+        .with_genesis_cid(&genesis)
+        .with_entry_version(0)
+        .with_protocol_version(0)
+        .try_build()
+        .unwrap();
+
+    // the zero values ride the canonical one-byte varuint form
+    assert_eq!(
+        built.attributes.get(&AttrId::SeqNo).unwrap(),
+        &Vec::from(Varuint(0u64))
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::EntryVersion).unwrap(),
+        &Vec::from(Varuint(0u64))
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::ProtocolVersion).unwrap(),
+        &Vec::from(Varuint(0u64))
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::LipmaaCid).unwrap(),
+        &multi_cid::Cid::null().encode_into()
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::GenesisCid).unwrap(),
+        &genesis.encode_into()
+    );
+    assert_eq!(
+        built.attributes.get(&AttrId::PrevCid).unwrap(),
+        &prev.encode_into()
+    );
+
+    // the wire roundtrips the canonical form of the content
+    let bytes: Vec<u8> = built.clone().into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, built);
+    let reencoded: Vec<u8> = decoded.into();
+    assert_eq!(reencoded, bytes);
+}

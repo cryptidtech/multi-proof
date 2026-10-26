@@ -26,15 +26,22 @@
 //! `xeddsa-x25519-v1` role table rejects an authorization-role statement
 //! at the build with `MultiproofError::RoleNotAllowed`.
 //!
+//! The binding negatives pin how a publication evidence binds the proposed
+//! update event through `verify_evidence`: a context attribute that does
+//! not bind the event's key path reports `PathBindingMismatch`, a public
+//! key that does not equal the published key reports `KeyBindingMismatch`,
+//! and a stale event position reports the freshness gate's
+//! `FreshnessMismatch`. The key path also drives script selection: a
+//! delegated prefix entry selects its path, and the canonical
+//! proof-of-possession verifier serves the paths the policy selects
+//! nothing for.
+//!
 //! Every fixture is a fixed seed and deterministic across runs and
 //! machines; the `XEdDSA` signature payload draws fresh nonce randomness per
 //! run, so the round-trip tests pin behavior, not payload bytes.
 
 use multi_codec::Codec;
-#[cfg(not(feature = "compat"))]
-use multi_key::ViewBuilder as MultikeyViewBuilder;
-use multi_key::{Builder as MultikeyBuilder, Multikey};
-#[cfg(not(feature = "compat"))]
+use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::Multiproof;
 use multi_proof::allowlist::{
     COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
@@ -43,15 +50,20 @@ use multi_proof::allowlist::{
 use multi_proof::freshness::PositionContext;
 use multi_proof::registry::{SCHEME_SUITES, SuiteStatus, suite_for_proof_codec};
 use multi_proof::{
-    Builder as StatementBuilder, Error, MultiproofError, ProofRole, SignStateGuard,
-    create_key_publication_pop, verify_key_publication_pop,
+    ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_WASM, Builder as StatementBuilder, Error,
+    MultiproofError, PrefixPolicy, ProofKind, ProofRole, ScriptDescriptor, ScriptRole,
+    ScriptSelector, SignStateGuard, UpdateContext, canonical_script, check_key, check_path,
+    create_key_publication_pop, verify_evidence, verify_key_publication_pop,
 };
 use multi_trait::Null as _;
 use multi_transcript::TranscriptMode;
 
+/// the key path the publication statements of these tests publish into
+const PATH: &str = "key-publication-gate-context";
+
 /// the application context the key-publication statements of these tests
 /// publish into
-const CONTEXT: &[u8] = b"key-publication-gate-context";
+const CONTEXT: &[u8] = PATH.as_bytes();
 
 /// the registered `XEdDSA` suite of these tests
 const XEDDSA_SUITE: &str = "xeddsa-x25519-v1";
@@ -138,6 +150,44 @@ fn ed25519_public_key() -> Multikey {
         .expect("the conv view opens")
         .to_public_key()
         .expect("the public key derives")
+}
+
+/// the canonical `Multikey` wire of the Alice public key the fixture derives
+fn alice_public() -> Vec<u8> {
+    Vec::from(
+        MultikeyViewBuilder::new(&alice_secret())
+            .conv()
+            .build()
+            .expect("the conv view opens")
+            .to_public_key()
+            .expect("the public key derives"),
+    )
+}
+
+/// the proposed-update-event record the binding negatives verify through:
+/// its position values mirror the position fixture and it publishes the
+/// Alice key into this suite's path
+fn update_context() -> UpdateContext {
+    let position = position();
+    UpdateContext {
+        subject: position.subject.clone(),
+        seqno: position.seqno,
+        prev_cid: position.prev_cid.clone(),
+        lipmaa_cid: position.lipmaa_cid.clone(),
+        log_genesis_cid: position.log_genesis_cid.clone(),
+        entry_version: position.entry_version,
+        protocol_version: position.protocol_version,
+        published_key: alice_public(),
+        published_path: PATH.to_string(),
+    }
+}
+
+/// the publication statement of the `XedDSA` suite, over the gate's position
+/// fixture
+fn publication_statement() -> Multiproof {
+    let pop = create_key_publication_pop(&alice_secret(), XEDDSA_SUITE, CONTEXT, &position())
+        .expect("the XEdDSA suite publishes in every build");
+    pop.proof
 }
 
 // -- the predicate in isolation
@@ -450,4 +500,151 @@ fn test_authorization_gate_rejects_xeddsa() {
     };
     assert_eq!(suite, XEDDSA_SUITE);
     assert_eq!(role, ProofRole::Authorization);
+}
+
+// -- the binding negatives through the uniform pipeline
+
+/// A context attribute that does not bind the event's key path rejects with
+/// the exact path-binding error, and `check_path` alone reports the same.
+#[test]
+fn test_a_foreign_key_path_rejects_with_the_path_binding_error() {
+    let proof = publication_statement();
+    let mut update = update_context();
+    update.published_path = "other/published-key-path".to_string();
+
+    let err = verify_evidence(&proof, &update, None)
+        .expect_err("an evidence must not bind a foreign key path");
+    assert_eq!(
+        err.to_string(),
+        "the evidence's context does not bind the key path of the proposed update event"
+    );
+    let Error::Multiproof(MultiproofError::PathBindingMismatch) = err else {
+        panic!("expected PathBindingMismatch, got {err:?}")
+    };
+
+    let err = check_path(&proof, &update).expect_err("the direct path check rejects too");
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::PathBindingMismatch)),
+        "unexpected direct error: {err:?}"
+    );
+}
+
+/// A published key the evidence does not carry rejects with the exact
+/// key-binding error, and `check_key` alone reports the same.
+#[test]
+fn test_a_foreign_published_key_rejects_with_the_key_binding_error() {
+    let proof = publication_statement();
+    let mut update = update_context();
+    update.published_key = Vec::from(x25519_pub(&[0x01u8; 32]));
+
+    let err = verify_evidence(&proof, &update, None)
+        .expect_err("an evidence of one key must not verify against a different published key");
+    assert_eq!(
+        err.to_string(),
+        "the evidence's public key does not equal the key the proposed update event publishes"
+    );
+    let Error::Multiproof(MultiproofError::KeyBindingMismatch) = err else {
+        panic!("expected KeyBindingMismatch, got {err:?}")
+    };
+
+    let err = check_key(&proof, &update).expect_err("the direct key check rejects too");
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::KeyBindingMismatch)),
+        "unexpected direct error: {err:?}"
+    );
+}
+
+/// A stale event position derives a freshness the statement's freshness
+/// attribute can no longer match, and the freshness gate reports it before
+/// any binding check runs.
+#[test]
+fn test_a_stale_position_rejects_with_the_freshness_error() {
+    let proof = publication_statement();
+    let mut update = update_context();
+    update.seqno += 1;
+
+    let err = verify_evidence(&proof, &update, None)
+        .expect_err("an evidence must not verify at a position it did not bind");
+    assert_eq!(
+        err.to_string(),
+        "freshness attribute does not match the position-derived freshness"
+    );
+    let Error::Multiproof(MultiproofError::FreshnessMismatch) = err else {
+        panic!("expected FreshnessMismatch, got {err:?}")
+    };
+
+    // only the freshness moved: at the fresh position the same record binds
+    let mut fresh = update_context();
+    fresh.published_key = update.published_key;
+    fresh.published_path = update.published_path;
+    check_path(&proof, &fresh).expect("the same statement binds at the fresh position");
+}
+
+// -- the key path drives the script selection
+
+/// the delegated entry of the publication policy: the path this suite
+/// publishes into selects the delegated script
+fn publication_policy() -> PrefixPolicy {
+    PrefixPolicy::new().with_prefix(
+        PATH,
+        ScriptDescriptor {
+            component: b"delegated publication script".to_vec(),
+            digest: [0x7Eu8; 32],
+        },
+    )
+}
+
+/// the canonical proof-of-possession verifier descriptor: the committed
+/// artifact's bytes and its active pin digest
+fn canonical_pop_verifier() -> ScriptDescriptor {
+    canonical_script(ScriptRole::Verifier, ProofKind::ProofOfPossession).descriptor()
+}
+
+/// The publication path's delegated entry selects its own script for the
+/// path and every path below it, and the consult dispatches through the
+/// trait interface the runtime drives.
+#[test]
+fn test_the_publication_path_selects_the_delegated_script() {
+    let policy = publication_policy();
+    let selector: &dyn ScriptSelector = &policy;
+
+    let delegated = selector.select(PATH).expect("the delegated prefix selects");
+    assert_eq!(
+        delegated.component,
+        b"delegated publication script".to_vec()
+    );
+    assert_ne!(
+        delegated.digest,
+        canonical_pop_verifier().digest,
+        "the delegated entry must not inherit the canonical pin"
+    );
+    // a path below the delegated prefix rides it
+    let below = policy.select(&format!("{PATH}/extra"));
+    assert_eq!(
+        below.map(|descriptor| descriptor.component),
+        Some(b"delegated publication script".to_vec())
+    );
+}
+
+/// Every path the policy selects nothing for falls back to the canonical
+/// proof-of-possession verifier, whose descriptor pins the committed
+/// artifact bytes and the active digest constant.
+#[test]
+fn test_the_other_paths_select_the_canonical_verifier() {
+    let policy = publication_policy();
+    let canonical = canonical_pop_verifier();
+
+    let selected = policy
+        .select("unmanaged/path")
+        .unwrap_or_else(|| canonical.clone());
+    assert_eq!(selected.component, Vec::from(ARE_BELONG_TO_US_WASM));
+    assert_eq!(selected.digest, ARE_BELONG_TO_US_HASH);
+
+    // the delegated path never falls back
+    assert!(policy.select(PATH).is_some());
+
+    // the empty policy selects nothing for every key path
+    for path in [PATH, "unmanaged/path"] {
+        assert!(PrefixPolicy::new().select(path).is_none());
+    }
 }

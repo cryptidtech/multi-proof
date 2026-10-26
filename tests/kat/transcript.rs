@@ -15,8 +15,28 @@
 //! checks only its own table, and the challenge vectors of the two tables
 //! differ by design, which is the mode-binding property the statement rules
 //! enforce.
+//!
+//! Every committed constant of the active table sits between a
+//! `// KAT-REGEN-BEGIN <label>` and a `// KAT-REGEN-END <label>` comment,
+//! so the tables support an env-gated regeneration:
+//! `MULTIPROOF_KAT_REGEN=1 cargo test --test transcript_kat --
+//! --nocapture` splices the `mode0-` spans of the legacy Keccak duplex
+//! table (the default and `compat` builds compile that table), and
+//! `MULTIPROOF_KAT_REGEN=1 cargo test --test transcript_kat --features
+//! fips -- --nocapture` splices the `mode1-` spans of the SHAKE256 table
+//! (the `fips` and `fips`+`compat` builds compile that table). The
+//! attribute blocks and
+//! statement wires derive from the fixed statement builders of this file,
+//! so all four challenge and framing constants recompute with them; the
+//! recomputation reads those builder inputs and nothing else, with no
+//! randomness and no wire of a randomized signer involved. A build whose
+//! table already matches writes nothing and produces an empty diff.
+//! `MODE_ID` is a committed input column the tests pin, so it carries no
+//! marker span. The inactive table keeps its committed bytes behind its
+//! `cfg` gate untouched by a run of the other mode.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use multi_codec::Codec;
 use multi_proof::statement::{ATTRS_FRAMING, canonical_attributes, canonical_statement};
@@ -25,6 +45,11 @@ use multi_proof::{AttrId, Builder, Multiproof, ROLE_SITE_LOCAL_BASE};
 use multi_transcript::{Multitranscript, TranscriptMode};
 use multi_util::{CodecInfo, Varuint};
 
+mod kat_regen;
+
+/// the source file this target splices through [`regen_table`]
+const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kat/transcript.rs");
+
 /// the committed vectors of the default build: the legacy Keccak duplex
 #[cfg(not(feature = "fips"))]
 mod kat {
@@ -32,25 +57,41 @@ mod kat {
     /// the sponge mode id this table pins
     pub const MODE_ID: u8 = 0;
     /// canonical attribute block of the eddsa authorization statement
+    // KAT-REGEN-BEGIN mode0-eddsa-attrs
     pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
+    // KAT-REGEN-END mode0-eddsa-attrs
     /// canonical statement of the eddsa authorization statement
+    // KAT-REGEN-BEGIN mode0-eddsa-stmt
     pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
+    // KAT-REGEN-END mode0-eddsa-stmt
     /// challenge of the eddsa statement under the sign-message label
+    // KAT-REGEN-BEGIN mode0-eddsa-ch-sign-message
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
         "b0f90bc250a74d402bd7bdff0814480ea18a5b10f8349f0c088fea077e1d8d0a";
+    // KAT-REGEN-END mode0-eddsa-ch-sign-message
     /// challenge of the eddsa statement under the mpcith-seed label
+    // KAT-REGEN-BEGIN mode0-eddsa-ch-mpcith-seed
     pub const EDDSA_CH_MPCITH_SEED: &str =
         "f5eb4316143d09db753da75e257c5eebc95adb1212f4296f161357358526cd6d";
+    // KAT-REGEN-END mode0-eddsa-ch-mpcith-seed
     /// canonical attribute block of the site-local key-publication statement
+    // KAT-REGEN-BEGIN mode0-site-attrs
     pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0100";
+    // KAT-REGEN-END mode0-site-attrs
     /// canonical statement of the site-local key-publication statement
+    // KAT-REGEN-BEGIN mode0-site-stmt
     pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0100";
+    // KAT-REGEN-END mode0-site-stmt
     /// challenge of the site-local statement under the sign-message label
+    // KAT-REGEN-BEGIN mode0-site-ch-sign-message
     pub const SITE_CH_SIGN_MESSAGE: &str =
         "b2d8c792826e625918e911571563c1b897af95df8a2aa93817f705f59728ffe0";
+    // KAT-REGEN-END mode0-site-ch-sign-message
     /// challenge of the site-local statement under the mpcith-seed label
+    // KAT-REGEN-BEGIN mode0-site-ch-mpcith-seed
     pub const SITE_CH_MPCITH_SEED: &str =
         "18ad65ef4ab98e7b80b3409c4fde553fd74086e28203861cc6f2546e8957b721";
+    // KAT-REGEN-END mode0-site-ch-mpcith-seed
 }
 
 #[cfg(feature = "fips")]
@@ -59,25 +100,41 @@ mod kat {
     /// the sponge mode id this table pins
     pub const MODE_ID: u8 = 1;
     /// canonical attribute block of the eddsa authorization statement
+    // KAT-REGEN-BEGIN mode1-eddsa-attrs
     pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
+    // KAT-REGEN-END mode1-eddsa-attrs
     /// canonical statement of the eddsa authorization statement
+    // KAT-REGEN-BEGIN mode1-eddsa-stmt
     pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
+    // KAT-REGEN-END mode1-eddsa-stmt
     /// challenge of the eddsa statement under the sign-message label
+    // KAT-REGEN-BEGIN mode1-eddsa-ch-sign-message
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
         "ed2d39e8f7e56e04b5dec204fe042e4d6dba7237599e96563350d60dd6f94dc0";
+    // KAT-REGEN-END mode1-eddsa-ch-sign-message
     /// challenge of the eddsa statement under the mpcith-seed label
+    // KAT-REGEN-BEGIN mode1-eddsa-ch-mpcith-seed
     pub const EDDSA_CH_MPCITH_SEED: &str =
         "897bb729f23e4cb453b793d995bc7ec5c1253c91ce7479f53e4015b210332ebb";
+    // KAT-REGEN-END mode1-eddsa-ch-mpcith-seed
     /// canonical attribute block of the site-local key-publication statement
+    // KAT-REGEN-BEGIN mode1-site-attrs
     pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0101";
+    // KAT-REGEN-END mode1-site-attrs
     /// canonical statement of the site-local key-publication statement
+    // KAT-REGEN-BEGIN mode1-site-stmt
     pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0101";
+    // KAT-REGEN-END mode1-site-stmt
     /// challenge of the site-local statement under the sign-message label
+    // KAT-REGEN-BEGIN mode1-site-ch-sign-message
     pub const SITE_CH_SIGN_MESSAGE: &str =
         "ce4a1785159e08a4a368c61a959adb7ff9fb2a21515dc926e8299a5ed087c8f9";
+    // KAT-REGEN-END mode1-site-ch-sign-message
     /// challenge of the site-local statement under the mpcith-seed label
+    // KAT-REGEN-BEGIN mode1-site-ch-mpcith-seed
     pub const SITE_CH_MPCITH_SEED: &str =
         "8b6a43fa3f5a9965bc04c3f329c8f02981767e97c55a21ba764fc90b9c57d43c";
+    // KAT-REGEN-END mode1-site-ch-mpcith-seed
 }
 
 /// the fixed eddsa authorization statement of the vectors
@@ -122,9 +179,88 @@ fn challenge(mp: &Multiproof, label: &[u8]) -> String {
     hex(&out)
 }
 
+/// the label prefix of the mode table this build compiles
+///
+/// The default build pins the legacy Keccak duplex table (`mode0-` labels)
+/// and the `fips` build pins the SHAKE256 duplex table (`mode1-` labels).
+const fn mode_prefix() -> &'static str {
+    if cfg!(feature = "fips") {
+        "mode1-"
+    } else {
+        "mode0-"
+    }
+}
+
+/// one const span in the shape a string longer than the format width
+/// keeps: the assignment and the value stay on the same line, which
+/// rustfmt cannot break across lines
+fn one_line_const(name: &str, value: &str) -> String {
+    format!("    pub const {name}: &str = \"{value}\";\n")
+}
+
+/// one const span in the shape a short string keeps: the assignment
+/// exceeds the format width only with the value inline, so rustfmt keeps
+/// the value on the following line
+fn split_line_const(name: &str, value: &str) -> String {
+    format!("    pub const {name}: &str =\n        \"{value}\";\n")
+}
+
+/// the regeneration run of the active table
+///
+/// Every marked span recomputes from the two fixed statement builders of
+/// this file, so a run reads committed inputs alone: the fixed seed and
+/// label columns of the builders derive the attribute blocks, the
+/// statement wires, and both challenge labels. A run of the other mode
+/// leaves the inactive table untouched, because the prefix selects only
+/// the spans of the table this build compiles.
+fn regen_table() {
+    let prefix = mode_prefix();
+    let eddsa = eddsa_statement();
+    let site = site_local_statement();
+    let blocks = [
+        (
+            "eddsa-attrs",
+            one_line_const("EDDSA_ATTRS", &hex(&canonical_attributes(&eddsa))),
+        ),
+        (
+            "eddsa-stmt",
+            one_line_const("EDDSA_STMT", &hex(&canonical_statement(&eddsa))),
+        ),
+        (
+            "eddsa-ch-sign-message",
+            split_line_const("EDDSA_CH_SIGN_MESSAGE", &challenge(&eddsa, b"sign-message")),
+        ),
+        (
+            "eddsa-ch-mpcith-seed",
+            split_line_const("EDDSA_CH_MPCITH_SEED", &challenge(&eddsa, b"mpcith-seed")),
+        ),
+        (
+            "site-attrs",
+            one_line_const("SITE_ATTRS", &hex(&canonical_attributes(&site))),
+        ),
+        (
+            "site-stmt",
+            one_line_const("SITE_STMT", &hex(&canonical_statement(&site))),
+        ),
+        (
+            "site-ch-sign-message",
+            split_line_const("SITE_CH_SIGN_MESSAGE", &challenge(&site, b"sign-message")),
+        ),
+        (
+            "site-ch-mpcith-seed",
+            split_line_const("SITE_CH_MPCITH_SEED", &challenge(&site, b"mpcith-seed")),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, content)| (format!("{prefix}{label}"), content))
+    .collect::<Vec<_>>();
+    kat_regen::splice_all(Path::new(SOURCE), &blocks);
+}
+
 /// a challenge does not move when only the statement's proof data changes
 #[test]
 fn test_proof_data_never_moves_a_challenge() {
+    kat_regen::maybe_regen(regen_table);
     let base = Builder::new(Codec::EddsaMsig)
         .with_comment("transcript known-answer vector")
         .with_proof_data(&[0x42u8; 64])
@@ -170,12 +306,14 @@ fn test_proof_data_never_moves_a_challenge() {
 
 #[test]
 fn test_mode_id_matches_the_committed_table() {
+    kat_regen::maybe_regen(regen_table);
     // the vectors pin the sponge mode of this configuration
     assert_eq!(TranscriptMode::ACTIVE.as_u8(), kat::MODE_ID);
 }
 
 #[test]
 fn test_eddsa_statement_matches_the_committed_vectors() {
+    kat_regen::maybe_regen(regen_table);
     let mp = eddsa_statement();
     assert_eq!(hex(&canonical_attributes(&mp)), kat::EDDSA_ATTRS);
     assert_eq!(hex(&canonical_statement(&mp)), kat::EDDSA_STMT);
@@ -194,6 +332,7 @@ fn test_eddsa_statement_matches_the_committed_vectors() {
 
 #[test]
 fn test_site_local_statement_matches_the_committed_vectors() {
+    kat_regen::maybe_regen(regen_table);
     let mp = site_local_statement();
     assert_eq!(hex(&canonical_attributes(&mp)), kat::SITE_ATTRS);
     assert_eq!(hex(&canonical_statement(&mp)), kat::SITE_STMT);
@@ -246,6 +385,7 @@ fn attr_of<'a>(mp: &'a Multiproof, id: AttrId, empty: &'a [u8]) -> &'a [u8] {
 
 #[test]
 fn test_documented_absorb_order_replays_the_committed_challenges() {
+    kat_regen::maybe_regen(regen_table);
     let eddsa = eddsa_statement();
     let site = site_local_statement();
 

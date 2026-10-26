@@ -26,8 +26,8 @@ use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyVie
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
     AttrId, Builder as StatementBuilder, Error, Multiproof, MultiproofError, ProofRole,
-    SignStateGuard, create_authorization_pop, create_key_publication_pop, transcript,
-    verify_key_publication_pop, xeddsa,
+    SignStateGuard, UpdateContext, check_key, check_path, create_authorization_pop,
+    create_key_publication_pop, transcript, verify_evidence, verify_key_publication_pop, xeddsa,
 };
 use multi_sig::{Builder as MultisigBuilder, Multisig, ViewBuilder as MultisigViewBuilder};
 use multi_trait::{Null as _, TryDecodeFrom};
@@ -580,5 +580,182 @@ fn test_oversize_proof_rejects() {
             })
         ),
         "expected ProofTooLarge, got {err:?}"
+    );
+}
+
+// -- the uniform pipeline over the proposed update event
+
+/// the fixed update record of the pipeline tests: the position values of
+/// `position` and the key `published_key` the event publishes, over the
+/// context path
+fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateContext {
+    UpdateContext {
+        subject: position.subject.clone(),
+        seqno: position.seqno,
+        prev_cid: position.prev_cid.clone(),
+        lipmaa_cid: position.lipmaa_cid.clone(),
+        log_genesis_cid: position.log_genesis_cid.clone(),
+        entry_version: position.entry_version,
+        protocol_version: position.protocol_version,
+        published_key: published_key.to_vec(),
+        published_path: std::str::from_utf8(CONTEXT)
+            .expect("the publication context is a key path")
+            .to_owned(),
+    }
+}
+
+/// the canonical wire of the statement's public-key attribute, the key the
+/// event must publish for the binding to close
+fn published_key_of(mp: &Multiproof) -> Vec<u8> {
+    mp.attributes
+        .get(&AttrId::PublicKey)
+        .cloned()
+        .expect("a key-publication statement carries its public key")
+}
+
+/// The pipeline accepts the publication: the statement's context attr binds
+/// the record's key path, the direct binding checks pass, and the uniform
+/// entry verifies the statement with and without the stateful-key guard.
+#[test]
+fn test_evidence_pipeline_accepts_the_publication() {
+    let position = position();
+    let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position)
+        .expect("the key-publication prover succeeds");
+    let update = update_record(&position, &published_key_of(&pop.proof));
+
+    // the record's key path is the publication context the statement names
+    let context = pop.proof.attributes.get(&AttrId::Context).unwrap();
+    assert_eq!(context.as_slice(), CONTEXT);
+
+    // the binding checks close on their own
+    check_path(&pop.proof, &update).unwrap();
+    check_key(&pop.proof, &update).unwrap();
+
+    // the uniform entry verifies the statement
+    let mut guard = SignStateGuard::new();
+    verify_evidence(&pop.proof, &update, Some(&mut guard)).unwrap();
+    verify_evidence(&pop.proof, &update, None).unwrap();
+}
+
+/// The pipeline binding checks reject the foreign values: a record that
+/// publishes a foreign X25519 key misses the key binding, and a record
+/// that modifies another key path misses the path binding.
+#[test]
+fn test_evidence_pipeline_binding_rejections() {
+    let position = position();
+    let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position)
+        .expect("the key-publication prover succeeds");
+
+    // a foreign publishable key of another value misses the binding
+    let foreign_key = MultikeyBuilder::new(Codec::X25519Pub)
+        .with_key_bytes(&[0x0Bu8; 32])
+        .try_build()
+        .unwrap();
+    let update = update_record(&position, &Vec::from(foreign_key));
+    let binding_err = check_key(&pop.proof, &update).unwrap_err();
+    assert!(
+        matches!(
+            binding_err,
+            Error::Multiproof(MultiproofError::KeyBindingMismatch)
+        ),
+        "expected KeyBindingMismatch, got {binding_err:?}"
+    );
+    let pipeline_err = verify_evidence(&pop.proof, &update, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::KeyBindingMismatch)
+        ),
+        "expected KeyBindingMismatch, got {pipeline_err:?}"
+    );
+
+    // a record that modifies another key path misses the path binding
+    let mut moved = update_record(&position, &published_key_of(&pop.proof));
+    moved.published_path = "another/path".to_owned();
+    let binding_err = check_path(&pop.proof, &moved).unwrap_err();
+    assert!(
+        matches!(
+            binding_err,
+            Error::Multiproof(MultiproofError::PathBindingMismatch)
+        ),
+        "expected PathBindingMismatch, got {binding_err:?}"
+    );
+    let pipeline_err = verify_evidence(&pop.proof, &moved, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::PathBindingMismatch)
+        ),
+        "expected PathBindingMismatch, got {pipeline_err:?}"
+    );
+}
+
+/// an `Ed25519` key still rejects the `XEdDSA` pairing through both entries:
+/// the prover fails closed at the family pairing, and a statement that
+/// carries an `Ed25519` key with a canonical `XEdDSA` payload rejects at the
+/// family pairing through the legacy entry and the uniform pipeline
+///
+/// The statement fixture is a compat-gated case because the legacy verifier
+/// consults the publication gate before the family pairing, and the gate
+/// admits the `Ed25519` codec only under the `compat` feature; the `XEdDSA`
+/// statement codec itself is authorized in every build.
+#[cfg(feature = "compat")]
+#[test]
+fn test_compat_ed25519_key_still_rejects_the_family_pairing() {
+    let position = position();
+    let ed = fixed_secret(Codec::Ed25519Priv, &[0x42u8; 32]);
+    let err = create_key_publication_pop(&ed, SUITE, CONTEXT, &position)
+        .expect_err("an Ed25519 secret rejects at the XEdDSA prover");
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::CodecMismatch {
+                statement: Codec::XeddsaMsig,
+                signature: Codec::Ed25519Pub,
+            })
+        ),
+        "expected CodecMismatch, got {err:?}"
+    );
+
+    // a statement whose key algorithm and key are Ed25519 but whose
+    // coordinate material lifts cleanly binds the proposed event through
+    // the key rules, and the family pairing rule is the rejection surface
+    // behind both entry points
+    let key = MultikeyBuilder::new(Codec::Ed25519Pub)
+        .with_key_bytes(&ALICE_U)
+        .try_build()
+        .expect("the Ed25519 key builds");
+    let payload = MultisigBuilder::new(Codec::XeddsaMsig)
+        .with_signature_bytes(&[0u8; 64])
+        .try_build()
+        .expect("the placeholder signature builds");
+    let statement = xeddsa_statement_with_payload(&key, &Vec::from(payload));
+
+    let err = verify_key_publication_pop(&statement, &position, None)
+        .expect_err("an XEdDSA statement over an Ed25519 key rejects");
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::CodecMismatch {
+                statement: Codec::XeddsaMsig,
+                signature: Codec::Ed25519Pub,
+            })
+        ),
+        "expected CodecMismatch, got {err:?}"
+    );
+
+    // the uniform pipeline runs the same pairing rule behind its bindings
+    let update = update_record(&position, &Vec::from(key));
+    let err = verify_evidence(&statement, &update, None)
+        .expect_err("an XEdDSA statement over an Ed25519 key rejects");
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::CodecMismatch {
+                statement: Codec::XeddsaMsig,
+                signature: Codec::Ed25519Pub,
+            })
+        ),
+        "expected CodecMismatch, got {err:?}"
     );
 }

@@ -7,8 +7,12 @@
 //! other way around: statement ids in the reserved band never build.
 
 use multi_codec::Codec;
-use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError, SIGIL, transcript, xeddsa};
-use multi_trait::TryDecodeFrom;
+use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
+use multi_proof::{
+    AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, SIGIL, UpdateContext,
+    sign_message_challenge, transcript, verify_evidence, xeddsa,
+};
+use multi_trait::{EncodeInto as _, Null as _, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 use proptest::prelude::*;
@@ -19,7 +23,7 @@ use std::sync::OnceLock;
 const SITE_LOCAL_ID: u64 = 1 << 32;
 
 /// the attribute fact count of the ordering property statement
-const ORDERING_FACTS: usize = 8;
+const ORDERING_FACTS: usize = 14;
 
 /// the Montgomery prime `p = 2^255 - 19`, little-endian: a `u` coordinate
 /// at or above this value is not a canonical encoding
@@ -109,6 +113,46 @@ fn x25519_pub_multikey() -> Vec<u8> {
     x25519_key(&[0x42u8; 32])
 }
 
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// the three fixed CIDs the properties draw the position attributes from:
+/// the null CID and two real entry CIDs
+fn fixture_cids() -> &'static [multi_cid::Cid] {
+    static CIDS: OnceLock<[multi_cid::Cid; 3]> = OnceLock::new();
+    CIDS.get_or_init(|| {
+        [
+            multi_cid::Cid::null(),
+            fixed_cid(b"proptest genesis entry"),
+            fixed_cid(b"proptest previous entry"),
+        ]
+    })
+}
+
+/// a CID drawn from the three fixture CIDs
+fn cid_choice() -> impl Strategy<Value = multi_cid::Cid> {
+    prop::sample::select(fixture_cids().to_vec())
+}
+
+/// key paths of at most 48 bytes: the delegated entries and update records
+/// key on them
+fn key_path_strategy() -> impl Strategy<Value = String> {
+    proptest::string::string_regex("[a-z0-9/.-]{1,48}").expect("valid key-path regex")
+}
+
 /// the attribute facts of a complete authorization statement in a fixed
 /// reference order: the ordering properties permute the construction order
 /// of exactly this set
@@ -130,6 +174,19 @@ fn statement_facts(
             AttrId::TranscriptMode,
             Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8())),
         ),
+        // the six position attributes the binding checks compare
+        (AttrId::SeqNo, Vec::from(Varuint(7u64))),
+        (
+            AttrId::PrevCid,
+            fixed_cid(b"proptest previous entry").encode_into(),
+        ),
+        (AttrId::LipmaaCid, multi_cid::Cid::null().encode_into()),
+        (
+            AttrId::GenesisCid,
+            fixed_cid(b"proptest genesis entry").encode_into(),
+        ),
+        (AttrId::EntryVersion, Vec::from(Varuint(1u64))),
+        (AttrId::ProtocolVersion, Vec::from(Varuint(1u64))),
     ]
 }
 
@@ -242,6 +299,14 @@ proptest! {
         algorithm_name in short_lowers(),
         key_pair in key_pair_option(),
         (subject, context, purpose) in extras(),
+        positions in prop::option::of((
+            0u64..4,
+            cid_choice(),
+            cid_choice(),
+            cid_choice(),
+            0u64..4,
+            0u64..4,
+        )),
     ) {
         // a site-local role keeps the role-name pairing legal for any name
         let mut builder = Builder::new(codec)
@@ -267,6 +332,15 @@ proptest! {
         }
         if let Some(purpose) = purpose {
             builder = builder.with_key_purpose(purpose);
+        }
+        if let Some((seqno, prev, lipmaa, genesis, entry_version, protocol_version)) = positions {
+            builder = builder
+                .with_seq_no(seqno)
+                .with_prev_cid(&prev)
+                .with_lipmaa_cid(&lipmaa)
+                .with_genesis_cid(&genesis)
+                .with_entry_version(entry_version)
+                .with_protocol_version(protocol_version);
         }
         if let Some((key_codec, key)) = key_pair {
             builder = builder.with_key_algorithm(key_codec).with_public_key(key);
@@ -338,6 +412,22 @@ proptest! {
             let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
             prop_assert!(remaining.is_empty());
             prop_assert_eq!(&decoded, &mp);
+
+            // the proof-role attribute reads back through the kind table:
+            // raw id 0 is the authorization kind, and a site-local id has
+            // no kind
+            if id == 0 {
+                prop_assert_eq!(decoded.kind().unwrap(), ProofKind::Authorization);
+            } else {
+                let err = decoded.kind().unwrap_err();
+                prop_assert!(
+                    matches!(
+                        err,
+                        Error::Multiproof(MultiproofError::UnknownKind(found)) if found == id
+                    ),
+                    "unexpected kind error: {err:?}"
+                );
+            }
         } else if id == 1 {
             // the key-publication role is statement-complete only with its
             // key attributes; the first absent mandatory attribute names
@@ -347,6 +437,26 @@ proptest! {
                 err,
                 Error::Multiproof(MultiproofError::MissingAttribute(AttrId::KeyAlgorithm))
             ), "unexpected error: {err:?}");
+
+            // complete with its key facts, the statement builds and the
+            // kind reads back as the proof-of-possession kind
+            let mp = Builder::new(Codec::EddsaMsig)
+                .with_proof_data(b"proof payload")
+                .with_proof_role(id)
+                .with_freshness(&[0u8; 32])
+                .with_key_algorithm(Codec::Ed25519Pub)
+                .with_public_key(ed25519_pub_multikey())
+                .with_subject(b"proptest subject")
+                .with_context(b"proptest context")
+                .with_scheme_suite("eddsa-msig-v1")
+                .with_transcript_mode(TranscriptMode::ACTIVE)
+                .try_build()
+                .unwrap();
+            prop_assert_eq!(mp.kind().unwrap(), ProofKind::ProofOfPossession);
+            let bytes: Vec<u8> = mp.into();
+            let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+            prop_assert!(remaining.is_empty());
+            prop_assert_eq!(decoded.kind().unwrap(), ProofKind::ProofOfPossession);
         } else {
             // ids in 2..SITE_LOCAL_ID are reserved
             let err = builder.try_build().unwrap_err();
@@ -567,6 +677,208 @@ proptest! {
         let challenge = first.unwrap();
         let again = xeddsa::sign_message(&mp).unwrap();
         prop_assert_eq!(challenge, again);
+    }
+}
+
+/// whether an error is one of the binding or freshness checks the uniform
+/// pipeline walks before the proof check
+const fn is_gate_error(err: &Error) -> bool {
+    use Error::Multiproof;
+    matches!(
+        err,
+        Multiproof(
+            MultiproofError::FreshnessMismatch
+                | MultiproofError::PositionAttributeMismatch(_)
+                | MultiproofError::PathBindingMismatch
+                | MultiproofError::KeyBindingMismatch
+                | MultiproofError::MissingPositionAttribute(_)
+        )
+    )
+}
+
+// Property: a generated authorization evidence walks the binding gate
+// clean. The statement carries the generated position values and the
+// freshness the position derives, and the update record carries the same
+// values, so the freshness, path, and key binding checks all pass and the
+// pipeline's only failure is the proof check over the placeholder payload.
+proptest! {
+    #[test]
+    fn test_generated_positions_walk_the_binding_gate(
+        payload in proof_payload(),
+        seqno in 0u64..4,
+        prev_cid in cid_choice(),
+        lipmaa_cid in cid_choice(),
+        genesis_cid in cid_choice(),
+        entry_version in 0u64..4,
+        protocol_version in 0u64..4,
+        subject in attribute_bytes(),
+        key_path in key_path_strategy(),
+    ) {
+        let update = UpdateContext {
+            subject: subject.clone(),
+            seqno,
+            prev_cid: prev_cid.clone(),
+            lipmaa_cid: lipmaa_cid.clone(),
+            log_genesis_cid: genesis_cid.clone(),
+            entry_version,
+            protocol_version,
+            published_key: x25519_key(&[0x13u8; 32]),
+            published_path: key_path,
+        };
+        let freshness = update.derived_freshness().unwrap();
+
+        // the statement binds the record through every carried fact
+        let mp = Builder::new(Codec::EddsaMsig)
+            .with_proof_data(&payload)
+            .with_proof_role(ProofKind::Authorization.id())
+            .with_key_algorithm(Codec::Ed25519Pub)
+            .with_public_key(ed25519_pub_multikey())
+            .with_key_purpose(0)
+            .with_subject(&subject)
+            .with_freshness(&freshness)
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_seq_no(seqno)
+            .with_prev_cid(&prev_cid)
+            .with_lipmaa_cid(&lipmaa_cid)
+            .with_genesis_cid(&genesis_cid)
+            .with_entry_version(entry_version)
+            .with_protocol_version(protocol_version)
+            .try_build()
+            .unwrap();
+
+        // the gate walks clean: the only failure is the proof check
+        let err = verify_evidence(&mp, &update, None)
+            .expect_err("a placeholder payload must not verify");
+        prop_assert!(
+            !is_gate_error(&err),
+            "the binding gate must walk clean: {err:?}"
+        );
+
+        // the decoded wire form walks the same gate
+        let bytes: Vec<u8> = mp.into();
+        let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+        prop_assert!(remaining.is_empty());
+        let err = verify_evidence(&decoded, &update, None)
+            .expect_err("a placeholder payload must not verify decoded either");
+        prop_assert!(
+            !is_gate_error(&err),
+            "the decoded container must walk the same gate: {err:?}"
+        );
+    }
+}
+
+/// the fixed ML-DSA-65 signing fixture the pipeline property signs with:
+/// the canonical secret key, the public key's `Multikey` wire form, and the
+/// key codec the wire derives
+fn ml_dsa_65_fixture() -> &'static (Multikey, Vec<u8>, Codec) {
+    static KEYPAIR: OnceLock<(Multikey, Vec<u8>, Codec)> = OnceLock::new();
+    KEYPAIR.get_or_init(|| {
+        let secret = MultikeyBuilder::new(Codec::MlDsa65Priv)
+            .with_key_bytes(&[0x07u8; 32])
+            .try_build()
+            .expect("the ML-DSA-65 seed builds");
+        let public = MultikeyViewBuilder::new(&secret)
+            .conv()
+            .build()
+            .expect("the conv view opens")
+            .to_public_key()
+            .expect("the public key derives");
+        let key_codec = public.codec();
+        (secret, Vec::from(public), key_codec)
+    })
+}
+
+// Property: a complete ML-DSA-65 evidence of either kind, signed by hand
+// over its own position attributes, verifies through the uniform pipeline
+// on its decoded wire form. The prover's placeholders never carry the
+// position attributes, so this property exercises the pipeline from the
+// attribute-complete shape: the statement derives its challenge from the
+// position-carrying skeleton, the signature replaces the placeholder
+// payload without moving any absorb history, and the decoded evidence
+// verifies against the record its position values mirror.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+    #[test]
+    fn test_generated_evidence_verifies_through_the_pipeline(
+        kind in prop::sample::select(vec![
+            ProofKind::Authorization,
+            ProofKind::ProofOfPossession,
+        ]),
+        seqno in 0u64..4,
+        prev_cid in cid_choice(),
+        lipmaa_cid in cid_choice(),
+        genesis_cid in cid_choice(),
+        entry_version in 0u64..4,
+        protocol_version in 0u64..4,
+        subject in attribute_bytes(),
+        key_path in key_path_strategy(),
+    ) {
+        let (secret, public_wire, key_codec) = ml_dsa_65_fixture();
+
+        let update = UpdateContext {
+            subject: subject.clone(),
+            seqno,
+            prev_cid: prev_cid.clone(),
+            lipmaa_cid: lipmaa_cid.clone(),
+            log_genesis_cid: genesis_cid.clone(),
+            entry_version,
+            protocol_version,
+            published_key: public_wire.clone(),
+            published_path: key_path.clone(),
+        };
+
+        // the skeleton: every fact of the final statement, the position
+        // attributes included, with a placeholder proof payload standing in
+        // for the signature
+        let mut builder = Builder::new(Codec::MlDsa65Msig)
+            .with_proof_data(&[0u8; 1])
+            .with_proof_role(kind.id())
+            .with_key_algorithm(*key_codec)
+            .with_public_key(public_wire)
+            .with_subject(&subject)
+            .with_freshness(&update.derived_freshness().unwrap())
+            .with_scheme_suite("ml-dsa-65-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_seq_no(seqno)
+            .with_prev_cid(&prev_cid)
+            .with_lipmaa_cid(&lipmaa_cid)
+            .with_genesis_cid(&genesis_cid)
+            .with_entry_version(entry_version)
+            .with_protocol_version(protocol_version);
+        builder = match kind {
+            // the authorization kind names the key purpose and carries no
+            // published key path; the proof-of-possession kind is the other
+            // way around
+            ProofKind::Authorization => builder.with_key_purpose(0),
+            ProofKind::ProofOfPossession => builder.with_context(key_path.as_bytes()),
+        };
+        let placeholder = builder.try_build().unwrap();
+
+        // the signing challenge derives over the placeholder statement
+        let mut ts = transcript::statement_transcript(&placeholder).unwrap();
+        let challenge = sign_message_challenge(&placeholder, &mut ts).unwrap();
+
+        // the signature replaces the placeholder payload through the
+        // statement view, which revalidates the full rule set
+        let signer = MultikeyViewBuilder::new(secret).sign().build().unwrap();
+        let signed = signer.sign(&challenge, false, None).unwrap();
+        let statement = multi_proof::ViewBuilder::new(&placeholder)
+            .statement()
+            .build()
+            .unwrap()
+            .set_attribute(AttrId::ProofData, &Vec::from(signed))
+            .unwrap();
+        prop_assert_eq!(statement.kind().unwrap(), kind);
+
+        // the wire form carries the signed evidence into the pipeline
+        let bytes: Vec<u8> = statement.clone().into();
+        let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
+        prop_assert!(remaining.is_empty());
+        prop_assert_eq!(&decoded, &statement);
+
+        verify_evidence(&decoded, &update, None)
+            .expect("the generated evidence verifies through the pipeline");
     }
 }
 

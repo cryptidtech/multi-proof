@@ -1,1008 +1,1403 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end harness of the committed `all-your-base` relay component.
+//! The four canonical script components under a wasmtime harness
 //!
-//! The harness instantiates the committed bytes through wasmtime, supplies
-//! every `pop` host import of `wit/pop.wit`, and delegates them to the
-//! native prover and verifier APIs. The relay exports round trip a
-//! publication of each active family and reject the negative cases: a
-//! non-key-publication role, tampered proof data, a site-local proof
-//! system, a transcript-mode mismatch, and containers the header gate
-//! refuses. The host re-proves the digest pins of the committed bytes
-//! before instantiation, mirroring the wacc rule.
+//! The test instantiates the four committed components of
+//! `src/component.rs` — `all-your-base`, `are-belong-to-us`,
+//! `for-great-justice`, and `move-every-zig` — over `wasmtime`, implements
+//! every imported operation of `cryptid:wacc/host@2.0.0` natively through
+//! one shared [`ScriptContext`], and pins the paired-run behavior:
 //!
-//! Two boundaries hold by construction here. The wasmtime store carries no
-//! `SignStateGuard`, so the component-mediated verification of a stateful
-//! codec fails closed with `StatefulKeyUnguarded`; the integration round
-//! wires the shared wacc guard through the component host. And the
-//! ML-KEM `MPCitH` suites stayed registered but inactive after the committed
-//! gate report `multi-mpcith/docs/gate-reports/ml-kem-g1.md`, so the relay
-//! cannot carry an ML-KEM publication in this build: the harness pins the
-//! prover's fail-closed rejection and the fail-closed relay verification of
-//! a re-labeled statement instead of a round trip.
+//! - the host operations the exports call, in order and by count: one
+//!   `transcript-init` in the prover (unlock) half, one seal/open pair, no
+//!   `transcript-challenge` before the lock half, 14 `transcript-append`
+//!   calls per half in the canonical label order (16 per half for an
+//!   `XEdDSA` family, whose two specialization labels ride behind the last
+//!   base step), one `evidence-validate` in the prover half and none in
+//!   the lock half, one call to every binding check, and one `check-sig`
+//!   over the lock's own derived challenge;
+//! - the vendored WACC operations and the registry operations stay at zero
+//!   calls: the canonical scripts sequence the pipeline operations and
+//!   nothing else;
+//! - every rejection surfaces through the exports' one result channel with
+//!   the native reason.
+//!
+//! The committed bytes pin twice against their digest constants: through
+//! an SHA2-256 recompute of the test crate, and through a blake3 recompute
+//! via the crate's own hash layer.
 
+// Every `bindgen!` invocation owns one world, and the generated code of
+// each invocation lives under its own module, so the four invocations of
+// the shared `cryptid:wacc/host@2.0.0` interface do not collide.
+mod auth_prover {
+    wasmtime::component::bindgen!({ path: "wit", world: "multiproof-auth-prover" });
+}
+
+mod auth_verifier {
+    wasmtime::component::bindgen!({ path: "wit", world: "multiproof-auth-verifier" });
+}
+
+mod pop_prover {
+    wasmtime::component::bindgen!({ path: "wit", world: "multiproof-pop-prover" });
+}
+
+mod pop_verifier {
+    wasmtime::component::bindgen!({ path: "wit", world: "multiproof-pop-verifier" });
+}
+
+use multi_cid::Cid;
 use multi_codec::Codec;
-use multi_hash::Multihash;
-use multi_key::{Builder as MultikeyBuilder, Multikey};
-use multi_proof::component::{
-    ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
-};
-use multi_proof::freshness::PositionContext;
+use multi_hash::Builder as HashBuilder;
+use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    AttrId, Builder as StatementBuilder, Error, Multiproof, MultiproofError,
-    create_authorization_pop, create_key_publication_pop, verify_key_publication_pop,
+    AttrId, Attributes, Multiproof, PositionContext, ScriptContext, UpdateContext, VerifyResult,
+    create_authorization_pop, create_key_publication_pop,
 };
-use multi_trait::{Null as _, TryDecodeFrom as _};
-use multi_transcript::Multitranscript;
+use multi_trait::Null as _;
+use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo as _, Varuint};
-use std::fmt::Write as _;
-
-wasmtime::component::bindgen!({
-    path: "wit",
-    world: "all-your-base-script",
-});
-
-use crate::cryptid::multiproof::pop::{
-    ProofRole as RelayProofRole, VerifyResult as RelayVerifyResult,
+use sha2::Digest as _;
+use std::collections::BTreeMap;
+use wasmtime::{
+    Engine, Store,
+    component::{Component, HasSelf, Linker},
 };
 
-/// the application context the publication statements of these tests
-/// publish into
-const CONTEXT: &[u8] = b"pop-component-context";
+/// the specialization step labels of the `XEdDSA` family, in order
+///
+/// The labels are protocol constants of `src/xeddsa.rs`: the harness pins
+/// the order the evidence's step trace carries and the host's append gate
+/// absorbs.
+const SPECIALIZATION_LABELS: [&[u8]; 2] = [b"montgomery-public-key", b"edwards-public-key"];
 
-/// the published path the relay appends with its statement data
-const PUBLISHED_PATH: &str = "example/published-key-path";
-
-/// the committed blake3-256 digest of the committed component bytes,
-/// regenerated with an independent scratch build of the blake3 crate and
-/// pinned here against build-script drift
-const BLAKE3_KAT_HEX: &str = "abd701d969529f8ecc9ab33ba0e203f19088046001f62146b880710e0e127139";
-
-/// the committed SHA2-256 digest of the committed component bytes,
-/// regenerated with the `sha256sum` coreutils command and pinned here
-/// against build-script drift
-const SHA2_256_KAT_HEX: &str = "a5a31a791d8d78ec3c2b635ec7ec39e1c658cc69e0f6a1ebcb738f62b34682ef";
-
-/// the wasm component bytes magic and component-model layer version
-const COMPONENT_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
-
-/// the fail-closed bound of a relay-supplied label: a label the relay gate
-/// cannot bound rejects instead of absorbing unbounded host work
-const LABEL_CAP: usize = 128;
-
-/// the fail-closed bound of a single script absorb, in place of unbounded
-/// host-owned memory; the integration round binds the same absorb surface
-/// to its fuel table
-const SCRIPT_ABSORB_CAP: usize = 1 << 20;
-
-/// the fail-closed bound of a single challenge squeeze
-const SCRIPT_CHALLENGE_CAP: u32 = 1 << 10;
-
-// -- host imports -----------------------------------------------------------
-
-/// the host state the component sees: the position values of the pending
-/// publication and the script transcript of the verification
-struct HostState {
-    position: PositionContext,
-    transcript: Option<Multitranscript>,
+/// one recorded host operation of a script run
+///
+/// `transcript-append` and `transcript-challenge` carry their labels; every
+/// other operation carries none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostCall {
+    /// the name of the imported operation, in WIT form
+    op: &'static str,
+    /// the label the script passed, if any
+    label: Option<Vec<u8>>,
 }
 
-impl HostState {
-    /// a host state over the fixed position of the relay calls
-    fn new(position: &PositionContext) -> Self {
+impl HostCall {
+    const fn plain(op: &'static str) -> Self {
+        Self { op, label: None }
+    }
+
+    const fn append(label: Option<Vec<u8>>) -> Self {
         Self {
-            position: position.clone(),
-            transcript: None,
+            op: "transcript-append",
+            label,
+        }
+    }
+
+    fn challenge() -> Self {
+        Self {
+            op: "transcript-challenge",
+            label: Some(multi_proof::SIGN_MESSAGE_LABEL.to_vec()),
         }
     }
 }
 
-/// the verify-result of a delegated native failure
-const fn relay_invalid(reason: String) -> RelayVerifyResult {
-    RelayVerifyResult::Invalid(reason)
-}
-
-/// decode a multiproof container without verifying it
+/// the store state of one paired script run
 ///
-/// none when the bytes do not decode, the proof role cannot parse, or ...
-/// see the `decode-multiproof` import of `wit/pop.wit`
-fn decode_delegate(bytes: &[u8]) -> Option<(u64, RelayProofRole, Option<u64>)> {
-    let statement = Multiproof::try_from(bytes).ok()?;
-    let proof_codec: u64 = statement.codec().into();
-    let (raw_role, _) =
-        Varuint::<u64>::try_decode_from(statement.attributes.get(&AttrId::ProofRole)?.as_slice())
-            .ok()?;
-    let key_algorithm = match statement.attributes.get(&AttrId::KeyAlgorithm) {
-        Some(value) => Some(u64::from(Codec::try_decode_from(value.as_slice()).ok()?.0)),
-        None => None,
-    };
-    Some((proof_codec, relay_role(raw_role.to_inner()), key_algorithm))
+/// The state wraps one [`ScriptContext`] and records every host operation
+/// the two components invoke, in call order. The tests compare the records
+/// against their expected sequences, and the challenge fields pin the
+/// `check-sig` cross-check: the lock verifies over the challenge it
+/// derived and no other.
+struct HarnessState {
+    /// the native host backend of the run
+    host: ScriptContext,
+    /// every host operation, in call order
+    calls: Vec<HostCall>,
+    /// the challenge the host recorded at the `transcript-challenge` call
+    squeezed: Option<Vec<u8>>,
+    /// the challenge the lock script handed to `check-sig`
+    signed: Option<Vec<u8>>,
 }
 
-/// the relay proof role of a raw wire id
-const fn relay_role(raw: u64) -> RelayProofRole {
-    match raw {
-        0 => RelayProofRole::Authorization,
-        1 => RelayProofRole::KeyPublication,
-        raw => RelayProofRole::SiteLocal(raw),
-    }
-}
-
-/// the native verification of one container for one requested role
-///
-/// Each verification instantiates without a `SignStateGuard`, so the
-/// component-mediated path accepts only stateless proofs; a stateful codec
-/// fails closed. The relay invalid reason carries the native error
-/// display, and `verify-pop` never traps on a failed verification.
-fn verify_delegate(
-    position: &PositionContext,
-    multiproof: &[u8],
-    role: RelayProofRole,
-) -> RelayVerifyResult {
-    let statement = match Multiproof::try_from(multiproof) {
-        Ok(statement) => statement,
-        Err(error) => return relay_invalid(format!("statement decode failed: {error}")),
-    };
-    let verified = match role {
-        RelayProofRole::KeyPublication => verify_key_publication_pop(&statement, position, None),
-        RelayProofRole::Authorization => {
-            multi_proof::verify_authorization_pop(&statement, position, None)
+impl HarnessState {
+    fn new() -> Self {
+        Self {
+            host: ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into()),
+            calls: Vec::new(),
+            squeezed: None,
+            signed: None,
         }
-        RelayProofRole::SiteLocal(id) => {
-            return relay_invalid(format!("site-local role {id} has no native verifier"));
-        }
-    };
-    match verified {
-        Ok(()) => RelayVerifyResult::Valid,
-        Err(error) => relay_invalid(error.to_string()),
-    }
-}
-
-impl crate::cryptid::multiproof::pop::Host for HostState {
-    /// delegate to the native verifier of the requested role
-    fn verify_pop(&mut self, multiproof: Vec<u8>, role: RelayProofRole) -> RelayVerifyResult {
-        verify_delegate(&self.position, &multiproof, role)
     }
 
-    /// absorb host-namespaced script data into the verification transcript
-    fn transcript_append(&mut self, label: Vec<u8>, data: Vec<u8>) -> RelayVerifyResult {
-        if label.len() > LABEL_CAP || data.len() > SCRIPT_ABSORB_CAP {
-            return relay_invalid("the script absorb exceeds its host bound".to_string());
-        }
-        let transcript = self
-            .transcript
-            .get_or_insert_with(|| Multitranscript::new(b"wacc-pop"));
-        let mut framed = Vec::with_capacity(b"script-".len() + label.len());
-        framed.extend_from_slice(b"script-");
-        framed.extend_from_slice(&label);
-        transcript.append_label(&framed, &data);
-        RelayVerifyResult::Valid
+    /// record one host operation, with its label when the operation traces
+    fn record(&mut self, op: &'static str, label: Option<&[u8]>) {
+        self.calls.push(HostCall {
+            op,
+            label: label.map(<[u8]>::to_vec),
+        });
     }
 
-    /// squeeze a script challenge; an unbound request squeezes nothing
-    fn transcript_challenge(&mut self, label: Vec<u8>, out_len: u32) -> Vec<u8> {
-        if label.len() > LABEL_CAP || out_len > SCRIPT_CHALLENGE_CAP || self.transcript.is_none() {
-            return Vec::new();
-        }
-        let transcript = self.transcript.as_mut().expect("checked above");
-        let mut framed = Vec::with_capacity(b"script-".len() + label.len());
-        framed.extend_from_slice(b"script-");
-        framed.extend_from_slice(&label);
-        let mut out = vec![0u8; out_len as usize];
-        transcript
-            .challenge_bytes(&framed, &mut out)
-            .expect("the squeeze is within the transcript challenge bound");
-        out
+    /// how many times one operation was called
+    fn count(&self, op: &str) -> usize {
+        self.calls.iter().filter(|call| call.op == op).count()
     }
 
-    /// delegate to the native container decoding
-    fn decode_multiproof(&mut self, bytes: Vec<u8>) -> Option<(u64, RelayProofRole, Option<u64>)> {
-        decode_delegate(&bytes)
-    }
-
-    /// the post-quantum signature codecs authorized for every role
-    fn pq_only_codecs(&mut self) -> Vec<u64> {
-        multi_proof::allowlist::PQ_ONLY_SIGIL_CODECS
+    /// the labels of the recorded `transcript-append` calls
+    fn append_labels(&self) -> Vec<Vec<u8>> {
+        self.calls
             .iter()
-            .map(|codec| u64::from(*codec))
+            .filter(|call| call.op == "transcript-append")
+            .map(|call| call.label.clone().expect("append records carry labels"))
             .collect()
     }
 
-    /// the KEM public-key codecs of the scheme-suite registry
-    fn kem_pop_codecs(&mut self) -> Vec<u64> {
-        multi_proof::allowlist::KEM_POP_CODECS
-            .iter()
-            .map(|codec| u64::from(*codec))
-            .collect()
+    /// every operation that stays at zero calls through a canonical run
+    ///
+    /// The canonical scripts sequence only the pipeline operations: the
+    /// eight vendored WACC operations and the three registry operations of
+    /// the shared interface receive no call from a canonical component.
+    const fn unused_operations() -> [&'static str; 11] {
+        [
+            "push",
+            "push-value",
+            "branch",
+            "check-eq",
+            "check-preimage",
+            "check-preimage-value",
+            "check-signature",
+            "log",
+            "pq-only-codecs",
+            "kem-pop-codecs",
+            "scheme-suite-registry",
+        ]
     }
+}
 
-    /// the scheme-suite registry as (key-algorithm code, suite, active) rows
-    fn scheme_suite_registry(&mut self) -> Vec<(u64, String, u8)> {
-        multi_proof::registry::SCHEME_SUITES
-            .iter()
-            .map(|row| {
-                (
-                    u64::from(row.key_codec),
-                    row.suite.to_string(),
-                    match row.status {
-                        multi_proof::registry::SuiteStatus::Active => 1,
-                        multi_proof::registry::SuiteStatus::GatePending => 0,
-                    },
+/// the wasmtime engine of the harness, built once per test process
+fn harness_engine() -> Engine {
+    static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(Engine::default).clone()
+}
+
+/// the native host implementation of one generated world's imports
+///
+/// The generated trait of `cryptid:wacc/host@2.0.0` re-derives for each
+/// world the macro names, and every method delegates to the operations of
+/// the shared [`ScriptContext`].
+macro_rules! host_impl {
+    ($wit:ident) => {
+        impl $wit::cryptid::wacc::host::Host for HarnessState {
+            fn push(&mut self, key: String) -> bool {
+                self.record("push", None);
+                self.host.push(&key)
+            }
+
+            fn push_value(&mut self, data: Vec<u8>) -> bool {
+                self.record("push-value", None);
+                self.host.push_value(&data)
+            }
+
+            fn branch(&mut self, key: String) -> String {
+                self.record("branch", None);
+                self.host.branch(&key)
+            }
+
+            fn check_eq(&mut self, key: String) -> bool {
+                self.record("check-eq", None);
+                self.host.check_eq(&key)
+            }
+
+            fn check_preimage(&mut self, key: String) -> bool {
+                self.record("check-preimage", None);
+                self.host.check_preimage(&key)
+            }
+
+            fn check_preimage_value(&mut self, hash: Vec<u8>, key: String) -> bool {
+                self.record("check-preimage-value", None);
+                self.host.check_preimage_value(&hash, &key)
+            }
+
+            fn check_signature(&mut self, key: String, msg: String) -> bool {
+                self.record("check-signature", None);
+                self.host.check_signature(&key, &msg)
+            }
+
+            fn log(&mut self, text: String) -> bool {
+                self.record("log", None);
+                self.host.log(&text)
+            }
+
+            fn transcript_init(&mut self, name: String) {
+                self.record("transcript-init", None);
+                self.host.transcript_init(&name);
+            }
+
+            fn transcript_append(
+                &mut self,
+                name: String,
+                label: Vec<u8>,
+                data: Vec<u8>,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("transcript-append", Some(&label));
+                $wit::cryptid::wacc::host::VerifyResult::from(
+                    self.host.transcript_append(&name, &label, &data),
                 )
-            })
-            .collect()
-    }
+            }
+
+            fn transcript_challenge(
+                &mut self,
+                name: String,
+                label: Vec<u8>,
+                out_len: u32,
+            ) -> Vec<u8> {
+                self.record("transcript-challenge", Some(&label));
+                let challenge = self.host.transcript_challenge(&name, &label, out_len);
+                self.squeezed = Some(challenge.clone());
+                challenge
+            }
+
+            fn transcript_seal(&mut self, name: String) -> Vec<u8> {
+                self.record("transcript-seal", None);
+                self.host.transcript_seal(&name)
+            }
+
+            fn transcript_open(&mut self, name: String, sealed: Vec<u8>) -> Result<(), String> {
+                self.record("transcript-open", None);
+                self.host.transcript_open(&name, &sealed)
+            }
+
+            fn evidence_decode(
+                &mut self,
+                bytes: Vec<u8>,
+            ) -> Result<$wit::cryptid::wacc::host::ProofRole, String> {
+                self.record("evidence-decode", None);
+                self.host
+                    .evidence_decode(&bytes)
+                    .map($wit::cryptid::wacc::host::ProofRole::from)
+            }
+
+            fn evidence_validate(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("evidence-validate", None);
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.evidence_validate(&evidence, &update),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
+            }
+
+            fn evidence_step_values(
+                &mut self,
+                evidence: Vec<u8>,
+            ) -> Result<Vec<$wit::cryptid::wacc::host::TranscriptStep>, String> {
+                self.record("evidence-step-values", None);
+                self.host
+                    .evidence_step_values(&evidence)
+                    .map(|steps| steps.into_iter().map(Into::into).collect())
+            }
+
+            fn evidence_check_freshness(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("evidence-check-freshness", None);
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.evidence_check_freshness(&evidence, &update),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
+            }
+
+            fn evidence_check_path(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("evidence-check-path", None);
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.evidence_check_path(&evidence, &update),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
+            }
+
+            fn evidence_check_key(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("evidence-check-key", None);
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.evidence_check_key(&evidence, &update),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
+            }
+
+            fn check_sig(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+                challenge: Vec<u8>,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("check-sig", None);
+                self.signed = Some(challenge.clone());
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.check_sig(&evidence, &update, &challenge),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
+            }
+
+            fn pq_only_codecs(&mut self) -> Vec<u64> {
+                self.record("pq-only-codecs", None);
+                self.host.pq_only_codecs()
+            }
+
+            fn kem_pop_codecs(&mut self) -> Vec<u64> {
+                self.record("kem-pop-codecs", None);
+                self.host.kem_pop_codecs()
+            }
+
+            fn scheme_suite_registry(&mut self) -> Vec<(u64, String, u8)> {
+                self.record("scheme-suite-registry", None);
+                self.host.scheme_suite_registry()
+            }
+        }
+    };
 }
 
-// -- relay drivers ----------------------------------------------------------
+host_impl!(auth_prover);
+host_impl!(auth_verifier);
+host_impl!(pop_prover);
+host_impl!(pop_verifier);
 
-/// the lowercased hex form of a digest, for the committed KAT pins
-fn hex_of(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(hex, "{byte:02x}").expect("a string write cannot fail");
-    }
-    hex
-}
-
-/// the 32-byte digest of arbitrary bytes through the crate's hashing layer
-fn component_digest(codec: Codec, bytes: &[u8]) -> [u8; 32] {
-    let mut builder = multi_hash::Builder::new(codec).expect("the codec builds a hasher");
-    builder.update(bytes);
-    if codec == Codec::Blake3 {
-        // the blake3 codec squeezes as an extensible-output function, so
-        // the digest length is requested explicitly
-        builder.output_len(32);
-    }
-    let multihash = builder.try_build().expect("the digest builds");
-    multihash
-        .as_ref()
-        .try_into()
-        .expect("the relay pin digests are exactly 32 bytes")
-}
-
-/// the digest of the committed bytes for the active pin selection
-#[cfg(not(feature = "fips"))]
-fn active_pin_digest() -> [u8; 32] {
-    component_digest(Codec::Blake3, ALL_YOUR_BASE_WASM)
-}
-
-/// the digest of the committed bytes for the active pin selection
-#[cfg(feature = "fips")]
-fn active_pin_digest() -> [u8; 32] {
-    component_digest(Codec::Sha2256, ALL_YOUR_BASE_WASM)
-}
-
-/// run one relay call over the committed bytes, after re-proving the byte
-/// and hash pins
+/// the per-world conversions the harness shares across its four worlds
 ///
-/// The `blake3` re-proof mirrors the wacc rule that a verifying host checks
-/// the relay pin before instantiation.
-fn relay_call(
-    position: &PositionContext,
-    published_key: &[u8],
-    multiproof: &[u8],
-) -> RelayVerifyResult {
-    assert!(
-        ALL_YOUR_BASE_WASM
-            .get(..8)
-            .is_some_and(|prefix| prefix == COMPONENT_MAGIC),
-        "the committed bytes are a component"
-    );
-    assert_eq!(
-        component_digest(Codec::Blake3, ALL_YOUR_BASE_WASM),
-        ALL_YOUR_BASE_BLAKE3,
-        "the blake3 companion pin recomputes"
-    );
-    assert_eq!(
-        active_pin_digest(),
-        ALL_YOUR_BASE_HASH,
-        "the active pin hash recomputes"
-    );
+/// The generated record types of `cryptid:wacc/host@2.0.0` ride their
+/// module, so the conversions re-derive for each world.
+macro_rules! wit_impls {
+    ($wit:ident) => {
+        impl $wit::cryptid::wacc::host::UpdatePosition {
+            /// the native update context of the record
+            fn to_update_context(&self) -> Result<UpdateContext, String> {
+                multi_proof::update_position(
+                    &self.subject,
+                    self.seq_no,
+                    &self.prev_cid,
+                    &self.lipmaa_cid,
+                    &self.genesis_cid,
+                    self.entry_version,
+                    self.protocol_version,
+                    &self.published_key,
+                    &self.published_path,
+                )
+                .map_err(|error| error.to_string())
+            }
 
-    let engine = wasmtime::Engine::default();
-    let component = wasmtime::component::Component::from_binary(&engine, ALL_YOUR_BASE_WASM)
-        .expect("the committed relay component compiles");
-    let mut linker: wasmtime::component::Linker<HostState> =
-        wasmtime::component::Linker::new(&engine);
-    crate::cryptid::multiproof::pop::add_to_linker::<
-        HostState,
-        wasmtime::component::HasSelf<HostState>,
-    >(&mut linker, |state: &mut HostState| state)
-    .expect("the pop host imports register on the linker");
-    let mut store = wasmtime::Store::new(&engine, HostState::new(position));
-    let relay = AllYourBaseScript::instantiate(&mut store, &component, &linker)
-        .expect("the relay component instantiates");
-    relay
-        .call_all_your_base(&mut store, published_key, PUBLISHED_PATH, multiproof)
-        .expect("the relay call does not trap")
+            /// the record of one native update context
+            fn from_update(update: &UpdateContext) -> Self {
+                Self {
+                    subject: update.subject.clone(),
+                    seq_no: update.seqno,
+                    prev_cid: Vec::from(update.prev_cid.clone()),
+                    lipmaa_cid: Vec::from(update.lipmaa_cid.clone()),
+                    genesis_cid: Vec::from(update.log_genesis_cid.clone()),
+                    entry_version: update.entry_version,
+                    protocol_version: update.protocol_version,
+                    published_key: update.published_key.clone(),
+                    published_path: update.published_path.clone(),
+                }
+            }
+        }
+
+        impl From<multi_proof::VerifyResult> for $wit::cryptid::wacc::host::VerifyResult {
+            fn from(result: multi_proof::VerifyResult) -> Self {
+                match result {
+                    multi_proof::VerifyResult::Valid => Self::Valid,
+                    multi_proof::VerifyResult::Invalid(reason) => Self::Invalid(reason),
+                }
+            }
+        }
+
+        impl From<multi_proof::ProofRole> for $wit::cryptid::wacc::host::ProofRole {
+            fn from(role: multi_proof::ProofRole) -> Self {
+                match role {
+                    multi_proof::ProofRole::Authorization => Self::Authorization,
+                    multi_proof::ProofRole::KeyPublication => Self::ProofOfPossession,
+                    multi_proof::ProofRole::SiteLocal(code) => Self::SiteLocal(code),
+                }
+            }
+        }
+
+        impl From<multi_proof::TranscriptStep> for $wit::cryptid::wacc::host::TranscriptStep {
+            fn from(step: multi_proof::TranscriptStep) -> Self {
+                Self {
+                    label: step.label,
+                    data: step.data,
+                }
+            }
+        }
+
+        impl From<$wit::cryptid::wacc::host::VerifyResult> for multi_proof::VerifyResult {
+            fn from(result: $wit::cryptid::wacc::host::VerifyResult) -> Self {
+                match result {
+                    $wit::cryptid::wacc::host::VerifyResult::Valid => Self::Valid,
+                    $wit::cryptid::wacc::host::VerifyResult::Invalid(reason) => {
+                        Self::Invalid(reason)
+                    }
+                }
+            }
+        }
+    };
 }
 
-/// the published key bytes of a publication statement, as the pending
-/// publication record carries them
-fn published_key(statement: &Multiproof) -> &[u8] {
-    statement
-        .attributes
-        .get(&AttrId::PublicKey)
-        .expect("a key-publication statement publishes a key")
-}
+wit_impls!(auth_prover);
+wit_impls!(auth_verifier);
+wit_impls!(pop_prover);
+wit_impls!(pop_verifier);
 
-// -- statement fixtures ------------------------------------------------------
+// -- the fixtures ---------------------------------------------------------
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
-fn fixed_multihash(data: &[u8]) -> Multihash {
-    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
-    builder.update(data);
-    builder.try_build().unwrap()
-}
-
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::Multiproof)
-        .with_hash(&fixed_multihash(data))
+/// the fixture secret of the ml-dsa-65-v1 suite
+fn ml_dsa_secret() -> Multikey {
+    MultikeyBuilder::new(Codec::MlDsa65Priv)
+        .with_key_bytes(&[0x07u8; 32])
         .try_build()
         .unwrap()
 }
 
-/// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// another ml-dsa-65-v1 secret, for the key-mismatch negatives
+fn foreign_ml_dsa_secret() -> Multikey {
+    MultikeyBuilder::new(Codec::MlDsa65Priv)
+        .with_key_bytes(&[0x33u8; 32])
+        .try_build()
+        .unwrap()
+}
+
+/// the fixture secret of the xeddsa-x25519-v1 suite
+fn x25519_secret() -> Multikey {
+    MultikeyBuilder::new(Codec::X25519Priv)
+        .with_key_bytes(&[0x08u8; 32])
+        .try_build()
+        .unwrap()
+}
+
+/// the fixture secret of the eddsa-msig-v1 suite, under the `compat` build
+#[cfg(feature = "compat")]
+fn ed25519_secret() -> Multikey {
+    MultikeyBuilder::new_from_seed(Codec::Ed25519Priv, &[0x42u8; 32])
+        .unwrap()
+        .try_build()
+        .unwrap()
+}
+
+/// the public key of a secret-key fixture
+fn public_key(secret: &Multikey) -> Multikey {
+    MultikeyViewBuilder::new(secret)
+        .conv()
+        .build()
+        .unwrap()
+        .to_public_key()
+        .unwrap()
+}
+
+/// the position context the fixtures bind
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"pop-component genesis entry"),
-        prev_cid: fixed_cid(b"pop-component previous entry"),
+        log_genesis_cid: Cid::null(),
+        prev_cid: Cid::null(),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_cid: Cid::null(),
         entry_version: 1,
         protocol_version: 1,
-        subject: b"pop-component-subject".to_vec(),
+        subject: b"script-subject".to_vec(),
     }
 }
 
-/// a secret key built from fixed key bytes
-fn fixed_secret(codec: Codec, bytes: &[u8]) -> Multikey {
-    MultikeyBuilder::new(codec)
-        .with_key_bytes(bytes)
-        .try_build()
-        .expect("a fixed-secret key builds")
+/// the update record of one proposed update event
+///
+/// The record fields mirror [`position`]; a publication adds the key it
+/// publishes and the path it publishes on.
+fn update_of(published_path: &str, published: Option<&Multikey>) -> UpdateContext {
+    UpdateContext {
+        subject: b"script-subject".to_vec(),
+        seqno: 42,
+        prev_cid: Cid::null(),
+        lipmaa_cid: Cid::null(),
+        log_genesis_cid: Cid::null(),
+        entry_version: 1,
+        protocol_version: 1,
+        published_key: published.map_or_else(Vec::new, |key| Vec::from(key.clone())),
+        published_path: published_path.to_string(),
+    }
 }
 
-/// the fixed Ed25519 secret key
-fn ed25519_key() -> Multikey {
-    fixed_secret(Codec::Ed25519Priv, &[0x42u8; 32])
-}
-
-/// the fixed ML-DSA-65 secret key
-fn ml_dsa_key() -> Multikey {
-    fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32])
-}
-
-/// the fixed Alice X25519 secret key of `RFC 7748`, the `XEdDSA` fixture
-fn x25519_key() -> Multikey {
-    fixed_secret(
-        Codec::X25519Priv,
-        &[
-            0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2,
-            0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5,
-            0x1d, 0xb9, 0x2c, 0x2a,
-        ],
+/// the ml-dsa-65-v1 key-publication evidence of the `publish/ml-dsa-65`
+/// path, with its update record
+fn ml_dsa_publication() -> (Vec<u8>, UpdateContext) {
+    let secret = ml_dsa_secret();
+    let update = update_of("publish/ml-dsa-65", Some(&public_key(&secret)));
+    let pop = create_key_publication_pop(
+        &secret,
+        "ml-dsa-65-v1",
+        update.published_path.as_bytes(),
+        &position(),
     )
+    .unwrap();
+    (Vec::from(pop.proof), update)
 }
 
-/// the wire bytes of one statement
-fn wire(statement: &Multiproof) -> Vec<u8> {
-    statement.clone().into()
+/// the ml-dsa-65-v1 authorization evidence, with its update record
+fn ml_dsa_authorization() -> (Vec<u8>, UpdateContext) {
+    let secret = ml_dsa_secret();
+    let update = update_of("auth/ml-dsa-65", Some(&public_key(&secret)));
+    let pop = create_authorization_pop(&secret, "ml-dsa-65-v1", &position()).unwrap();
+    (Vec::from(pop.proof), update)
 }
 
-/// the invalid reason of a relay call that must reject
-fn relay_rejection(position: &PositionContext, published_key: &[u8], multiproof: &[u8]) -> String {
-    match relay_call(position, published_key, multiproof) {
-        RelayVerifyResult::Valid => panic!("the relay rejected nothing"),
-        RelayVerifyResult::Invalid(reason) => reason,
+/// the xeddsa-x25519-v1 key-publication evidence, with its update record
+fn xeddsa_publication() -> (Vec<u8>, UpdateContext) {
+    let secret = x25519_secret();
+    let update = update_of("publish/xeddsa", Some(&public_key(&secret)));
+    let pop = create_key_publication_pop(
+        &secret,
+        "xeddsa-x25519-v1",
+        update.published_path.as_bytes(),
+        &position(),
+    )
+    .unwrap();
+    (Vec::from(pop.proof), update)
+}
+
+/// the eddsa-msig-v1 key-publication evidence, with its update record,
+/// under the `compat` build
+#[cfg(feature = "compat")]
+fn ed25519_publication() -> (Vec<u8>, UpdateContext) {
+    let secret = ed25519_secret();
+    let update = update_of("publish/ed25519", Some(&public_key(&secret)));
+    let pop = create_key_publication_pop(
+        &secret,
+        "eddsa-msig-v1",
+        update.published_path.as_bytes(),
+        &position(),
+    )
+    .unwrap();
+    (Vec::from(pop.proof), update)
+}
+
+/// the eddsa-msig-v1 authorization evidence, with its update record, under
+/// the `compat` build
+#[cfg(feature = "compat")]
+fn ed25519_authorization() -> (Vec<u8>, UpdateContext) {
+    let secret = ed25519_secret();
+    let update = update_of("auth/ed25519", Some(&public_key(&secret)));
+    let pop = create_authorization_pop(&secret, "eddsa-msig-v1", &position()).unwrap();
+    (Vec::from(pop.proof), update)
+}
+
+// -- the container wire helpers -------------------------------------------
+
+/// re-encode a decoded multiproof container byte for byte
+fn encode_container(codec: Codec, comment: &str, attributes: &Attributes) -> Vec<u8> {
+    let mut wire: Vec<u8> = multi_proof::SIGIL.into();
+    wire.extend_from_slice(&Vec::from(codec));
+    let comment_bytes = comment.as_bytes();
+    wire.extend_from_slice(&Vec::from(Varuint(comment_bytes.len() as u64)));
+    wire.extend_from_slice(comment_bytes);
+    wire.extend_from_slice(&Vec::from(Varuint(attributes.len() as u64)));
+    for (id, value) in attributes {
+        wire.extend_from_slice(&Vec::from(Varuint(u64::from(id.code()))));
+        wire.extend_from_slice(&Vec::from(Varuint(value.len() as u64)));
+        wire.extend_from_slice(value);
     }
+    wire
 }
 
-/// a statement of one suite through the prover, verified natively as the
-/// round-trip control
-fn publication(secret: &Multikey, suite: &str) -> Multiproof {
-    let position = position();
-    let pop = create_key_publication_pop(secret, suite, CONTEXT, &position)
-        .expect("the prover builds the publication proof");
-    assert!(
-        pop.advanced_key.is_none(),
-        "the fixture codecs are stateless"
+/// the wire of an evidence whose transcript-mode attribute claims the
+/// build's other mode
+fn container_claiming_foreign_mode(wire: &[u8]) -> Vec<u8> {
+    let mp = Multiproof::try_from(wire).unwrap();
+    let flip = 1 - TranscriptMode::ACTIVE.as_u8();
+    let mut attributes = mp.attributes.clone();
+    attributes.insert(AttrId::TranscriptMode, Vec::from(Varuint(u64::from(flip))));
+    encode_container(mp.codec(), &mp.comment, &attributes)
+}
+
+/// the wire of an evidence whose scheme-suite attribute names a
+/// gate-pending suite instead of the implemented one
+fn container_with_suite(wire: &[u8], suite: &str) -> Vec<u8> {
+    let mp = Multiproof::try_from(wire).unwrap();
+    let mut attributes = mp.attributes.clone();
+    attributes.insert(AttrId::SchemeSuite, suite.as_bytes().to_vec());
+    encode_container(mp.codec(), &mp.comment, &attributes)
+}
+
+/// the wire of an evidence whose proof payload carries one flipped byte
+fn container_with_tampered_payload(wire: &[u8]) -> Vec<u8> {
+    let mp = Multiproof::try_from(wire).unwrap();
+    let mut attributes = mp.attributes.clone();
+    let mut payload = attributes.remove(&AttrId::ProofData).unwrap();
+    let last = payload.len() - 1;
+    payload[last] ^= 0xff;
+    attributes.insert(AttrId::ProofData, payload);
+    encode_container(mp.codec(), &mp.comment, &attributes)
+}
+
+// -- the runners ------------------------------------------------------------
+
+/// run one paired prover/lock round trip of two committed components over
+/// one shared host state
+///
+/// The prover export produces the sealed prover-state blob the lock export
+/// opens; the two halves share one [`HarnessState`], whose call records
+/// pin the sequence. A failed prover half hands the lock an empty blob,
+/// and both halves reject at their own kind gates before any state is
+/// touched.
+macro_rules! paired_runner {
+    ($runner:ident, $prover:ident, $lock:ident, $prover_world:ident, $lock_world:ident,
+     $prover_call:ident, $lock_call:ident, $prover_wasm:expr, $lock_wasm:expr) => {
+        fn $runner(
+            evidence: &[u8],
+            prover_update: &UpdateContext,
+            lock_update: &UpdateContext,
+        ) -> (Result<Vec<u8>, String>, VerifyResult, HarnessState) {
+            let engine = harness_engine();
+            let prover_component = Component::from_binary(&engine, $prover_wasm).unwrap();
+            let lock_component = Component::from_binary(&engine, $lock_wasm).unwrap();
+
+            let mut store = Store::new(&engine, HarnessState::new());
+
+            let mut prover_linker = Linker::new(&engine);
+            $prover::cryptid::wacc::host::add_to_linker::<_, HasSelf<_>>(
+                &mut prover_linker,
+                |state| state,
+            )
+            .unwrap();
+            let mut lock_linker = Linker::new(&engine);
+            $lock::cryptid::wacc::host::add_to_linker::<_, HasSelf<_>>(&mut lock_linker, |state| {
+                state
+            })
+            .unwrap();
+
+            let prover_position =
+                $prover::cryptid::wacc::host::UpdatePosition::from_update(prover_update);
+            let lock_position =
+                $lock::cryptid::wacc::host::UpdatePosition::from_update(lock_update);
+
+            let prover =
+                $prover::$prover_world::instantiate(&mut store, &prover_component, &prover_linker)
+                    .unwrap();
+            let sealed = prover
+                .$prover_call(&mut store, evidence, &prover_position)
+                .unwrap();
+
+            let lock =
+                $lock::$lock_world::instantiate(&mut store, &lock_component, &lock_linker).unwrap();
+            let blob = sealed.clone().unwrap_or_default();
+            let verdict = lock
+                .$lock_call(&mut store, evidence, &lock_position, &blob)
+                .unwrap();
+
+            (sealed, VerifyResult::from(verdict), store.into_data())
+        }
+    };
+}
+
+paired_runner!(
+    run_pop_pair,
+    pop_prover,
+    pop_verifier,
+    MultiproofPopProver,
+    MultiproofPopVerifier,
+    call_all_your_base,
+    call_are_belong_to_us,
+    multi_proof::ALL_YOUR_BASE_WASM,
+    multi_proof::ARE_BELONG_TO_US_WASM
+);
+
+paired_runner!(
+    run_auth_pair,
+    auth_prover,
+    auth_verifier,
+    MultiproofAuthProver,
+    MultiproofAuthVerifier,
+    call_for_great_justice,
+    call_move_every_zig,
+    multi_proof::FOR_GREAT_JUSTICE_WASM,
+    multi_proof::MOVE_EVERY_ZIG_WASM
+);
+
+/// run the lock export of the proof-of-possession pair alone, over a fresh
+/// host state with no prior prover run
+fn run_lock_only(
+    evidence: &[u8],
+    update: &UpdateContext,
+    prover_state: &[u8],
+) -> (VerifyResult, HarnessState) {
+    let engine = harness_engine();
+    let component = Component::from_binary(&engine, multi_proof::ARE_BELONG_TO_US_WASM).unwrap();
+    let mut store = Store::new(&engine, HarnessState::new());
+    let mut linker = Linker::new(&engine);
+    pop_verifier::cryptid::wacc::host::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+        .unwrap();
+    let position = pop_verifier::cryptid::wacc::host::UpdatePosition::from_update(update);
+    let lock =
+        pop_verifier::MultiproofPopVerifier::instantiate(&mut store, &component, &linker).unwrap();
+    let verdict = lock
+        .call_are_belong_to_us(&mut store, evidence, &position, prover_state)
+        .unwrap();
+
+    (VerifyResult::from(verdict), store.into_data())
+}
+
+// -- the expected-call builders ---------------------------------------------
+
+/// the labels of one evidence's statement trace as the host reports them
+fn trace_labels(evidence: &[u8]) -> Vec<Vec<u8>> {
+    let host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "labels".into());
+    host.evidence_step_values(evidence)
+        .unwrap()
+        .into_iter()
+        .map(|step| step.label)
+        .collect()
+}
+
+/// the expected host-call sequence of one successful paired run
+///
+/// The prover half runs first, then the lock half over the same host
+/// state.
+fn expected_paired_calls(labels: &[Vec<u8>]) -> Vec<HostCall> {
+    let step = |label: &Vec<u8>| HostCall::append(Some(label.clone()));
+    let mut expected = vec![
+        // the prover half: gate, then the traced namespace, then the seal
+        HostCall::plain("evidence-decode"),
+        HostCall::plain("evidence-validate"),
+        HostCall::plain("transcript-init"),
+        HostCall::plain("evidence-step-values"),
+    ];
+    expected.extend(labels.iter().map(step));
+    expected.push(HostCall::plain("transcript-seal"));
+    // the lock half: no transcript-init, no evidence-validate; the open is
+    // the state handoff and its appends re-trace the same labels
+    expected.push(HostCall::plain("evidence-decode"));
+    expected.push(HostCall::plain("transcript-open"));
+    expected.push(HostCall::plain("evidence-step-values"));
+    expected.extend(labels.iter().map(step));
+    expected.push(HostCall::challenge());
+    expected.push(HostCall::plain("evidence-check-freshness"));
+    expected.push(HostCall::plain("evidence-check-path"));
+    expected.push(HostCall::plain("evidence-check-key"));
+    expected.push(HostCall::plain("check-sig"));
+    expected
+}
+
+/// where the lock half starts in a successful run's recorded calls
+const fn lock_start(labels: &[Vec<u8>]) -> usize {
+    // decode, validate, init, steps, appends, seal
+    5 + labels.len()
+}
+
+/// the native reason of the first failing check the pipeline runs over a
+/// foreign position record
+fn native_pipeline_reason(evidence: &[u8], update: &UpdateContext) -> String {
+    let mp = Multiproof::try_from(evidence).unwrap();
+    multi_proof::verify_evidence(&mp, update, None)
+        .unwrap_err()
+        .to_string()
+}
+
+/// the paired run over an evidence that both halves reject at decode, with
+/// the surfaced reasons pinned against the native decode error
+fn assert_decode_rejects(evidence: &[u8], update: &UpdateContext) {
+    let native = Multiproof::try_from(evidence)
+        .map(|_| String::from("decodes"))
+        .unwrap_err()
+        .to_string();
+    let (sealed, verdict, state) = run_pop_pair(evidence, update, update);
+    assert_eq!(sealed, Err(native.clone()));
+    assert_eq!(verdict, VerifyResult::Invalid(native));
+    assert_eq!(
+        state.calls,
+        vec![
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("evidence-decode"),
+        ]
     );
-    verify_key_publication_pop(&pop.proof, &position, None)
-        .expect("the native verifier accepts the publication");
-    pop.proof
 }
 
-// -- committed bytes and pins ------------------------------------------------
+// -- the paired-run pins -----------------------------------------------------
 
-/// the committed bytes keep the component magic
 #[test]
-fn the_committed_bytes_carry_the_component_magic() {
+fn test_paired_ml_dsa_run_pins_the_host_calls() {
+    let (evidence, update) = ml_dsa_publication();
+    let labels = trace_labels(&evidence);
     assert_eq!(
-        ALL_YOUR_BASE_WASM.get(..8),
-        Some(&COMPONENT_MAGIC[..]),
-        "the committed relay component is a component-model binary"
+        labels.len(),
+        multi_proof::transcript::STEP_LABELS.len(),
+        "an ml-dsa evidence traces the fourteen base steps alone"
     );
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &update, &update);
+
+    // the sealed blob is the prover state the lock opens
+    assert!(sealed.as_ref().is_ok_and(|blob| !blob.is_empty()));
+    assert_eq!(verdict, VerifyResult::Valid);
+
+    // the full sequence pins the explicit per-step behavior and the relay
+    // retirement: no publication append, no vendored operation, and the
+    // lock re-traces instead of revalidating
+    assert_eq!(state.calls, expected_paired_calls(&labels));
+
+    // the named counts
+    assert_eq!(state.count("transcript-init"), 1);
+    assert_eq!(state.count("transcript-seal"), 1);
+    assert_eq!(state.count("transcript-open"), 1);
+    assert_eq!(state.count("transcript-challenge"), 1);
+    assert_eq!(state.count("transcript-append"), 2 * labels.len());
+    assert_eq!(state.count("evidence-decode"), 2);
+    assert_eq!(state.count("evidence-validate"), 1);
+    assert_eq!(state.count("evidence-step-values"), 2);
+    assert_eq!(state.count("evidence-check-freshness"), 1);
+    assert_eq!(state.count("evidence-check-path"), 1);
+    assert_eq!(state.count("evidence-check-key"), 1);
+    assert_eq!(state.count("check-sig"), 1);
+    for op in HarnessState::unused_operations() {
+        assert_eq!(state.count(op), 0, "{op} received no call");
+    }
+
+    // the challenge the lock verified over is its own derived challenge
+    assert_eq!(state.signed, state.squeezed);
 }
 
-/// the pinned digests match the committed bytes and the committed KAT hex
 #[test]
-fn the_pins_match_the_committed_bytes() {
+fn test_paired_xeddsa_run_pins_the_specialization_steps() {
+    let (evidence, update) = xeddsa_publication();
+    let base = multi_proof::transcript::STEP_LABELS.len();
+    let labels = trace_labels(&evidence);
+    assert_eq!(labels.len(), base + SPECIALIZATION_LABELS.len());
+    assert_eq!(&labels[base..], &SPECIALIZATION_LABELS.to_vec());
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &update, &update);
+
+    assert!(sealed.as_ref().is_ok_and(|blob| !blob.is_empty()));
+    assert_eq!(verdict, VerifyResult::Valid);
+    assert_eq!(state.calls, expected_paired_calls(&labels));
+
+    // both halves re-trace the specialization appends in order
+    let traced = state.append_labels();
+    assert_eq!(&traced[base..labels.len()], &SPECIALIZATION_LABELS.to_vec());
     assert_eq!(
-        hex_of(&ALL_YOUR_BASE_BLAKE3),
-        BLAKE3_KAT_HEX,
-        "the blake3 pin holds its committed KAT value"
+        &traced[labels.len() + base..],
+        &SPECIALIZATION_LABELS.to_vec()
     );
-    assert_eq!(
-        hex_of(&ALL_YOUR_BASE_SHA2_256),
-        SHA2_256_KAT_HEX,
-        "the SHA2-256 pin holds its committed KAT value"
-    );
-    assert_eq!(
-        ALL_YOUR_BASE_BLAKE3,
-        component_digest(Codec::Blake3, ALL_YOUR_BASE_WASM),
-        "the blake3 pin recomputes through the crate's hashing layer"
-    );
-    assert_eq!(
-        ALL_YOUR_BASE_SHA2_256,
-        component_digest(Codec::Sha2256, ALL_YOUR_BASE_WASM),
-        "the SHA2-256 pin recomputes through the crate's hashing layer"
-    );
+    assert_eq!(state.count("transcript-append"), 2 * labels.len());
+    assert_eq!(state.signed, state.squeezed);
 }
 
-/// the sha2-256 codec of the fips-allowed hash set selects the active pin
-#[cfg(feature = "fips")]
 #[test]
-fn the_fips_feature_selects_the_sha2_256_pin() {
-    assert!(
-        multi_hash::SAFE_FIPS_CODECS.contains(&Codec::Sha2256),
-        "the sha2-256 codec is in the fips-safe hash set"
-    );
+fn test_paired_authorization_run_pins_the_host_calls() {
+    let (evidence, update) = ml_dsa_authorization();
+    let labels = trace_labels(&evidence);
     assert_eq!(
-        ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256,
-        "the active pin hash is the sha2-256 companion"
+        labels.len(),
+        multi_proof::transcript::STEP_LABELS.len(),
+        "an authorization evidence traces the fourteen base steps alone"
     );
-    assert_eq!(
-        ALL_YOUR_BASE_HASH,
-        active_pin_digest(),
-        "the active pin hash recomputes"
-    );
+    let (sealed, verdict, state) = run_auth_pair(&evidence, &update, &update);
+
+    assert!(sealed.as_ref().is_ok_and(|blob| !blob.is_empty()));
+    assert_eq!(verdict, VerifyResult::Valid);
+    assert_eq!(state.calls, expected_paired_calls(&labels));
+    assert_eq!(state.count("transcript-append"), 2 * labels.len());
+    assert_eq!(state.signed, state.squeezed);
 }
 
-/// the default build selects the blake3 pin
-#[cfg(not(feature = "fips"))]
-#[test]
-fn the_default_build_selects_the_blake3_pin() {
-    assert_eq!(
-        ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_BLAKE3,
-        "the active pin hash is the blake3 companion"
-    );
-    assert_eq!(
-        ALL_YOUR_BASE_HASH,
-        active_pin_digest(),
-        "the active pin hash recomputes"
-    );
-}
-
-/// the root and guest copies of the wit contract must not drift apart
-#[test]
-fn the_wit_copies_are_identical() {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let root_wit = std::fs::read(root.join("wit/pop.wit")).expect("the root wit copy reads");
-    let guest_wit = std::fs::read(root.join("components/all-your-base/wit/pop.wit"))
-        .expect("the guest wit copy reads");
-    assert_eq!(root_wit, guest_wit, "the wit copies drifted apart");
-}
-
-/// the component imports the typed pop interface and nothing else, so the
-/// no-WASI property of the relay recipe stays verified
-#[test]
-fn the_component_imports_only_the_pop_interface() {
-    let engine = wasmtime::Engine::default();
-    let component = wasmtime::component::Component::from_binary(&engine, ALL_YOUR_BASE_WASM)
-        .expect("the committed relay component compiles");
-    let imports: Vec<String> = component
-        .component_type()
-        .imports(&engine)
-        .map(|(name, _item)| name.to_string())
-        .collect();
-    assert_eq!(
-        imports,
-        vec!["cryptid:multiproof/pop@1.0.0".to_string()],
-        "unexpected import surface: {imports:?}"
-    );
-}
-
-// -- relay happy paths --------------------------------------------------------
-
-/// a post-quantum signature publication round trips through the relay
-#[test]
-fn relay_round_trips_an_ml_dsa_65_publication() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let key = published_key(&statement).to_vec();
-    let result = relay_call(&position, &key, &wire(&statement));
-    assert!(
-        matches!(result, RelayVerifyResult::Valid),
-        "the relay accepts a post-quantum signature publication: {result:?}"
-    );
-}
-
-/// a classic signature publication round trips through the relay: the
-/// classic class publishes only under the `compat` feature
 #[cfg(feature = "compat")]
 #[test]
-fn relay_round_trips_an_ed25519_publication() {
-    let position = position();
-    let statement = publication(&ed25519_key(), "eddsa-msig-v1");
-    let key = published_key(&statement).to_vec();
-    let result = relay_call(&position, &key, &wire(&statement));
-    assert!(
-        matches!(result, RelayVerifyResult::Valid),
-        "the relay accepts an ed25519 signature publication: {result:?}"
-    );
-}
-
-/// an `XEdDSA` X25519 publication round trips through the relay
-#[test]
-fn relay_round_trips_an_xeddsa_publication() {
-    let position = position();
-    let statement = publication(&x25519_key(), "xeddsa-x25519-v1");
-    let key = published_key(&statement).to_vec();
-    let result = relay_call(&position, &key, &wire(&statement));
-    assert!(
-        matches!(result, RelayVerifyResult::Valid),
-        "the relay accepts an xeddsa publication: {result:?}"
-    );
-}
-
-// -- relay rejection paths -----------------------------------------------------
-
-/// the relay gate rejects a container whose role is not key-publication
-/// before any host verification work
-#[test]
-fn relay_rejects_a_non_key_publication_role() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let mut re_roled = statement.clone();
-    re_roled
-        .attributes
-        .insert(AttrId::ProofRole, Varuint(0u64).into());
-    let reason = relay_rejection(&position, published_key(&statement), &wire(&re_roled));
-    assert_eq!(reason, "not a key-publication proof");
-}
-
-/// the relay rejects a container a tampered proof payload sits in: the
-/// native verifier rejects the altered statement, and the relay carries the
-/// failure as its invalid reason
-#[test]
-fn relay_rejects_tampered_proof_data() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let mut tampered = statement
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("the statement carries proof data")
-        .clone();
-    tampered[0] ^= 0x01;
-
-    // rebuild through the builder so the mutated statement re-validates
-    let rebuilt = {
-        let mut builder =
-            StatementBuilder::new(statement.codec()).with_comment(statement.comment.as_str());
-        for (id, value) in &statement.attributes {
-            if *id == AttrId::ProofData {
-                builder = builder.with_proof_data(&tampered);
-            } else {
-                builder = builder.with_attribute(*id, value);
-            }
-        }
-        builder
-            .try_build()
-            .expect("a proof-data mutation revalidates")
-    };
-    assert!(
-        verify_key_publication_pop(&rebuilt, &position, None).is_err(),
-        "the native verifier rejects tampered proof data"
-    );
-    let reason = relay_rejection(&position, published_key(&statement), &wire(&rebuilt));
-    assert!(
-        !reason.is_empty(),
-        "the relay carries the native rejection reason"
-    );
-}
-
-/// the relay rejects a site-local statement: the gate passes it to the
-/// host, whose key-publication gate fails the identity proof codec closed
-/// in this release
-#[test]
-fn relay_rejects_a_site_local_statement() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let rebuilt = {
-        let mut builder =
-            StatementBuilder::new(Codec::Identity).with_comment(statement.comment.as_str());
-        for (id, value) in &statement.attributes {
-            if *id != AttrId::SchemeSuite {
-                builder = builder.with_attribute(*id, value);
-            }
-        }
-        builder
-            .with_algorithm_name("site-local-example-v1")
-            .try_build()
-            .expect("a site-local statement revalidates")
-    };
-    assert!(
-        verify_key_publication_pop(&rebuilt, &position, None).is_err(),
-        "the native verifier rejects a site-local proof system"
-    );
-    let reason = relay_rejection(&position, published_key(&statement), &wire(&rebuilt));
-    assert!(
-        !reason.is_empty(),
-        "the relay carries the native rejection reason for a site-local statement"
-    );
-}
-
-/// a statement re-labeled with a gate-pending suite rejects on the relay
-/// path: fail-closed publishing holds after the committed gate report
-#[test]
-fn relay_rejects_a_gate_pending_suite() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    for suite in ["ml-kem-768-vg-v1", "ml-kem-1024-vg-v1"] {
-        // the prover rejects the inactive suite before any key work
-        let error = create_key_publication_pop(&ed25519_key(), suite, CONTEXT, &position)
-            .expect_err("the gate-pending suite rejects");
-        let rejected_suite = match &error {
-            Error::Multiproof(MultiproofError::UnsupportedSuite(name)) => name,
-            other => panic!("unexpected gate failure: {other:?}"),
+fn test_paired_ed25519_runs_in_the_compat_builds() {
+    // both kinds of one compat suite: the publication entry drives the
+    // proof-of-possession pair, the authorization entry drives the
+    // authorization pair
+    for (evidence, update) in [
+        {
+            let (evidence, update) = ed25519_publication();
+            (evidence, update)
+        },
+        {
+            let (evidence, update) = ed25519_authorization();
+            (evidence, update)
+        },
+    ] {
+        let labels = trace_labels(&evidence);
+        assert_eq!(labels.len(), multi_proof::transcript::STEP_LABELS.len());
+        let is_publication = matches!(
+            Multiproof::try_from(evidence.as_slice())
+                .unwrap()
+                .kind()
+                .unwrap(),
+            multi_proof::ProofKind::ProofOfPossession,
+        );
+        let (sealed, verdict, state) = if is_publication {
+            run_pop_pair(&evidence, &update, &update)
+        } else {
+            run_auth_pair(&evidence, &update, &update)
         };
+        assert!(sealed.as_ref().is_ok_and(|blob| !blob.is_empty()));
+        assert_eq!(verdict, VerifyResult::Valid);
+        assert_eq!(state.calls, expected_paired_calls(&labels));
+        assert_eq!(state.signed, state.squeezed);
+    }
+}
+
+// -- the rejection pins ------------------------------------------------------
+
+#[test]
+fn test_the_wrong_kind_rejects_in_every_export() {
+    let (pop_evidence, pop_update) = ml_dsa_publication();
+    let (auth_evidence, auth_update) = ml_dsa_authorization();
+    let wrong_kind = "evidence kind does not match this export";
+
+    // the proof-of-possession pair rejects the authorization kind's
+    // evidence, and the authorization pair the other way around: both
+    // halves of each run exit at the decode's kind gate
+    let (sealed, verdict, state) = run_pop_pair(&auth_evidence, &auth_update, &auth_update);
+    assert_eq!(sealed, Err(wrong_kind.to_string()));
+    assert_eq!(verdict, VerifyResult::Invalid(wrong_kind.to_string()));
+    assert_eq!(
+        state.calls,
+        vec![
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("evidence-decode"),
+        ]
+    );
+
+    let (sealed, verdict, state) = run_auth_pair(&pop_evidence, &pop_update, &pop_update);
+    assert_eq!(sealed, Err(wrong_kind.to_string()));
+    assert_eq!(verdict, VerifyResult::Invalid(wrong_kind.to_string()));
+    assert_eq!(
+        state.calls,
+        vec![
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("evidence-decode"),
+        ]
+    );
+}
+
+#[test]
+fn test_the_wrong_sigil_rejects_at_decode() {
+    let (_, update) = ml_dsa_publication();
+
+    // the script container sigil is not the evidence sigil: the wrapped
+    // bytes carry no statement, so the decode reports the missing sigil
+    let script_wire: Vec<u8> = multi_proof::VerifierScript::from(Vec::new()).into();
+    assert_decode_rejects(&script_wire, &update);
+
+    // the retired statement sigil reports its removal
+    let mut removed = Vec::from(Varuint(0xd0_1330u64));
+    removed.extend_from_slice(b"wasm-bytes");
+    assert_decode_rejects(&removed, &update);
+}
+
+#[test]
+fn test_a_tampered_proof_payload_rejects_at_the_check_sig() {
+    let (evidence, update) = ml_dsa_publication();
+    let labels = trace_labels(&evidence);
+    let tampered = container_with_tampered_payload(&evidence);
+
+    let (sealed, verdict, state) = run_pop_pair(&tampered, &update, &update);
+
+    // the decode-level statement rules do not re-verify the payload: the
+    // prover half still seals and the lock half still runs its full
+    // sequence — the tamper changes the verdict, not the flow
+    assert!(sealed.is_ok());
+    assert_eq!(state.calls, expected_paired_calls(&labels));
+    assert!(verdict.is_invalid());
+
+    // the surfaced reason is the signature check's own failure
+    let challenge = state
+        .signed
+        .expect("the check-sig call received a challenge");
+    let native = {
+        let mp = Multiproof::try_from(tampered.as_slice()).unwrap();
+        multi_proof::verify_proof(&mp, challenge.as_slice().try_into().unwrap(), None)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(verdict, VerifyResult::Invalid(native));
+}
+
+#[test]
+fn test_a_freshness_mismatch_rejects_at_the_gate_and_the_check() {
+    let (evidence, update) = ml_dsa_publication();
+    let labels = trace_labels(&evidence);
+
+    // the position's freshness derivation is what the evidence binds: a
+    // record of another seqno rejects the prover's gate outright, and a
+    // lock half that receives the foreign record rejects at its own
+    // freshness check once the re-trace is done
+    let mut foreign = update.clone();
+    foreign.seqno = 43;
+    let native = native_pipeline_reason(&evidence, &foreign);
+    let expected = expected_paired_calls(&labels);
+
+    // the foreign record in both halves: the prover exits at the gate, no
+    // state seals, and the lock exits at the open over the fresh host
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &foreign, &foreign);
+    assert_eq!(sealed, Err(native.clone()));
+    assert_eq!(
+        verdict,
+        VerifyResult::Invalid("the namespace is not bound to this run".to_string()),
+    );
+    assert_eq!(
+        state.calls,
+        vec![
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("evidence-validate"),
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("transcript-open"),
+        ]
+    );
+
+    // the split record: the prover seals over its record, and the lock's
+    // own freshness check carries the verdict after the re-trace
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &update, &foreign);
+    assert!(sealed.is_ok());
+    assert_eq!(verdict, VerifyResult::Invalid(native));
+    assert_eq!(&state.calls[..], &expected[..expected.len() - 3]);
+
+    // the lock derives the challenge, then stops at the failed freshness
+    // check: the check-sig call never receives a challenge
+    assert!(state.signed.is_none());
+    assert!(state.squeezed.is_some());
+}
+
+#[test]
+fn test_the_path_mismatch_rejects_at_the_path_check() {
+    let (evidence, update) = ml_dsa_publication();
+    let labels = trace_labels(&evidence);
+
+    // the evidence's context attribute binds the publication path: a
+    // record that names another path fails the path check
+    let mut foreign = update;
+    foreign.published_path = "publish/other".to_string();
+
+    let native = native_pipeline_reason(&evidence, &foreign);
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &foreign, &foreign);
+
+    // the prover half completes: the gate does not consult the path
+    assert!(sealed.is_ok());
+    assert_eq!(verdict, VerifyResult::Invalid(native));
+    let expected = expected_paired_calls(&labels);
+    let prover_len = lock_start(&labels);
+    let lock_calls = 6 + labels.len(); // the lock stops after the path check
+    assert_eq!(&state.calls[..prover_len], &expected[..prover_len]);
+    assert_eq!(
+        &state.calls[prover_len..],
+        &expected[prover_len..prover_len + lock_calls]
+    );
+}
+
+#[test]
+fn test_the_key_mismatch_rejects_at_the_key_check() {
+    let (evidence, update) = ml_dsa_publication();
+    let labels = trace_labels(&evidence);
+
+    // the proof-of-possession kind binds the key the record publishes: a
+    // record of another key fails the key check
+    let mut foreign = update;
+    foreign.published_key = Vec::from(public_key(&foreign_ml_dsa_secret()));
+
+    let native = native_pipeline_reason(&evidence, &foreign);
+    let (sealed, verdict, state) = run_pop_pair(&evidence, &foreign, &foreign);
+
+    // the prover half completes, the path check passes, and the lock stops
+    // after the key check
+    assert!(sealed.is_ok());
+    assert_eq!(verdict, VerifyResult::Invalid(native));
+    let expected = expected_paired_calls(&labels);
+    let prover_len = lock_start(&labels);
+    let lock_calls = 7 + labels.len(); // the lock stops after the key check
+    assert_eq!(&state.calls[..prover_len], &expected[..prover_len]);
+    assert_eq!(
+        &state.calls[prover_len..],
+        &expected[prover_len..prover_len + lock_calls]
+    );
+}
+
+#[test]
+fn test_a_foreign_transcript_mode_rejects_at_decode() {
+    let (evidence, update) = ml_dsa_publication();
+
+    // the re-encode helper reproduces the canonical encoding byte for byte
+    let mp = Multiproof::try_from(evidence.as_slice()).unwrap();
+    assert_eq!(
+        encode_container(mp.codec(), &mp.comment, &mp.attributes),
+        evidence,
+        "the helpers encode the canonical wire"
+    );
+
+    // the container that claims the build's other mode fails closed in
+    // this build: under the default build it claims SHAKE256, under the
+    // `fips` build it claims Keccak — the two directions of the mode rule
+    let flipped = container_claiming_foreign_mode(&evidence);
+    assert_decode_rejects(&flipped, &update);
+}
+
+#[test]
+fn test_a_gate_pending_suite_fails_closed() {
+    let (evidence, update) = ml_dsa_publication();
+
+    // the evidence that names a registered but gate-pending suite fails
+    // closed at the statement rules
+    let patched = container_with_suite(&evidence, "ml-kem-768-vg-v1");
+    assert_decode_rejects(&patched, &update);
+}
+
+#[test]
+fn test_malformed_evidence_rejects_at_decode() {
+    let (evidence, update) = ml_dsa_publication();
+
+    // a container with trailing bytes is a decode error, not a partial
+    // accept
+    let mut trailing = evidence;
+    trailing.extend_from_slice(b"junk");
+    assert_decode_rejects(&trailing, &update);
+
+    // the empty input and a garbage byte string do not decode
+    assert_decode_rejects(&[], &update);
+    assert_decode_rejects(&[0xffu8; 64], &update);
+}
+
+#[test]
+fn test_a_lock_over_a_fresh_host_rejects_at_the_open() {
+    let (evidence, update) = ml_dsa_publication();
+    let (sealed, _, _) = run_pop_pair(&evidence, &update, &update);
+    let blob = sealed.unwrap();
+
+    // a lock run over a host that sealed nothing cannot open the blob: the
+    // handoff is the re-trace's precondition, and the fresh namespace
+    // rejects the open before any pairing question exists
+    let (verdict, state) = run_lock_only(&evidence, &update, &blob);
+    assert_eq!(
+        verdict,
+        VerifyResult::Invalid("the namespace is not bound to this run".to_string())
+    );
+    assert_eq!(
+        state.calls,
+        vec![
+            HostCall::plain("evidence-decode"),
+            HostCall::plain("transcript-open"),
+        ]
+    );
+}
+
+// -- the host gate pins ------------------------------------------------------
+
+/// trace the whole statement trace of one evidence into a fresh namespace
+fn trace(host: &mut ScriptContext, evidence: &[u8]) {
+    for step in host.evidence_step_values(evidence).unwrap() {
         assert_eq!(
-            rejected_suite, suite,
-            "the gate-pending suite fails closed with its own name: {error:?}"
+            host.transcript_append("wacc-pop", &step.label, &step.data),
+            VerifyResult::Valid,
+            "the append of {} absorbed",
+            String::from_utf8_lossy(&step.label),
         );
     }
-
-    let mut re_labeled = statement.clone();
-    re_labeled
-        .attributes
-        .insert(AttrId::SchemeSuite, b"ml-kem-768-vg-v1".to_vec());
-    let reason = relay_rejection(&position, published_key(&statement), &wire(&re_labeled));
-    assert_eq!(
-        reason,
-        "statement decode failed: scheme suite ml-kem-768-vg-v1 is not registered or pending its proof gate"
-    );
 }
 
-/// a container claiming the inactive transcript mode rejects at container
-/// decode before any host verification work
-///
-/// The transcript mode is the last canonical attribute, and its value is a
-/// one-byte varint, so the final byte of a canonical wire form is the mode
-/// byte; flipping it claims the other mode, which container validation
-/// rejects in both builds before the host sees the bytes.
 #[test]
-fn relay_rejects_a_transcript_mode_mismatch() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let mut bytes = wire(&statement);
-    let mode_byte = bytes
-        .last_mut()
-        .expect("the canonical wire ends in the mode value");
-    let active = *mode_byte;
-    let claimed = u8::from(active == 0);
-    *mode_byte = claimed;
-
-    let error = Multiproof::try_from(bytes.as_slice())
-        .expect_err("the mutated bytes fail container validation");
-    assert!(
-        matches!(
-            &error,
-            Error::Multiproof(MultiproofError::TranscriptModeMismatch { .. })
-        ),
-        "the container decode rejects the inactive transcript mode: {error:?}"
-    );
-    let reason = relay_rejection(&position, published_key(&statement), &bytes);
-    assert_eq!(
-        reason,
-        format!(
-            "statement decode failed: statement transcript mode {claimed} does not match the active mode {active}",
-        )
-    );
-}
-
-/// truncated and sigil-breaking container bytes reject at the header gate
-/// before any host verification work
-#[test]
-fn relay_rejects_malformed_and_non_multiproof_containers() {
-    let position = position();
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let bytes = wire(&statement);
-
-    let truncated = &bytes[..bytes.len() - 1];
-    let reason = relay_rejection(&position, published_key(&statement), truncated);
-    assert_eq!(reason, "malformed multiproof header");
-
-    let mut re_sigiled = bytes.clone();
-    // the multicodec varint of the container sigil starts at 0xb0; a
-    // leading byte without the continuation bit decodes a different value
-    re_sigiled[0] = 0x30;
-    let reason = relay_rejection(&position, published_key(&statement), &re_sigiled);
-    assert_eq!(reason, "not a multiproof");
-}
-
-// -- host import surfaces -------------------------------------------------------
-
-/// the trait surface of the host imports, for the direct driver tests
-use crate::cryptid::multiproof::pop::Host as RelayHost;
-
-use multi_proof::allowlist::{COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS};
-use multi_proof::registry::{SCHEME_SUITES, SuiteStatus};
-
-/// a clean host state over the fixed position, for the import drivers
-fn driver_state() -> HostState {
-    HostState::new(&position())
-}
-
-/// the decode import reports the codec, role, and key algorithm of a
-/// container without verifying it
-#[test]
-fn the_decode_import_reports_the_header_fields() {
-    let statement = publication(&ml_dsa_key(), "ml-dsa-65-v1");
-    let decoded = decode_delegate(&wire(&statement)).expect("the publication decodes");
-    let proof_codec: u64 = statement.codec().into();
-    assert_eq!(
-        decoded.0, proof_codec,
-        "the decode import reports the proof-system codec"
-    );
-    assert!(
-        matches!(decoded.1, RelayProofRole::KeyPublication),
-        "the decode import reports the key-publication role"
-    );
-    let key_algorithm_value = statement
-        .attributes
-        .get(&AttrId::KeyAlgorithm)
-        .expect("a key-publication statement carries a key algorithm");
-    let expected = u64::from(
-        Codec::try_decode_from(key_algorithm_value.as_slice())
-            .expect("the key-algorithm attribute decodes")
-            .0,
-    );
-    assert_eq!(
-        decoded.2,
-        Some(expected),
-        "the decode import reports the key-algorithm code"
-    );
-}
-
-/// the decode import reports a container without a key-algorithm attribute
-/// with an empty payload: the option shape of the import is load-bearing
-///
-/// An authorization statement carries no mandatory key algorithm, so its
-/// wire form without the attribute decodes: the container re-encodes from
-/// a clone whose attribute map no longer carries it.
-#[test]
-fn the_decode_import_reports_an_empty_key_algorithm_payload() {
-    let position = position();
-    let pop = create_authorization_pop(&ml_dsa_key(), "ml-dsa-65-v1", &position)
-        .expect("the post-quantum authorization pop builds");
-    let mut stripped = pop.proof;
-    assert!(
-        stripped.attributes.remove(&AttrId::KeyAlgorithm).is_some(),
-        "the authorization statement carries the attribute under test"
-    );
-    let bytes = Vec::from(stripped);
-    let decoded = decode_delegate(&bytes).expect("the stripped container decodes");
-    assert!(
-        matches!(decoded.1, RelayProofRole::Authorization),
-        "the role is unchanged by the stripped attribute: {decoded:?}"
-    );
-    assert_eq!(
-        decoded.2, None,
-        "the decode import reports the missing attribute as none"
-    );
-}
-
-/// the decode import squashes unparseable bytes
-#[test]
-fn the_decode_import_squashes_unparseable_bytes() {
-    assert!(
-        decode_delegate(&[]).is_none(),
-        "the empty container decodes to none"
-    );
-    let not_a_multiproof = [0x30u8, 0x01, 0x02];
-    assert!(
-        decode_delegate(&not_a_multiproof).is_none(),
-        "a non-multiproof container decodes to none"
-    );
-}
-
-/// the pq-only-codecs import reports the post-quantum signature sigils
-/// authorized for every role in every build
-#[test]
-fn the_pq_only_codecs_import_reports_the_allowlist() {
-    let mut state = driver_state();
-    let reported = RelayHost::pq_only_codecs(&mut state);
-    assert_eq!(
-        reported.len(),
-        PQ_ONLY_SIGIL_CODECS.len(),
-        "one code per post-quantum signature sigil"
-    );
-    assert!(
-        reported.contains(&u64::from(Codec::MlDsa65Msig)),
-        "the ml-dsa-65 sigil authorizes in every build"
-    );
-    let compat: Vec<u64> = COMPAT_SIG_CODECS
+fn test_the_append_gate_rejects_tampered_labels_and_order() {
+    let labels: Vec<Vec<u8>> = multi_proof::transcript::STEP_LABELS
         .iter()
-        .map(|codec| u64::from(*codec))
+        .map(|label| label.to_vec())
         .collect();
-    assert!(
-        reported.iter().all(|code| !compat.contains(code)),
-        "the classic sigils authorize only under the compat feature"
+    let step_names = multi_proof::transcript::STEP_LABELS;
+    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    host.transcript_init("wacc-pop");
+
+    // the trace starts at the first base step: a later label rejects and
+    // names the expected step
+    assert_eq!(
+        host.transcript_append("wacc-pop", &labels[7], &labels[7]),
+        VerifyResult::Invalid(format!(
+            "the expected next step is {}",
+            String::from_utf8_lossy(step_names[0]),
+        )),
     );
-    let kem: Vec<u64> = KEM_POP_CODECS
-        .iter()
-        .map(|codec| u64::from(*codec))
-        .collect();
-    assert!(
-        reported.iter().all(|code| !kem.contains(code)),
-        "the signature allowlist and the KEM list are disjoint"
+
+    // the first step absorbs, and its repeat rejects with the next step
+    // named
+    assert_eq!(
+        host.transcript_append("wacc-pop", &labels[0], b"data"),
+        VerifyResult::Valid,
+    );
+    assert_eq!(
+        host.transcript_append("wacc-pop", &labels[0], b"data"),
+        VerifyResult::Invalid(format!(
+            "the expected next step is {}",
+            String::from_utf8_lossy(step_names[1]),
+        )),
     );
 }
 
-/// the kem-pop-codecs import reports the gate-pending KEM key codecs in
-/// registry order
 #[test]
-fn the_kem_pop_codecs_import_reports_the_pending_kems() {
-    let mut state = driver_state();
-    let reported = RelayHost::kem_pop_codecs(&mut state);
+fn test_the_append_gate_rejects_after_the_seal_and_the_trace() {
+    let (evidence, _) = ml_dsa_publication();
+    let step_names = multi_proof::transcript::STEP_LABELS;
+    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    host.transcript_init("wacc-pop");
+    trace(&mut host, &evidence);
+
+    // the base trace is done: a further base append names the first
+    // specialization step the gate admits before the seal
     assert_eq!(
-        reported.len(),
-        KEM_POP_CODECS.len(),
-        "one code per registered gate-pending KEM suite"
+        host.transcript_append("wacc-pop", step_names[0], b"data"),
+        VerifyResult::Invalid(format!(
+            "the expected next step is {}",
+            String::from_utf8_lossy(SPECIALIZATION_LABELS[0]),
+        )),
     );
-    let registry_rows: Vec<u64> = SCHEME_SUITES
-        .iter()
-        .filter(|row| row.status == SuiteStatus::GatePending)
-        .map(|row| u64::from(row.key_codec))
-        .collect();
+
+    // the seal of the run leaves no namespace that absorbs: the paired run
+    // is the only consumer of the sealed state
+    assert_ne!(host.transcript_seal("wacc-pop"), Vec::<u8>::new());
     assert_eq!(
-        reported, registry_rows,
-        "the import order follows the registry KEM rows"
-    );
-    assert_eq!(
-        reported.first().copied(),
-        Some(u64::from(Codec::Mlkem768Pub)),
-        "the ml-kem-768 key codec leads the list"
+        host.transcript_append("wacc-pop", step_names[0], b"data"),
+        VerifyResult::Invalid("the sealed state does not absorb".to_string()),
     );
 }
 
-/// the scheme-suite-registry import reports every registry row as
-/// (key-algorithm code, suite, active) in registry order
 #[test]
-fn the_scheme_suite_registry_import_reports_the_registry() {
-    let mut state = driver_state();
-    let rows = RelayHost::scheme_suite_registry(&mut state);
+fn test_the_check_sig_cross_check_pairs_the_challenge() {
+    let (evidence, update) = ml_dsa_publication();
+    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    host.transcript_init("wacc-pop");
+    trace(&mut host, &evidence);
+
+    let challenge = host.transcript_challenge("wacc-pop", multi_proof::SIGN_MESSAGE_LABEL, 32);
+    assert_eq!(challenge.len(), 32);
     assert_eq!(
-        rows.len(),
-        SCHEME_SUITES.len(),
-        "one row per registered suite"
+        host.check_sig(&evidence, &update, &challenge),
+        VerifyResult::Valid
     );
-    for (reported, registered) in rows.iter().zip(SCHEME_SUITES.iter()) {
+
+    // a challenge that is not the namespace's squeeze does not pair
+    assert_eq!(
+        host.check_sig(&evidence, &update, &[9u8; 32]),
+        VerifyResult::Invalid("the challenge does not pair with the named transcript".to_string()),
+    );
+
+    // a challenge of the wrong length does not pair either
+    assert_eq!(
+        host.check_sig(&evidence, &update, &[0u8; 16]),
+        VerifyResult::Invalid("the challenge does not pair with the named transcript".to_string()),
+    );
+}
+
+// -- the artifact pins -------------------------------------------------------
+
+/// the component-model magic the build script's load-time gate checks
+const COMPONENT_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+
+#[test]
+fn test_the_committed_artifacts_hash_to_their_pins() {
+    for artifact in multi_proof::CANONICAL_SCRIPTS {
         assert_eq!(
-            reported.0,
-            u64::from(registered.key_codec),
-            "row {} key codec",
-            registered.suite
+            &artifact.bytes[..8],
+            &COMPONENT_MAGIC[..],
+            "the committed bytes of {artifact:?} are a component-model binary",
         );
+        // blake3-256 through the crate's own hash layer
+        let mut builder = HashBuilder::new(Codec::Blake3).unwrap();
+        builder.output_len(32);
+        builder.update(artifact.bytes);
+        let digest = builder.try_build().unwrap().as_ref().to_vec();
+        assert_eq!(digest, artifact.blake3.to_vec());
+
+        // sha2-256 through the test crate's hash
+        let digest = sha2::Sha256::digest(artifact.bytes);
+        assert_eq!(digest.as_slice(), &artifact.sha2_256);
+    }
+}
+
+#[test]
+fn test_every_component_imports_exactly_the_wacc_host_interface() {
+    let engine = harness_engine();
+    for artifact in multi_proof::CANONICAL_SCRIPTS {
+        let component = Component::from_binary(&engine, artifact.bytes).unwrap();
+        let component_type = component.component_type();
+        let imports: Vec<&str> = component_type
+            .imports(&engine)
+            .map(|(name, _)| name)
+            .collect();
         assert_eq!(
-            reported.1, registered.suite,
-            "row {} suite",
-            registered.suite
-        );
-        assert_eq!(
-            reported.2 != 0,
-            registered.status == SuiteStatus::Active,
-            "row {} activation",
-            registered.suite
+            imports,
+            ["cryptid:wacc/host@2.0.0"],
+            "the one import surface of the component {artifact:?}",
         );
     }
-    let activation_of = |name: &str| rows.iter().find(|row| row.1 == name).map(|row| row.2);
-    assert_eq!(
-        activation_of("eddsa-msig-v1"),
-        Some(1),
-        "the classic signature suite is active"
-    );
-    assert_eq!(
-        activation_of("ml-dsa-65-v1"),
-        Some(1),
-        "the ml-dsa signature suite is active"
-    );
-    assert_eq!(
-        activation_of("xeddsa-x25519-v1"),
-        Some(1),
-        "the xeddsa suite is active"
-    );
-    assert_eq!(
-        activation_of("ml-kem-768-vg-v1"),
-        Some(0),
-        "the ml-kem suite reports its proof gate as pending"
-    );
-    let mut names: Vec<&str> = rows.iter().map(|row| row.1.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), rows.len(), "the suite strings are unique");
 }
 
-/// the transcript-append import binds script data to labels and the
-/// transcript-challenge import squeezes it deterministically
-///
-/// The relay recipe holds: no transcript is open until the first absorb,
-/// the challenge is deterministic over one history and diverges across
-/// two, and the host bounds reject unbounded work fail-closed.
 #[test]
-fn the_script_transcript_round_trips_and_diverges_across_history() {
-    let mut state = driver_state();
+fn test_every_component_exports_its_one_kind_served_function() {
+    let engine = harness_engine();
+    let exports_by_kind: Vec<(multi_proof::ScriptArtifact, &'static str)> = vec![
+        (multi_proof::CANONICAL_AUTH_PROVER, "for-great-justice"),
+        (multi_proof::CANONICAL_AUTH_VERIFIER, "move-every-zig"),
+        (multi_proof::CANONICAL_POP_PROVER, "all-your-base"),
+        (multi_proof::CANONICAL_POP_VERIFIER, "are-belong-to-us"),
+    ];
+    for (artifact, export) in exports_by_kind {
+        let component = Component::from_binary(&engine, artifact.bytes).unwrap();
+        let component_type = component.component_type();
+        let exports: Vec<&str> = component_type
+            .exports(&engine)
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            exports,
+            [export],
+            "the one function the export surface of the component {artifact:?} carries",
+        );
+        // the export name pairs with the kind the artifact carries: the
+        // authorization pair serves the authorization kind, the
+        // proof-of-possession pair the other kind
+        match artifact.kind {
+            multi_proof::ProofKind::Authorization => {
+                assert!(export == "for-great-justice" || export == "move-every-zig");
+            }
+            multi_proof::ProofKind::ProofOfPossession => {
+                assert!(export == "all-your-base" || export == "are-belong-to-us");
+            }
+        }
+    }
+}
 
-    let fresh = RelayHost::transcript_challenge(&mut state, b"mpcith-seed".to_vec(), 32);
-    assert!(
-        fresh.is_empty(),
-        "the challenge squeezes nothing without an open transcript"
-    );
-
-    RelayHost::transcript_append(
-        &mut state,
-        b"pop-entry".to_vec(),
-        b"statement data".to_vec(),
-    );
-    let squeezed = RelayHost::transcript_challenge(&mut state, b"mpcith-seed".to_vec(), 32);
-    assert_eq!(
-        squeezed.len(),
-        32,
-        "the challenge returns the requested length"
-    );
-
-    let mut replay = driver_state();
-    RelayHost::transcript_append(
-        &mut replay,
-        b"pop-entry".to_vec(),
-        b"statement data".to_vec(),
-    );
-    let again = RelayHost::transcript_challenge(&mut replay, b"mpcith-seed".to_vec(), 32);
-    assert_eq!(
-        again, squeezed,
-        "the challenge is deterministic over the same history"
-    );
-
-    let mut other = driver_state();
-    RelayHost::transcript_append(&mut other, b"pop-entry".to_vec(), b"other data".to_vec());
-    let divergent = RelayHost::transcript_challenge(&mut other, b"mpcith-seed".to_vec(), 32);
-    assert_ne!(
-        divergent, squeezed,
-        "the challenge binds the absorbed history"
-    );
-
-    let over = RelayHost::transcript_challenge(
-        &mut state,
-        b"mpcith-seed".to_vec(),
-        SCRIPT_CHALLENGE_CAP + 1,
-    );
-    assert!(over.is_empty(), "an unbounded squeeze fails closed");
-
-    let result = RelayHost::transcript_append(
-        &mut state,
-        vec![0u8; LABEL_CAP + 1],
-        b"absorb under an overbound label".to_vec(),
-    );
-    match result {
-        RelayVerifyResult::Invalid(reason) => assert_eq!(
-            reason, "the script absorb exceeds its host bound",
-            "an unbound label rejects the absorb"
-        ),
-        RelayVerifyResult::Valid => panic!("an unbound label rejected nowhere"),
+#[test]
+fn test_the_guest_wit_files_are_the_root_wit() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in [
+        "all-your-base",
+        "are-belong-to-us",
+        "for-great-justice",
+        "move-every-zig",
+    ] {
+        for file in ["wit/pop.wit", "wit/deps/wacc.wit"] {
+            let guest = std::fs::read(root.join("components").join(name).join(file)).unwrap();
+            let root_file = std::fs::read(root.join(file)).unwrap();
+            assert_eq!(
+                guest, root_file,
+                "components/{name}/{file} differs from the root {file}",
+            );
+        }
     }
 }

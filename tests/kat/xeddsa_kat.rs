@@ -24,6 +24,23 @@
 //! statement steps, the two key-point steps, the squeeze — and the
 //! published `R || s` body must satisfy `s*B == R + H(R||A||M)*A_ed` over
 //! the lifted point, with `M` the committed challenge.
+//!
+//! The table supports an env-gated regeneration:
+//! `MULTIPROOF_KAT_REGEN=1 cargo test --test xeddsa_kat -- --nocapture`
+//! recomputes the three marked spans of the active table from committed
+//! inputs alone: the Montgomery coordinate reruns the prover over the
+//! RFC 7748 fixture, the Edwards form lifts that coordinate, and the
+//! family challenge absorbs the statement transcript plus the two
+//! key-point appends. The fresh signing nonce stays out of every marked
+//! span: a run commits no signature payload, and the challenge does not
+//! absorb proof data, as the statement-transcript vectors pin. The
+//! representative wire keeps its committed bytes under its
+//! `REGEN-EXCLUDED` comment. The spans of the table this build does not
+//! compile keep their committed bytes, and a configuration whose table
+//! already matches writes nothing and holds an empty diff.
+
+use std::fmt::Write as _;
+use std::path::Path;
 
 use curve25519_dalek::{
     edwards::{CompressedEdwardsY, EdwardsPoint},
@@ -40,6 +57,11 @@ use multi_sig::{Multisig, ViewBuilder as MultisigViewBuilder};
 use multi_trait::{Null as _, TryDecodeFrom};
 use multi_util::CodecInfo as _;
 use sha2::{Digest, Sha512};
+
+mod kat_regen;
+
+/// the source file this target splices through [`regen_table`]
+const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kat/xeddsa_kat.rs");
 
 /// the application context the committed statements publish into
 const CONTEXT: &[u8] = b"kat-xeddsa-context";
@@ -121,6 +143,14 @@ fn row_bytes(value: &'static str) -> [u8; 32] {
         .expect("the committed row value is 32 bytes")
 }
 
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    out
+}
+
 /// the canonical sign-zero Edwards lift of a committed coordinate, through
 /// the dalek primitives this target trusts
 fn lift(u: &[u8; 32]) -> EdwardsPoint {
@@ -135,10 +165,18 @@ fn lift(u: &[u8; 32]) -> EdwardsPoint {
 mod kat {
     use super::Row;
     pub const XEDDSA: Row = (
+        // REGEN-EXCLUDED: XEdDSA signs with a fresh nonce, so
+        // the wire is one representative signature product
         "8180c106b2a6c0060009004ab924b2a6c00600010040a736deae8f0f6b846ae257a44f654d46c632986a45a269843c312be2ed85f6b3b1f7b68311ef1b6aa850499484e3d4f25d05555892fc91601b4b73bb8dc29d0e0101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e7465787408206685fb9bee3cda2071a325ee04fbe445de18d93103c786ad827a51158adb4d7109107865646473612d7832353531392d76310b0100",
+        // KAT-REGEN-BEGIN mode0-montgomery-u
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        // KAT-REGEN-END mode0-montgomery-u
+        // KAT-REGEN-BEGIN mode0-edwards-lift
         "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
+        // KAT-REGEN-END mode0-edwards-lift
+        // KAT-REGEN-BEGIN mode0-family-challenge
         "9d3165b1e5099b7d74ab5a390c49429c2907efb03dbe6d8b0565db68f798d9be",
+        // KAT-REGEN-END mode0-family-challenge
     );
 }
 
@@ -148,10 +186,18 @@ mod kat {
 mod kat {
     use super::Row;
     pub const XEDDSA: Row = (
+        // REGEN-EXCLUDED: XEdDSA signs with a fresh nonce, so
+        // the wire is one representative signature product
         "8180c106b2a6c0060009004ab924b2a6c006000100404b25819571b6b664731a2ab9d2db2e0fc5a13491a142488d2db0bd5af033d19ec7ab704da2454110c6474e805ab558bab31922f9c29edff506ce788a155af80e0101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e7465787408206685fb9bee3cda2071a325ee04fbe445de18d93103c786ad827a51158adb4d7109107865646473612d7832353531392d76310b0101",
+        // KAT-REGEN-BEGIN mode1-montgomery-u
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        // KAT-REGEN-END mode1-montgomery-u
+        // KAT-REGEN-BEGIN mode1-edwards-lift
         "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
+        // KAT-REGEN-END mode1-edwards-lift
+        // KAT-REGEN-BEGIN mode1-family-challenge
         "d514d883f62cb93e75f98f0fffed32a4fd22e2d6dfee448a083cc94884a48d3a",
+        // KAT-REGEN-END mode1-family-challenge
     );
 }
 
@@ -165,6 +211,7 @@ const TABLE: [(&str, Row); 1] = [("XEDDSA", kat::XEDDSA)];
 /// of the documented absorb history
 #[test]
 fn test_row_reproduces_the_committed_facts() {
+    kat_regen::maybe_regen(regen_table);
     let (name, row) = TABLE[0];
     let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
         .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
@@ -210,6 +257,7 @@ fn test_row_reproduces_the_committed_facts() {
 /// valid key-publication statement against the committed position
 #[test]
 fn test_committed_statement_verifies() {
+    kat_regen::maybe_regen(regen_table);
     let (name, row) = TABLE[0];
     let wire = decode_hex(row.0);
     let (statement, rest) = Multiproof::try_decode_from(wire.as_slice())
@@ -227,6 +275,7 @@ fn test_committed_statement_verifies() {
 /// committed challenge, checked with dalek arithmetic only
 #[test]
 fn test_committed_signature_satisfies_the_verification_equation() {
+    kat_regen::maybe_regen(regen_table);
     let (name, row) = TABLE[0];
     let wire = decode_hex(row.0);
     let (statement, rest) = Multiproof::try_decode_from(wire.as_slice())
@@ -286,6 +335,7 @@ fn test_committed_signature_satisfies_the_verification_equation() {
 /// alone derives a different sign-message value than the committed one
 #[test]
 fn test_family_challenge_diverges_from_base() {
+    kat_regen::maybe_regen(regen_table);
     let (name, row) = TABLE[0];
     let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
         .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
@@ -321,4 +371,64 @@ fn statement_u(mp: &Multiproof) -> [u8; 32] {
         .key_bytes()
         .expect("the key bytes read");
     bytes.as_slice().try_into().expect("the key is 32 bytes")
+}
+
+/// the label prefix of the mode table this build compiles
+///
+/// The default build pins the legacy Keccak duplex table (`mode0-` labels)
+/// and the `fips` build pins the SHAKE256 duplex table (`mode1-` labels).
+const fn mode_prefix() -> &'static str {
+    if cfg!(feature = "fips") {
+        "mode1-"
+    } else {
+        "mode0-"
+    }
+}
+
+/// the marker span of one row element: the value line alone, in the
+/// layout the tuple keeps
+fn element_content(value: &str) -> String {
+    format!("        \"{value}\",\n")
+}
+
+/// the regeneration run of the committed table
+///
+/// The three marked spans recompute from committed inputs alone: the
+/// committed coordinate is the RFC 7748 ladder output of the committed
+/// fixture seed, the Edwards form lifts it, and the family challenge
+/// absorbs the committed statement transcript with the two key-point
+/// appends. The fresh signing nonce moves no marked span, and a run of
+/// the other mode leaves the inactive table untouched, because the
+/// prefix selects only the spans of the table this build compiles.
+fn regen_table() {
+    let prefix = mode_prefix();
+    let (name, row) = TABLE[0];
+    let wire = decode_hex(row.0);
+    let (statement, rest) = Multiproof::try_decode_from(wire.as_slice())
+        .expect("the committed statement wire decodes as a Multiproof");
+    assert!(
+        rest.is_empty(),
+        "{name}: the committed statement wire decodes completely"
+    );
+    let u = MontgomeryPoint::mul_base_clamped(ALICE_SEED).to_bytes();
+    let a_ed = lift(&u);
+    let mut ts = transcript::statement_transcript(&statement)
+        .expect("the committed statement transcript opens");
+    ts.append_label(b"montgomery-public-key", &u);
+    ts.append_label(b"edwards-public-key", &a_ed.compress().to_bytes());
+    let mut challenge = [0u8; 32];
+    ts.challenge_bytes(b"sign-message", &mut challenge)
+        .expect("the family challenge derives");
+    let blocks = [
+        (format!("{prefix}montgomery-u"), hex(&u)),
+        (
+            format!("{prefix}edwards-lift"),
+            hex(&a_ed.compress().to_bytes()),
+        ),
+        (format!("{prefix}family-challenge"), hex(&challenge)),
+    ]
+    .into_iter()
+    .map(|(label, value)| (label, element_content(&value)))
+    .collect::<Vec<_>>();
+    kat_regen::splice_all(Path::new(SOURCE), &blocks);
 }

@@ -36,8 +36,9 @@ use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyVie
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
     AttrId, Builder as StatementBuilder, CreatedPop, Error, Multiproof, MultiproofError, ProofRole,
-    SignStateGuard, create_authorization_pop, create_key_publication_pop, transcript,
-    verify_authorization_pop, verify_key_publication_pop,
+    ROLE_SITE_LOCAL_BASE, SignStateGuard, UpdateContext, check_key, check_path,
+    create_authorization_pop, create_key_publication_pop, transcript, verify_authorization_pop,
+    verify_evidence, verify_key_publication_pop,
 };
 #[cfg(feature = "compat")]
 use multi_sig::ViewBuilder as MultisigViewBuilder;
@@ -897,4 +898,310 @@ fn test_freshness_mismatch_rejected() {
         matches!(err, Error::Multiproof(MultiproofError::FreshnessMismatch)),
         "expected FreshnessMismatch, got {err:?}"
     );
+}
+
+// -- the uniform pipeline over the proposed update event
+
+/// the key path the update-context facts of these tests modify: the same
+/// bytes as the application context the key-publication statements publish
+/// into
+fn published_path() -> String {
+    String::from_utf8(CONTEXT.to_vec()).expect("the publication context is a key path")
+}
+
+/// the fixed update record of the pipeline tests: the position values of
+/// `position` and the key `published_key` the event publishes, over the
+/// context path
+fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateContext {
+    UpdateContext {
+        subject: position.subject.clone(),
+        seqno: position.seqno,
+        prev_cid: position.prev_cid.clone(),
+        lipmaa_cid: position.lipmaa_cid.clone(),
+        log_genesis_cid: position.log_genesis_cid.clone(),
+        entry_version: position.entry_version,
+        protocol_version: position.protocol_version,
+        published_key: published_key.to_vec(),
+        published_path: published_path(),
+    }
+}
+
+/// the canonical wire of the statement's public-key attribute, the key the
+/// event must publish for the binding to close
+fn published_key_of(mp: &Multiproof) -> Vec<u8> {
+    mp.attributes
+        .get(&AttrId::PublicKey)
+        .cloned()
+        .expect("a key-publication statement carries its public key")
+}
+
+/// a statement re-assembled around one replaced attribute value
+fn rebuilt_with(mp: &Multiproof, id: AttrId, value: &[u8]) -> Multiproof {
+    let mut rebuilt = mp.clone();
+    rebuilt.attributes.insert(id, value.to_vec());
+    rebuilt
+}
+
+/// The pipeline accepts a matched record: the evidence carries its
+/// publication context, the direct binding checks pass, and the uniform
+/// entry verifies the statement with and without the stateful-key guard.
+#[test]
+fn test_update_context_verification_accepts_a_matched_record() {
+    let position = position();
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
+
+    // the evidence carries the publication context the record names
+    let context = pop.proof.attributes.get(&AttrId::Context).unwrap();
+    assert_eq!(context.as_slice(), CONTEXT);
+
+    // the record's position derives the same freshness the statement binds
+    let update = update_record(&position, &published_key_of(&pop.proof));
+    assert_eq!(
+        update.derived_freshness().unwrap(),
+        position.derive_freshness().unwrap()
+    );
+
+    // the binding checks close on their own
+    check_path(&pop.proof, &update).unwrap();
+    check_key(&pop.proof, &update).unwrap();
+
+    // the uniform entry verifies the statement
+    let mut guard = SignStateGuard::new();
+    verify_evidence(&pop.proof, &update, Some(&mut guard)).unwrap();
+    verify_evidence(&pop.proof, &update, None).unwrap();
+}
+
+/// The pipeline binds the published key: a record that publishes a foreign
+/// key rejects the key binding through both the direct check and the
+/// pipeline, and a record that publishes nothing parseable fails closed.
+#[test]
+fn test_update_context_verification_rejects_a_foreign_published_key() {
+    let position = position();
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
+
+    // a foreign publishable key of another value misses the binding
+    let foreign_key = MultikeyBuilder::new(Codec::X25519Pub)
+        .with_key_bytes(&[0x0Bu8; 32])
+        .try_build()
+        .unwrap();
+    let update = update_record(&position, &Vec::from(foreign_key));
+    let binding_err = check_key(&pop.proof, &update).unwrap_err();
+    assert!(
+        matches!(
+            binding_err,
+            Error::Multiproof(MultiproofError::KeyBindingMismatch)
+        ),
+        "expected KeyBindingMismatch, got {binding_err:?}"
+    );
+    let pipeline_err = verify_evidence(&pop.proof, &update, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::KeyBindingMismatch)
+        ),
+        "expected KeyBindingMismatch, got {pipeline_err:?}"
+    );
+
+    // a record that publishes nothing parseable fails closed
+    let empty = update_record(&position, &[]);
+    let unparseable_err = check_key(&pop.proof, &empty).unwrap_err();
+    assert!(
+        matches!(
+            unparseable_err,
+            Error::Multiproof(MultiproofError::InvalidPublishedKey)
+        ),
+        "expected InvalidPublishedKey, got {unparseable_err:?}"
+    );
+    let pipeline_err = verify_evidence(&pop.proof, &empty, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::InvalidPublishedKey)
+        ),
+        "expected InvalidPublishedKey, got {pipeline_err:?}"
+    );
+}
+
+/// The pipeline binds the key path: a record that modifies another path
+/// rejects the path binding through both the direct check and the
+/// pipeline, because the evidence's context no longer names the path.
+#[test]
+fn test_update_context_verification_rejects_a_foreign_key_path() {
+    let position = position();
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
+    let mut update = update_record(&position, &published_key_of(&pop.proof));
+    update.published_path = "another/path".to_owned();
+
+    let binding_err = check_path(&pop.proof, &update).unwrap_err();
+    assert!(
+        matches!(
+            binding_err,
+            Error::Multiproof(MultiproofError::PathBindingMismatch)
+        ),
+        "expected PathBindingMismatch, got {binding_err:?}"
+    );
+    let pipeline_err = verify_evidence(&pop.proof, &update, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::PathBindingMismatch)
+        ),
+        "expected PathBindingMismatch, got {pipeline_err:?}"
+    );
+}
+
+/// The pipeline compares carried position values: a record whose sequence
+/// number moved past the evidence rejects the named position attribute,
+/// while the record the statement was made for binds through its subject
+/// and context alone.
+#[test]
+fn test_update_context_verification_compares_carried_position_values() {
+    let position = position();
+    let pop = key_publication_round_trip(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+    );
+
+    // the produced statement carries no position attributes of its own:
+    // the binding compares the carried subject and context, and every
+    // position attribute the evidence does not carry compares not at all
+    let update = update_record(&position, &published_key_of(&pop.proof));
+    for id in [
+        AttrId::SeqNo,
+        AttrId::PrevCid,
+        AttrId::LipmaaCid,
+        AttrId::GenesisCid,
+        AttrId::EntryVersion,
+        AttrId::ProtocolVersion,
+    ] {
+        assert!(
+            !pop.proof.attributes.contains_key(&id),
+            "the produced statement carries no position attributes"
+        );
+    }
+    check_path(&pop.proof, &update).unwrap();
+
+    // a statement rebuilt around a moved sequence number rejects the
+    // carried attribute against the record
+    let moved_seqno = rebuilt_with(&pop.proof, AttrId::SeqNo, &Vec::from(Varuint(43u64)));
+    let binding_err = check_path(&moved_seqno, &update).unwrap_err();
+    assert!(
+        matches!(
+            binding_err,
+            Error::Multiproof(MultiproofError::PositionAttributeMismatch(AttrId::SeqNo))
+        ),
+        "expected PositionAttributeMismatch(SeqNo), got {binding_err:?}"
+    );
+    let pipeline_err = verify_evidence(&moved_seqno, &update, None).unwrap_err();
+    assert!(
+        matches!(
+            pipeline_err,
+            Error::Multiproof(MultiproofError::PositionAttributeMismatch(AttrId::SeqNo))
+        ),
+        "expected PositionAttributeMismatch(SeqNo), got {pipeline_err:?}"
+    );
+}
+
+/// The authorization kind binds the record vacuously through the key:
+/// `check_key` passes without a published-key binding, while a foreign
+/// actor claim rejects on the freshness rule first, because the subject
+/// feeds the freshness digest the statement binds.
+#[test]
+fn test_update_context_authorization_binds_the_record() {
+    let position = position();
+    let pop = create_authorization_pop(
+        &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
+        "ml-dsa-65-v1",
+        &position,
+    )
+    .expect("the authorization prover succeeds");
+
+    // the authorization kind carries no published-key binding, so the
+    // record's key can be any parseable key of another codec
+    let foreign_key = MultikeyBuilder::new(Codec::Mlkem768Pub)
+        .with_key_bytes(&[0x0Bu8; 1184])
+        .try_build()
+        .unwrap();
+    let update = update_record(&position, &Vec::from(foreign_key));
+    check_key(&pop.proof, &update).unwrap();
+    verify_evidence(&pop.proof, &update, None).unwrap();
+
+    // a record whose actor claims another subject rejects on the
+    // freshness rule before the binding checks: the subject feeds the
+    // digest the statement's freshness attribute binds
+    let mut foreign = update_record(&position, &published_key_of(&pop.proof));
+    foreign.subject = b"another-subject".to_vec();
+    let freshness_err = verify_evidence(&pop.proof, &foreign, None).unwrap_err();
+    assert!(
+        matches!(
+            freshness_err,
+            Error::Multiproof(MultiproofError::FreshnessMismatch)
+        ),
+        "expected FreshnessMismatch, got {freshness_err:?}"
+    );
+}
+
+/// The pipeline dispatches on the kind before any binding work: a
+/// site-local statement has no protocol kind, so the uniform entry rejects
+/// it before the codec allowlist, the freshness check, or the bindings.
+#[test]
+fn test_update_context_pipeline_rejects_an_unknown_kind() {
+    let position = position();
+    let mp = StatementBuilder::new(Codec::Identity)
+        .with_comment("site-local pipeline statement")
+        .with_proof_data(&[0x77u8; 16])
+        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
+        .with_role_name("publish-check")
+        .with_algorithm_name("site-proof-v1")
+        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .try_build()
+        .unwrap();
+
+    let update = update_record(
+        &position,
+        &Vec::from(
+            MultikeyBuilder::new(Codec::X25519Pub)
+                .with_key_bytes(&[0x0Bu8; 32])
+                .try_build()
+                .unwrap(),
+        ),
+    );
+    let err = verify_evidence(&mp, &update, None).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 7
+        ),
+        "expected UnknownKind at the kind resolution, got {err:?}"
+    );
+}
+
+/// The compat Ed25519 family verifies through the uniform pipeline like
+/// the post-quantum classes: the publication builds under the `compat`
+/// feature, binds the record, and verifies through both entry points.
+#[cfg(feature = "compat")]
+#[test]
+fn test_compat_ed25519_publication_verifies_through_the_pipeline() {
+    let position = position();
+    let pop = key_publication_round_trip(&ed25519_secret(), "eddsa-msig-v1");
+
+    let context = pop.proof.attributes.get(&AttrId::Context).unwrap();
+    assert_eq!(context.as_slice(), CONTEXT);
+    let update = update_record(&position, &published_key_of(&pop.proof));
+    assert_eq!(update.published_path.as_bytes(), CONTEXT);
+
+    check_path(&pop.proof, &update).unwrap();
+    check_key(&pop.proof, &update).unwrap();
+    let mut guard = SignStateGuard::new();
+    verify_evidence(&pop.proof, &update, Some(&mut guard)).unwrap();
+    verify_evidence(&pop.proof, &update, None).unwrap();
 }

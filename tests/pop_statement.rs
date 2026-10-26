@@ -4,8 +4,11 @@
 //! builder, and the built statements roundtrip.
 
 use multi_codec::Codec;
-use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError, ROLE_SITE_LOCAL_BASE};
-use multi_trait::{Null, TryDecodeFrom};
+use multi_proof::freshness::PositionContext;
+use multi_proof::{
+    AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, ROLE_SITE_LOCAL_BASE,
+};
+use multi_trait::{EncodeInto, Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
 use multi_util::Varuint;
 
@@ -358,4 +361,196 @@ fn test_transcript_mode_values() {
     let (decoded, rest) = Multiproof::try_decode_from(wire.as_slice()).unwrap();
     assert!(decoded.is_null());
     assert_eq!(rest, []);
+}
+
+// -- position attributes and the evidence kind
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// the fixed position context of these tests: real genesis and predecessor
+/// CIDs, a non-lipmaa position, and a fixed subject
+fn position() -> PositionContext {
+    PositionContext {
+        log_genesis_cid: fixed_cid(b"pop-statement genesis entry"),
+        prev_cid: fixed_cid(b"pop-statement previous entry"),
+        seqno: 42,
+        lipmaa_cid: multi_cid::Cid::null(),
+        entry_version: 1,
+        protocol_version: 2,
+        subject: b"pop-statement-subject".to_vec(),
+    }
+}
+
+/// The typed position setters roundtrip the committed position values
+/// through the wire: every attribute carries the canonical encoding of its
+/// position value, the ids sort after every statement fact, and both the
+/// key-publication and the authorization statement carry them.
+#[test]
+fn test_position_attributes_round_trip() {
+    let position = position();
+    let mp = key_publication()
+        .with_seq_no(position.seqno)
+        .with_prev_cid(&position.prev_cid)
+        .with_lipmaa_cid(&position.lipmaa_cid)
+        .with_genesis_cid(&position.log_genesis_cid)
+        .with_entry_version(position.entry_version)
+        .with_protocol_version(position.protocol_version)
+        .try_build()
+        .unwrap();
+
+    // every position attribute rides the wire as the canonical encoding
+    assert_eq!(
+        mp.attributes.get(&AttrId::SeqNo).unwrap(),
+        &Vec::from(Varuint(position.seqno))
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::PrevCid).unwrap(),
+        &position.prev_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::LipmaaCid).unwrap(),
+        &position.lipmaa_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::GenesisCid).unwrap(),
+        &position.log_genesis_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::EntryVersion).unwrap(),
+        &Vec::from(Varuint(position.entry_version))
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::ProtocolVersion).unwrap(),
+        &Vec::from(Varuint(position.protocol_version))
+    );
+
+    // the ids sort after every statement fact and end at the protocol
+    // version id
+    let ids: Vec<u8> = mp.attributes.keys().map(AttrId::code).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted);
+    assert_eq!(*ids.last().unwrap(), AttrId::ProtocolVersion.code());
+
+    // the wire roundtrips the canonical attribute set
+    let bytes: Vec<u8> = mp.clone().into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, mp);
+
+    // the authorization role carries the position attributes the same way
+    let carried = authorization()
+        .with_seq_no(position.seqno)
+        .with_prev_cid(&position.prev_cid)
+        .with_lipmaa_cid(&position.lipmaa_cid)
+        .with_genesis_cid(&position.log_genesis_cid)
+        .with_entry_version(position.entry_version)
+        .with_protocol_version(position.protocol_version)
+        .try_build()
+        .unwrap();
+    assert_eq!(
+        carried.attributes.get(&AttrId::SeqNo),
+        mp.attributes.get(&AttrId::SeqNo)
+    );
+    let bytes: Vec<u8> = carried.clone().into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, carried);
+}
+
+/// The proof-role attribute is the evidence kind: the two protocol ids
+/// read through `Multiproof::kind`, the built statements of the three
+/// role factories self-identify, and a site-local role, an absent
+/// attribute, a non-canonical value, and a foreign raw id reject with
+/// their named errors.
+#[test]
+fn test_kind_attribute_semantics() {
+    // the two protocol kinds and the roles they ride as
+    assert_eq!(ProofKind::Authorization.id(), 0);
+    assert_eq!(ProofKind::ProofOfPossession.id(), 1);
+    assert_eq!(ProofKind::Authorization.role().id(), 0);
+    assert_eq!(ProofKind::ProofOfPossession.role().id(), 1);
+
+    // the built statements self-identify
+    let auth = authorization().try_build().unwrap();
+    assert_eq!(auth.kind().unwrap(), ProofKind::Authorization);
+    let key = key_publication().try_build().unwrap();
+    assert_eq!(key.kind().unwrap(), ProofKind::ProofOfPossession);
+
+    // a site-local role has no kind
+    let site = site_local().try_build().unwrap();
+    let kind_err = site.kind().unwrap_err();
+    assert!(
+        matches!(
+            kind_err,
+            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 3
+        ),
+        "unexpected error: {kind_err:?}"
+    );
+
+    // a container without the proof-role attribute reports the absence
+    let absent_err = Multiproof::null().kind().unwrap_err();
+    assert!(
+        matches!(
+            absent_err,
+            Error::Multiproof(MultiproofError::MissingAttribute(AttrId::ProofRole))
+        ),
+        "unexpected error: {absent_err:?}"
+    );
+
+    // the kind rides the attribute as a canonical varuint: a padded
+    // encoding of a protocol id reports the value error, not a kind
+    let mut sloppy = auth.clone();
+    sloppy.attributes.insert(AttrId::ProofRole, vec![0, 0]);
+    let padded_err = sloppy.kind().unwrap_err();
+    assert!(
+        matches!(
+            padded_err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofRole, _))
+        ),
+        "unexpected error: {padded_err:?}"
+    );
+
+    // a foreign raw id has no kind through the method, and no protocol
+    // role through the statement rules either: the decode rejects it as a
+    // reserved id
+    let mut foreign = auth;
+    foreign
+        .attributes
+        .insert(AttrId::ProofRole, Vec::from(Varuint(2u64)));
+    let kind_err = foreign.kind().unwrap_err();
+    assert!(
+        matches!(kind_err, Error::Multiproof(MultiproofError::UnknownKind(2))),
+        "unexpected error: {kind_err:?}"
+    );
+    let wire: Vec<u8> = foreign.into();
+    let reserved_err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            reserved_err,
+            Error::Multiproof(MultiproofError::ReservedRole(2))
+        ),
+        "unexpected error: {reserved_err:?}"
+    );
+
+    // the key-publication statement decodes the same reserved rule, so the
+    // raw id stays the one place a kind is read from
+    let mut sloppy_key = key;
+    sloppy_key
+        .attributes
+        .insert(AttrId::ProofRole, Vec::from(Varuint(2u64)));
+    let wire: Vec<u8> = sloppy_key.into();
+    assert!(Multiproof::try_from(wire.as_slice()).is_err());
 }

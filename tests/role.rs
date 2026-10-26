@@ -4,7 +4,8 @@
 
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, ProofRole, ROLE_SITE_LOCAL_BASE,
+    AttrId, Builder, CANONICAL_SCRIPTS, Error, Multiproof, MultiproofError, ProofKind, ProofRole,
+    ROLE_SITE_LOCAL_BASE, ScriptRole, canonical_script,
 };
 use multi_trait::TryDecodeFrom;
 use multi_transcript::TranscriptMode;
@@ -370,4 +371,113 @@ fn test_role_name_value_rules() {
     let err = non_utf8.validate_statement().unwrap_err();
     assert!(matches!(err, Error::Utf8(_)), "unexpected error: {err:?}");
     assert_eq!(err.kind(), "Utf8");
+}
+
+// -- the evidence kinds map onto the role table and the script dispatch
+
+/// The two evidence kinds ride the two protocol roles: each kind's raw id is
+/// the role id its role table entry answers to, and the canonical script
+/// dispatch is total over the role-kind pairs, with the four artifacts
+/// pairwise distinct.
+#[test]
+fn test_evidence_kinds_map_to_script_roles() {
+    for kind in [ProofKind::Authorization, ProofKind::ProofOfPossession] {
+        // the kind's raw id round trips through the role table
+        let role = ProofRole::try_from_varuint(Varuint(kind.id()))
+            .unwrap_or_else(|err| panic!("kind id {kind:?} must ride the role table: {err:?}"));
+        assert_eq!(kind.role(), role);
+        assert!(!role.is_site_local());
+        assert!(!kind.role().is_site_local());
+        // the kind id equals the raw role id it rides
+        assert_eq!(role.id(), kind.id());
+
+        // the script dispatch answers both roles for every kind, and the
+        // dispatch result is the table's own artifact
+        for script_role in [ScriptRole::Prover, ScriptRole::Verifier] {
+            let artifact = canonical_script(script_role, kind);
+            assert_eq!(artifact.kind, kind);
+            assert_eq!(artifact.role, script_role);
+        }
+        let prover = canonical_script(ScriptRole::Prover, kind);
+        let verifier = canonical_script(ScriptRole::Verifier, kind);
+        assert_ne!(prover.digest(), verifier.digest());
+    }
+    assert_eq!(
+        ProofKind::Authorization.role(),
+        ProofRole::Authorization,
+        "the authorization kind rides the authorization role"
+    );
+    assert_eq!(
+        ProofKind::ProofOfPossession.role(),
+        ProofRole::KeyPublication,
+        "the proof-of-possession kind rides the key-publication role"
+    );
+
+    // the four canonical artifacts are pairwise distinct
+    for (index, artifact) in CANONICAL_SCRIPTS.iter().enumerate() {
+        for other in &CANONICAL_SCRIPTS[index + 1..] {
+            assert_ne!(artifact.digest(), other.digest());
+            assert_ne!(artifact.bytes, other.bytes);
+        }
+    }
+}
+
+/// A complete protocol statement carries its kind as the proof-role
+/// attribute: the raw varuint is exactly the kind's id, and the kind
+/// survives the wire round trip. A built site-local statement has no kind.
+#[test]
+fn test_kind_attribute_pairs_with_the_role_table() {
+    // the authorization statement
+    let auth = authorization_statement().try_build().unwrap();
+    assert_eq!(auth.kind().unwrap(), ProofKind::Authorization);
+    assert_eq!(
+        auth.attributes.get(&AttrId::ProofRole).unwrap().as_slice(),
+        Vec::from(Varuint(ProofKind::Authorization.id())).as_slice()
+    );
+
+    // the key-publication statement
+    let publication = key_publication_statement().try_build().unwrap();
+    assert_eq!(publication.kind().unwrap(), ProofKind::ProofOfPossession);
+    assert_eq!(
+        publication
+            .attributes
+            .get(&AttrId::ProofRole)
+            .unwrap()
+            .as_slice(),
+        Vec::from(Varuint(ProofKind::ProofOfPossession.id())).as_slice()
+    );
+
+    // both survive the wire round trip
+    for (statement, kind) in [
+        (auth, ProofKind::Authorization),
+        (publication, ProofKind::ProofOfPossession),
+    ] {
+        let bytes: Vec<u8> = statement.clone().into();
+        let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+        assert_eq!(decoded, statement);
+        assert_eq!(decoded.kind().unwrap(), kind);
+    }
+
+    // a site-local statement carries no kind
+    let site_local = site_local_statement().try_build().unwrap();
+    let err = site_local.kind().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownKind(id))
+                if id == SITE_LOCAL_FIRST + 11
+        ),
+        "unexpected error: {err:?}"
+    );
+    let bytes: Vec<u8> = site_local.into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    let err = decoded.kind().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownKind(id))
+                if id == SITE_LOCAL_FIRST + 11
+        ),
+        "unexpected error on the decoded statement: {err:?}"
+    );
 }

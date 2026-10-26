@@ -3,10 +3,13 @@
 #![allow(clippy::explicit_iter_loop)]
 
 use multi_codec::Codec;
-use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError, ProofRole};
-use multi_trait::{Null, TryDecodeFrom};
+use multi_proof::{
+    AttrId, Builder, Error, Multiproof, MultiproofError, PROVER_SCRIPT_SIGIL, PositionContext,
+    ProofKind, ProofRole, ProverScript, SIGIL, VERIFIER_SCRIPT_SIGIL, VerifierScript, statement,
+};
+use multi_trait::{EncodeInto, Null, TryDecodeFrom};
 use multi_transcript::TranscriptMode;
-use multi_util::CodecInfo;
+use multi_util::{CodecInfo, Varbytes, Varuint};
 
 /// the raw wire id of a site-local role used by these tests
 const SITE_LOCAL_ID: u64 = 1 << 32;
@@ -364,4 +367,307 @@ fn test_null_multiproof_serde_json() {
     let decoded: Multiproof = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded, mp);
     assert!(decoded.is_null());
+}
+
+// -- evidence container kinds, canonical attributes, and position values
+
+/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    builder.update(data);
+    builder.try_build().unwrap()
+}
+
+/// a fixed target CID over a sha2-256 multihash of the given bytes
+fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    multi_cid::cid::Builder::new(Codec::Cidv1)
+        .with_target_codec(Codec::MultiproofEvidence)
+        .with_hash(&fixed_multihash(data))
+        .try_build()
+        .unwrap()
+}
+
+/// the fixed position context of these tests: real genesis and predecessor
+/// CIDs, a non-lipmaa position, and a fixed subject
+fn position() -> PositionContext {
+    PositionContext {
+        log_genesis_cid: fixed_cid(b"multiproof genesis entry"),
+        prev_cid: fixed_cid(b"multiproof previous entry"),
+        seqno: 42,
+        lipmaa_cid: multi_cid::Cid::null(),
+        entry_version: 1,
+        protocol_version: 2,
+        subject: b"multiproof-subject".to_vec(),
+    }
+}
+
+/// an authorization statement carrying the position attributes of the
+/// fixed position
+fn positioned_authorization(proof: &[u8]) -> Multiproof {
+    let position = position();
+    authorization(Codec::EddsaMsig, "position round trip")
+        .with_proof_data(proof)
+        .with_seq_no(position.seqno)
+        .with_prev_cid(&position.prev_cid)
+        .with_lipmaa_cid(&position.lipmaa_cid)
+        .with_genesis_cid(&position.log_genesis_cid)
+        .with_entry_version(position.entry_version)
+        .with_protocol_version(position.protocol_version)
+        .try_build()
+        .unwrap()
+}
+
+/// The evidence container self-describes its kind and roundtrips the
+/// position attributes of the statement: the decode is keyed by the
+/// evidence sigil `0xd04001`, the kind reads the proof-role attribute, and
+/// every position value rides the wire in its canonical encoding.
+#[test]
+fn test_evidence_container_round_trips_the_position() {
+    let position = position();
+    let mp = positioned_authorization(&[0x42u8; 64]);
+
+    // the evidence sigil is the 0xd04001 multicodec of the container
+    assert_eq!(SIGIL, Codec::MultiproofEvidence);
+    assert_eq!(SIGIL.code(), 0xd0_4001);
+    assert_eq!(mp.codec(), Codec::EddsaMsig);
+
+    // the kind reads the proof-role attribute: raw id 0 is authorization
+    assert_eq!(mp.kind().unwrap(), ProofKind::Authorization);
+    assert_eq!(ProofKind::Authorization.id(), 0);
+    assert_eq!(ProofKind::Authorization.role(), ProofRole::Authorization);
+
+    // the position attributes carry the canonical encodings of the values
+    assert_eq!(
+        mp.attributes.get(&AttrId::SeqNo).unwrap(),
+        &Vec::from(Varuint(position.seqno))
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::PrevCid).unwrap(),
+        &position.prev_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::LipmaaCid).unwrap(),
+        &position.lipmaa_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::GenesisCid).unwrap(),
+        &position.log_genesis_cid.encode_into()
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::EntryVersion).unwrap(),
+        &Vec::from(Varuint(position.entry_version))
+    );
+    assert_eq!(
+        mp.attributes.get(&AttrId::ProtocolVersion).unwrap(),
+        &Vec::from(Varuint(position.protocol_version))
+    );
+
+    // the wire round-trips the canonical form of the content
+    let bytes: Vec<u8> = mp.clone().into();
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, mp);
+    let reencoded: Vec<u8> = decoded.into();
+    assert_eq!(reencoded, bytes);
+}
+
+/// The attribute table serializes canonically: the attributes emit in
+/// ascending id order, every statement fact before the position
+/// attributes, in one fixed sequence.
+#[test]
+fn test_attribute_order_is_canonical() {
+    let mp = positioned_authorization(&[0x42u8; 64]);
+    let ids: Vec<u8> = mp.attributes.keys().map(AttrId::code).collect();
+    assert_eq!(
+        ids.as_slice(),
+        &[
+            0x00, 0x01, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11
+        ]
+    );
+}
+
+/// The canonical attributes framing absorbs the proof-free statement: the
+/// `wacc-pop-attrs-v1` prefix, the framed attribute count, the pairs in
+/// canonical order without the proof payload, and byte forms that do not
+/// depend on the construction order or the payload size.
+#[test]
+fn test_attribute_framing_is_canonical() {
+    let mp = positioned_authorization(&[0x42u8; 64]);
+    let bytes = statement::canonical_attributes(&mp);
+
+    // the framing prefix and the framed attribute count; the count names
+    // the carried attributes without the proof payload
+    assert_eq!(statement::ATTRS_FRAMING, &b"wacc-pop-attrs-v1"[..]);
+    let (count, mut rest) =
+        Varuint::<usize>::try_decode_from(&bytes[statement::ATTRS_FRAMING.len()..]).unwrap();
+    assert_eq!(count.to_inner(), 10);
+    assert_eq!(mp.attributes.len(), 11);
+
+    // the pairs emit in canonical order, and no pair carries the payload
+    let mut seen: Vec<u8> = Vec::new();
+    while !rest.is_empty() {
+        let (id, next) = Varuint::<u8>::try_decode_from(rest).unwrap();
+        let (_, next) = Varbytes::try_decode_from(next).unwrap();
+        let raw = id.to_inner();
+        assert_ne!(raw, AttrId::ProofData.code());
+        seen.push(raw);
+        rest = next;
+    }
+    assert_eq!(
+        seen.as_slice(),
+        &[0x01, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]
+    );
+
+    // the byte form does not depend on the construction order: the same
+    // attribute values inserted through raw setters in reverse order frame
+    // identically
+    let mut builder = Builder::new(Codec::EddsaMsig).with_comment("position round trip");
+    for (id, value) in mp.attributes.iter().rev() {
+        builder = builder.with_attribute(*id, value.as_slice());
+    }
+    let reassembled = builder.try_build().unwrap();
+    assert_eq!(statement::canonical_attributes(&reassembled), bytes);
+
+    // two statements that differ only in their proof data frame identically
+    let other = positioned_authorization(&[0xC7u8; 2048]);
+    assert_ne!(mp.attributes, other.attributes);
+    assert_eq!(
+        statement::canonical_attributes(&other),
+        statement::canonical_attributes(&mp)
+    );
+}
+
+/// The canonical statement bytes are the wire form of the proof-free
+/// statement: the sigil, the proof-system codec, the comment, the framed
+/// count, and the pairs in canonical order, with no proof-data pair.
+#[test]
+fn test_canonical_statement_is_the_proof_free_wire_form() {
+    let mp = positioned_authorization(&[0x42u8; 64]);
+    let bytes = statement::canonical_statement(&mp);
+
+    // the header follows the container wire production
+    let (sigil, rest) = Codec::try_decode_from(bytes.as_slice()).unwrap();
+    assert_eq!(sigil, SIGIL);
+    let (codec, rest) = Codec::try_decode_from(rest).unwrap();
+    assert_eq!(codec, mp.codec());
+    let (comment, rest) = Varbytes::try_decode_from(rest).unwrap();
+    assert_eq!(comment.to_inner(), mp.comment.as_bytes());
+
+    // the count and pairs carry the attribute set without the proof payload
+    let (count, mut rest) = Varuint::<usize>::try_decode_from(rest).unwrap();
+    assert_eq!(count.to_inner(), 10);
+    let mut seen: Vec<(u8, Vec<u8>)> = Vec::new();
+    while !rest.is_empty() {
+        let (id, next) = Varuint::<u8>::try_decode_from(rest).unwrap();
+        let (value, next) = Varbytes::try_decode_from(next).unwrap();
+        seen.push((id.to_inner(), value.to_inner()));
+        rest = next;
+    }
+    let expected: Vec<(u8, Vec<u8>)> = mp
+        .attributes
+        .iter()
+        .filter(|(id, _)| **id != AttrId::ProofData)
+        .map(|(id, value)| (id.code(), value.clone()))
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+/// The retired statement and relay sigils of the 2.0.0 allocation report
+/// their removal at decode: the container decoder maps their varint bytes
+/// to the named removal error, and both script decoders report the same
+/// removal for the same bytes instead of an unknown-code error.
+#[test]
+fn test_retired_sigils_report_their_removal() {
+    for raw in [0xd0_1330u64, 0xd0_1331] {
+        let mut wire = Vec::from(Varuint(raw));
+        wire.extend_from_slice(&[0x01, 0x02]);
+
+        let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
+            ),
+            "unexpected container error for {raw:x}: {err:?}"
+        );
+        assert_eq!(err.kind(), "Multiproof");
+
+        let err = ProverScript::try_from(wire.as_slice()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
+            ),
+            "unexpected prover error for {raw:x}: {err:?}"
+        );
+
+        let err = VerifierScript::try_from(wire.as_slice()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
+            ),
+            "unexpected verifier error for {raw:x}: {err:?}"
+        );
+    }
+}
+
+/// The evidence and script container kinds reject each other: a script
+/// container wire is not the evidence sigil a `Multiproof` decode keys on,
+/// and the evidence wire is not the script sigil either script decoder
+/// keys on.
+#[test]
+fn test_script_and_evidence_container_kinds_reject_each_other() {
+    for sigil in [PROVER_SCRIPT_SIGIL, VERIFIER_SCRIPT_SIGIL] {
+        let mut wire = Vec::from(sigil);
+        wire.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+
+        let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+        assert!(
+            matches!(err, Error::Multiproof(MultiproofError::MissingSigil)),
+            "unexpected container error for {sigil:?}: {err:?}"
+        );
+    }
+
+    // the evidence wire behind a script decoder reports the container kind
+    // it found instead
+    let mut evidence = Vec::from(SIGIL);
+    evidence.extend_from_slice(&[0x01, 0x02]);
+    let err = ProverScript::try_from(evidence.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofEvidence))
+        ),
+        "unexpected prover error: {err:?}"
+    );
+    let err = VerifierScript::try_from(evidence.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofEvidence))
+        ),
+        "unexpected verifier error: {err:?}"
+    );
+
+    // a prover script wire rejects a verifier decode and the reverse
+    let mut prover = Vec::from(PROVER_SCRIPT_SIGIL);
+    prover.extend_from_slice(&[0x01, 0x02]);
+    let err = VerifierScript::try_from(prover.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofProver))
+        ),
+        "unexpected verifier error: {err:?}"
+    );
+    let mut verifier = Vec::from(VERIFIER_SCRIPT_SIGIL);
+    verifier.extend_from_slice(&[0x01, 0x02]);
+    let err = ProverScript::try_from(verifier.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofVerifier))
+        ),
+        "unexpected prover error: {err:?}"
+    );
 }

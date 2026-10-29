@@ -67,6 +67,10 @@ interface host {
     /// encoding of the null CID. No field has a default, and no field is
     /// ever blank in a fresh derivation.
     ///
+    /// The host owns the `log-vlad` and `update-content` values: it
+    /// supplies both from its own composed record, and a script-supplied
+    /// record whose values differ rejects before any check runs.
+    ///
     /// No transcript step absorbs the publication record on its own. The
     /// `evidence-check-path`, `evidence-check-key`, and `check-sig`
     /// operations bind the evidence against it.
@@ -89,6 +93,12 @@ interface host {
         published-key: list<u8>,
         /// the key path the proposed update event modifies
         published-path: string,
+        /// the canonical bytes of the log's VLAD identifier
+        log-vlad: list<u8>,
+        /// the proposal content bytes of the pending entry: the canonical
+        /// encoding of the entry's `ops`, `locks`, and `unlock` regions in
+        /// the entry's binary layout order
+        update-content: list<u8>,
     }
 
     /// one labeled absorb step of the evidence transcript
@@ -208,6 +218,16 @@ interface host {
     /// match fails.
     check-sig: func(evidence: list<u8>, position: update-position, challenge: list<u8>) -> verify-result;
 
+    /// check one evidence blob of the run against the script's declared
+    /// slots
+    ///
+    /// The declaration of the calling script names the evidence slots the
+    /// script accepts, and the operation verifies the blob against the
+    /// declaration and the position. An undeclared slot fails closed and
+    /// consumes no check; a declared slot fed no blob is a failed check;
+    /// a false verdict consumes one check.
+    check-evidence: func(evidence: list<u8>, position: update-position) -> verify-result;
+
     // ---- registry operations, moved from the retired pop interface ----
 
     /// the post-quantum signature codecs authorized for every role
@@ -216,6 +236,7 @@ interface host {
     /// the KEM public-key codecs of the scheme-suite registry
     kem-pop-codecs: func() -> list<u64>;
 
-    /// the scheme-suite registry as (key-algorithm code, suite, active) rows
-    scheme-suite-registry: func() -> list<tuple<u64, string, u8>>;
+    /// the scheme-suite registry as (key-algorithm code, suite, active,
+    /// scheme class, one-time property) rows
+    scheme-suite-registry: func() -> list<tuple<u64, string, u8, u8, u8>>;
 }

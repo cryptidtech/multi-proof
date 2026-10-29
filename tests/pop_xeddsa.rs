@@ -87,6 +87,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"pop-xeddsa-subject".to_vec(),
+        log_vlad: b"pop-xeddsa log vlad".to_vec(),
+        update_content: b"pop-xeddsa proposal content".to_vec(),
     }
 }
 
@@ -601,6 +603,8 @@ fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateCont
         published_path: std::str::from_utf8(CONTEXT)
             .expect("the publication context is a key path")
             .to_owned(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content.clone(),
     }
 }
 

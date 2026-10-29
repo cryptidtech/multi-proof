@@ -302,6 +302,8 @@ pub(crate) fn absorb_specialization(
 ///     entry_version: 1,
 ///     protocol_version: 1,
 ///     subject: b"example-subject".to_vec(),
+///     log_vlad: b"example-log-vlad".to_vec(),
+///     update_content: b"example-proposal-content".to_vec(),
 /// };
 /// let pop = create_key_publication_pop(&secret, "xeddsa-x25519-v1", b"example-context", &position)
 ///     .unwrap();
@@ -704,6 +706,8 @@ mod tests {
             entry_version: 1,
             protocol_version: 1,
             subject: b"spec-steps-subject".to_vec(),
+            log_vlad: b"spec-steps log vlad".to_vec(),
+            update_content: b"spec-steps proposal content".to_vec(),
         };
         let mp = Builder::new(Codec::XeddsaMsig)
             .with_proof_data(&[0u8; 1])
@@ -760,6 +764,8 @@ mod tests {
             entry_version: 1,
             protocol_version: 1,
             subject: b"determinism-subject".to_vec(),
+            log_vlad: b"determinism log vlad".to_vec(),
+            update_content: b"determinism proposal content".to_vec(),
         };
         let mp = Builder::new(Codec::XeddsaMsig)
             .with_proof_data(&[0u8; 1])

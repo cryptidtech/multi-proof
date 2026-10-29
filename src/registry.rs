@@ -5,7 +5,12 @@
 //! Every published statement names the scheme suite its proof-system codec
 //! pairs with. The registry answers, for a suite: which key codec it
 //! publishes, which proof-system codec its containers carry, how large a
-//! proof it accepts, and which proof roles its statements may carry.
+//! proof it accepts, and which proof roles its statements may carry. Each
+//! row also carries two classification fields, the scheme class and the
+//! one-time property: the class feeds the check positions of a governing
+//! declaration and the winner rules of the provenance-log protocol, and the
+//! one-time property marks the codecs whose proofs consume a one-time
+//! state position.
 //!
 //! Suites the crate registers without implementing are
 //! [`registry::SuiteStatus::GatePending`] and fail closed at statement validation
@@ -90,6 +95,84 @@ impl SuiteRoles {
     }
 }
 
+/// the scheme class a registry row classifies its codec into
+///
+/// A `single-signer` codec binds its proof to one public key, and a
+/// `threshold` codec checks its proof over a t-of-n share set. Every row of
+/// this version classifies `single-signer`: a threshold codec enters
+/// through the site-local extension of a threshold scheme. The class feeds
+/// the check positions of a governing declaration
+/// ([`crate::declaration`]) and the winner rules of the provenance-log
+/// protocol, where the threshold class outranks the single-signer class.
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
+pub enum SchemeClass {
+    /// the codec binds its proof to one public key
+    SingleSigner,
+    /// the codec checks its proof over a t-of-n share set
+    Threshold,
+}
+
+impl SchemeClass {
+    /// the wire byte of the classification: `0` is single-signer, `1` is
+    /// threshold
+    #[must_use]
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::SingleSigner => 0,
+            Self::Threshold => 1,
+        }
+    }
+
+    /// the classification a wire byte carries, or `None` for a byte outside
+    /// the two defined values
+    #[must_use]
+    pub const fn from_wire(wire: u8) -> Option<Self> {
+        match wire {
+            0 => Some(Self::SingleSigner),
+            1 => Some(Self::Threshold),
+            _ => None,
+        }
+    }
+}
+
+/// the one-time property a registry row classifies its codec into
+///
+/// A `one-time` codec consumes one-time state per proof, and the consumed
+/// datum is the codec's one-time state position; a `reusable` codec carries
+/// no such consumption. The XMSS rows, the Lamport-Merkle rows, and the
+/// MPCitH KEM rows classify `one-time`; every other row classifies
+/// `reusable`. A governing declaration admits one-time codecs only, so the
+/// evidence a governing run verifies consumes a one-time state position.
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
+pub enum OneTimeProperty {
+    /// the codec carries no per-proof one-time state
+    Reusable,
+    /// the codec consumes one-time state per proof
+    OneTime,
+}
+
+impl OneTimeProperty {
+    /// the wire byte of the property: `0` is reusable, `1` is one-time
+    #[must_use]
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::Reusable => 0,
+            Self::OneTime => 1,
+        }
+    }
+
+    /// the property a wire byte carries, or `None` for a byte outside the
+    /// two defined values
+    #[must_use]
+    pub const fn from_wire(wire: u8) -> Option<Self> {
+        match wire {
+            0 => Some(Self::Reusable),
+            1 => Some(Self::OneTime),
+            _ => None,
+        }
+    }
+}
+
 /// one registered scheme suite
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuiteRow {
@@ -102,6 +185,10 @@ pub struct SuiteRow {
     pub proof_codec: Option<Codec>,
     /// the roles the suite's proofs may carry
     pub roles: SuiteRoles,
+    /// the scheme class the suite classifies into
+    pub class: SchemeClass,
+    /// the one-time property the suite classifies into
+    pub one_time: OneTimeProperty,
     /// the per-suite maximum proof size in bytes
     pub cap: usize,
     /// the activation status
@@ -124,6 +211,12 @@ const fn sig_row(
             authorization: policy,
             key_publication: true,
         },
+        class: SchemeClass::SingleSigner,
+        one_time: if crate::signature::is_stateful_codec(codec) {
+            OneTimeProperty::OneTime
+        } else {
+            OneTimeProperty::Reusable
+        },
         cap,
         status: SuiteStatus::Active,
     }
@@ -140,6 +233,8 @@ const fn kem_row(suite: &'static str, codec: Codec, cap: usize) -> SuiteRow {
             authorization: AuthorizationPolicy::Never,
             key_publication: true,
         },
+        class: SchemeClass::SingleSigner,
+        one_time: OneTimeProperty::OneTime,
         cap,
         status: SuiteStatus::GatePending,
     }
@@ -401,6 +496,8 @@ pub const SCHEME_SUITES: [SuiteRow; 57] = [
             authorization: AuthorizationPolicy::Never,
             key_publication: true,
         },
+        class: SchemeClass::SingleSigner,
+        one_time: OneTimeProperty::Reusable,
         cap: CAP_XEDDSA,
         status: SuiteStatus::Active,
     },
@@ -562,6 +659,8 @@ mod tests {
                 authorization: AuthorizationPolicy::Always,
                 key_publication: true,
             },
+            class: SchemeClass::SingleSigner,
+            one_time: OneTimeProperty::Reusable,
             cap: CAP_UNSET,
             status: SuiteStatus::Active,
         };

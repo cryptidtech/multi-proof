@@ -351,6 +351,48 @@ host sits with the caller: a caller that needs the statement rules
 unconditionally runs `evidence-validate` itself or verifies through the
 native pipeline.
 
+## The Check-Evidence Surface
+
+The `check-evidence` operation of `cryptid:wacc/host@2.0.0` runs the
+multi-check evidence checks of a lock script, and the declaration of the
+calling script is its coverage contract. The declaration names the
+evidence slots the script accepts in check order: the slot at index `k`
+is the declared check at check position `k`, each slot names the evidence
+kinds and codec classes it admits, and the declaration is content the
+site controls — a script is a pinned component artifact, so an attacker
+controls only the entry evidence the script feeds, never the declaration
+itself.
+
+The operation can only reject, and it never admits. The `check-evidence`
+semantics fail closed:
+
+- A declared slot whose entry carries the evidence blob verifies through
+  the native pipeline and the verdict rule of the script components: an
+  evidence blob the pipeline backs never depends on the declaration. A
+  false verdict consumes one from the run's check count.
+- A declared slot whose entry carries no blob is a failed check, and it
+  consumes one from the run's check count.
+- Evidence that no declared slot admits, and a blob that does not decode,
+  is undeclared: the check reports failure and consumes no count.
+
+A verdict the pipeline backs ends the run at a succeeded check, and the
+run's check count is the count the winner rules compare. The native
+ordered run of the contract is `verify_declaration` in `src/verifier.rs`,
+and the declaration type with its slot admission, root-pattern rules, and
+canonical digest is `src/declaration.rs`. The root pattern orders the
+governing declaration of the root key path: the recovery-threshold
+evidence check at check position 0, the single-key authorization check at
+position 1, and one-time codec admission in every slot.
+
+The check binds against the position record's host-owned fields: the
+`log-vlad` and `update-content` values of an `update-position` the caller
+of a script export supplies belong to the host, which carries its own
+copy, and a script-supplied record whose values differ rejects before any
+check runs. The other record fields bind the evidence through the same
+freshness and path and key checks the pipeline entries run, so an attacker
+can only lower the count of a run by feeding evidence the pipeline
+rejects, and rejects never admit.
+
 ## The `fips` Feature
 
 The `fips` feature changes two algorithm selections, and the selections
@@ -422,7 +464,48 @@ in this workspace reconciles or detects that double acceptance, and a
 dispute layer inherits the conflicting claims. The provenance-log
 integration replaces the process-local guard with shared log state across
 the integration boundary, and that replacement is a required part of the
-provenance-log round. No persistence API exists in this release.
+provenance-log round. The guard carries its record across sessions through
+the export and import of the one-time state duties section; no automatic
+persistence exists in this release.
+
+## One-Time State Duties
+
+The verification of a one-time-classified codec consumes a one-time state
+position. For the stateful signature codecs the consumed position is the
+leaf index the signature carries, and the native pipeline records it into
+the caller's `SignStateGuard` while the verification holds, rolling the
+record back when the verification fails. For the MPCitH key-generation
+proofs the consumed positions are the checked repetitions of the proof,
+and the `Kkw18::state_positions` read reports them from the proof bytes
+alone after a verification succeeds.
+
+The verifying site owns the persistence of these records: the
+`record` and `rollback` operations are public site duties, one record per
+declared key. The `export` operation serializes the consumed positions of
+the whole guard into a canonical byte form, and the `import` operation
+merges a serialized record into the guard, so a verification site that
+restarts extends the consumption state its earlier process created instead
+of starting fresh. An import never drops a position the guard holds, and
+an import that does not decode reports `StatefulGuardInvalid` and leaves
+the guard unchanged.
+
+The consumption query `consumed_position` reports whether a declared key
+already carries a consumed position. A site applies the query against the
+declared public key of every competing evidence before any winner
+comparison runs: a candidate whose declared key already carries its
+consumed position is a one-time reuse, a reuse drops out of the selection,
+and a selection whose every candidate dropped out reports `LadderExhausted`.
+The reuse rejection runs before the winner rules compare anything, so no
+rung ranks a candidate the site has already refused.
+
+The governing declarations of the script surface admit one-time
+classified codecs only, so every evidence a governing run verifies
+consumes a position the site records. Governing declarations that run
+over the script surface carry no guard: the script host's evidence
+operations and `check-sig` verification run the native pipeline with no
+guard, a stateful codec included, and the site-level reuse rejection and
+record persistence run in the site's own native verification of the
+selected evidence.
 
 ## Memory Safety
 

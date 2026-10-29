@@ -51,7 +51,8 @@ fn fixed_cid(data: &[u8]) -> Cid {
 }
 
 /// the base context of the vectors: a real genesis entry, a real
-/// predecessor, a non-lipmaa position at seqno 42
+/// predecessor, a non-lipmaa position at seqno 42, and the fixed
+/// host-owned values a composing log carries alongside the entry
 fn base_context() -> PositionContext {
     PositionContext {
         log_genesis_cid: fixed_cid(b"kat genesis entry"),
@@ -61,57 +62,76 @@ fn base_context() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"kat-log-subject".to_vec(),
+        log_vlad: b"kat log vlad".to_vec(),
+        update_content: b"kat update content 1".to_vec(),
     }
 }
 
 /// the committed known-answer table: one context name per committed digest
 ///
 /// Each entry names the position context its digest answers: the base
-/// entry, each single-field move of the base entry, and the genesis entry
-/// whose genesis and predecessor CIDs are both the null CID.
-const KAT: [(&str, &str); 6] = [
+/// entry, each single-field move of the base entry over the committed and
+/// the host-owned values alike, and the genesis entry whose genesis and
+/// predecessor CIDs are both the null CID.
+const KAT: [(&str, &str); 8] = [
     // KAT-REGEN-BEGIN entry
     (
         "entry",
-        "56d8096c9d6cc3ea1b49a9167369d776306fa0706eba2d7c5a3c0b27475c8e7d",
+        "226bf6d3fc6e2b6d01ca500dc09993ca89c9f81c6da4a2fe923031bcbbdb358c",
     ),
     // KAT-REGEN-END entry
     // KAT-REGEN-BEGIN entry-seqno-moved
     (
         "entry-seqno-moved",
-        "cd54487592240a04128b914e448e7b4a0d1e9e26f983fef2c2b3c9a1d12b8737",
+        "f4b5ae3f071166959437afca38e57b3f9e465eab02a49980203ee832528a5037",
     ),
     // KAT-REGEN-END entry-seqno-moved
     // KAT-REGEN-BEGIN entry-predecessor-moved
     (
         "entry-predecessor-moved",
-        "9332c717eff99a97158eaa8be84d69bb844829997d5eb4952019ce6bd802e764",
+        "f1f6394f68068c8d5b1c6172a2459769df1a56fbe98d3c46ee137d017833f751",
     ),
     // KAT-REGEN-END entry-predecessor-moved
     // KAT-REGEN-BEGIN entry-lipmaa-linked
     (
         "entry-lipmaa-linked",
-        "e0a15e0f8eef1aefef9f182d329f0d2a37271c34ceffff78b570dbed54f991f0",
+        "24536d24a373abf4e0514fa78e3a8385bf15d2d3ecebc6ba825166b289034af8",
     ),
     // KAT-REGEN-END entry-lipmaa-linked
     // KAT-REGEN-BEGIN entry-subject-moved
     (
         "entry-subject-moved",
-        "a7658902ef5cc06370055df048b860e8b60dce603171309e593a72af362fff58",
+        "dd46a943756006faa110c5e6115e9b62b2eeea0b94a4190ab1f3e9c48d4d768f",
     ),
     // KAT-REGEN-END entry-subject-moved
     // KAT-REGEN-BEGIN genesis-entry
     (
         "genesis-entry",
-        "f137ca4d0da701d6bc64ed29652cbf0adba4fcec7a872a6f3aa5e14b3b64bd2d",
+        "ba7d9e890210c5cc4741b805d289a38e0733de806035af7650d7b05587476f79",
     ),
     // KAT-REGEN-END genesis-entry
+    // KAT-REGEN-BEGIN entry-vlad-moved
+    (
+        "entry-vlad-moved",
+        "d0d0c329ec3263bc771820f867912d0b0ca7f5733cca081c1544318ffc5288d2",
+    ),
+    // KAT-REGEN-END entry-vlad-moved
+    // KAT-REGEN-BEGIN entry-content-moved
+    (
+        "entry-content-moved",
+        "79bccd4c87a0f15cf4f5cdf866c2ebce72d9568ba386caf8a55721b2ea0fabdc",
+    ),
+    // KAT-REGEN-END entry-content-moved
 ];
 
 /// the context of each committed case, in KAT order
 fn kat_contexts() -> Vec<PositionContext> {
     let mut entry_subject_moved = base_context();
     entry_subject_moved.subject = b"other-log-subject".to_vec();
+    let mut entry_vlad_moved = base_context();
+    entry_vlad_moved.log_vlad = b"kat log vlad 2".to_vec();
+    let mut entry_content_moved = base_context();
+    entry_content_moved.update_content = b"kat update content 2".to_vec();
     vec![
         base_context(),
         PositionContext {
@@ -135,7 +155,11 @@ fn kat_contexts() -> Vec<PositionContext> {
             entry_version: 1,
             protocol_version: 1,
             subject: b"kat-log-subject".to_vec(),
+            log_vlad: b"kat log vlad".to_vec(),
+            update_content: b"kat update content 1".to_vec(),
         },
+        entry_vlad_moved,
+        entry_content_moved,
     ]
 }
 
@@ -150,7 +174,7 @@ fn hex(bytes: &[u8]) -> String {
 /// the regeneration run of the committed table
 ///
 /// Every entry digest derives from the committed context its marker label
-/// names, in table order, and only the six marked entry spans splice.
+/// names, in table order, and only the eight marked entry spans splice.
 fn regen_table() {
     let contexts = kat_contexts();
     assert_eq!(

@@ -10,12 +10,12 @@
 //! derivation reads [`PositionContext`], and the statement's freshness
 //! attribute must equal the result.
 //!
-//! ## The derivation
+//! ## The derivation (version 2)
 //!
-//! The freshness digest is a blake3 digest over
+//! The freshness digest of this derivation version is a blake3 digest over
 //!
 //! ```text
-//! b"wacc-pop-freshness-v1"
+//! b"wacc-pop-freshness-v2"
 //! || len(log_genesis_cid) || log_genesis_cid
 //! || len(prev_cid)        || prev_cid
 //! || Varuint(seqno)
@@ -23,11 +23,25 @@
 //! || Varuint(entry_version)
 //! || Varuint(protocol_version)
 //! || len(subject)         || subject
+//! || len(log_vlad)        || log_vlad
+//! || len(update_content)  || update_content
 //! ```
 //!
 //! The `len(x) || x` framing is the canonical varuint length prefix of the
-//! value, and every CID hashes in its canonical binary encoding. Every
-//! input is fixed before the proof exists, so the freshness exists before
+//! value, and every CID hashes in its canonical binary encoding. The two
+//! appended inputs are what makes this version 2: the framing of the
+//! record's `log_vlad` bytes and the framing of the record's
+//! `update_content` bytes. The composing host derives both from the pending
+//! entry per the Provenance Logs Specification — the log's VLAD canonical
+//! bytes and the proposal content, the canonical encoding of the entry's
+//! `ops`, `locks`, and `unlock` regions in the entry's binary layout order,
+//! with the proofs map excluded — and the host owns their values: it
+//! supplies both from its own composed record, and a script-supplied record
+//! whose values differ rejects before any check runs. The
+//! `wacc-pop-freshness-v1` domain of the 0.3.0 release derives no digest in
+//! this version.
+//!
+//! Every input is fixed before the proof exists, so the freshness exists before
 //! the proof, is not prover-chosen, and moves when the entry moves to a
 //! different position.
 //!
@@ -51,7 +65,12 @@ use multi_trait::EncodeInto;
 use multi_util::{Varbytes, Varuint};
 
 /// domain prefix of the freshness derivation
-pub const FRESHNESS_DOMAIN: &[u8] = b"wacc-pop-freshness-v1";
+///
+/// The domain is the `v2` prefix: the two appended inputs — the record's
+/// `log_vlad` and `update_content` bytes — carry the version, and the
+/// `wacc-pop-freshness-v1` domain of the 0.3.0 release derives no digest
+/// in this version.
+pub const FRESHNESS_DOMAIN: &[u8] = b"wacc-pop-freshness-v2";
 
 /// freshness digest size in bytes
 pub const FRESHNESS_LEN: usize = 32;
@@ -60,7 +79,10 @@ pub const FRESHNESS_LEN: usize = 32;
 ///
 /// Every field is fixed before the proof exists. The derivation reads the
 /// struct as-is: no field has a default, and no field of the derivation is
-/// ever blank.
+/// ever blank. The record's `log_vlad` and `update_content` are host-owned
+/// values: the composing host derives both from the pending entry and
+/// supplies them from its own composed record, and a script-supplied
+/// record whose values differ rejects before any check runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionContext {
     /// the CID of the genesis entry of the log
@@ -78,6 +100,18 @@ pub struct PositionContext {
     pub protocol_version: u64,
     /// the identity bytes of the log's subject
     pub subject: Vec<u8>,
+    /// the canonical bytes of the log's VLAD identifier, host-owned
+    ///
+    /// The value is the log's VLAD canonical bytes the composing host
+    /// derives from the pending entry; the caller supplies it through the
+    /// record.
+    pub log_vlad: Vec<u8>,
+    /// the proposal content bytes of the pending entry, host-owned
+    ///
+    /// The value is the canonical encoding of the entry's `ops`, `locks`,
+    /// and `unlock` regions in the entry's binary layout order, with the
+    /// proofs map excluded; the caller supplies it through the record.
+    pub update_content: Vec<u8>,
 }
 
 impl PositionContext {
@@ -107,6 +141,12 @@ impl PositionContext {
     }
 
     /// the length-framed hash input of the derivation
+    ///
+    /// The seven position inputs keep their order, and the two appended
+    /// version-2 inputs — the log VLAD and the proposal content — frame
+    /// after the subject as the last two bytes of the input: no value
+    /// introduces a separator, so the framing alone carries the field
+    /// boundaries.
     fn framed(&self) -> Vec<u8> {
         let mut v =
             Vec::with_capacity(FRESHNESS_DOMAIN.len() + self.subject.len().saturating_add(200));
@@ -118,6 +158,8 @@ impl PositionContext {
         v.extend_from_slice(&Vec::from(Varuint(self.entry_version)));
         v.extend_from_slice(&Vec::from(Varuint(self.protocol_version)));
         v.extend_from_slice(&Varbytes::new(self.subject.clone()).encode_into());
+        v.extend_from_slice(&Varbytes::new(self.log_vlad.clone()).encode_into());
+        v.extend_from_slice(&Varbytes::new(self.update_content.clone()).encode_into());
         v
     }
 }
@@ -165,7 +207,8 @@ mod tests {
     use multi_trait::Null;
     use multi_transcript::TranscriptMode;
 
-    /// a fixed context with two real CIDs, two null CIDs, and a subject
+    /// a fixed context with two real CIDs, two null CIDs, a subject, and
+    /// the host-owned version-2 inputs
     fn ctx() -> PositionContext {
         let genesis_hash = fixed_multihash(b"genesis entry");
         let prev_hash = fixed_multihash(b"previous entry");
@@ -187,6 +230,8 @@ mod tests {
             entry_version: 1,
             protocol_version: 1,
             subject: b"subject-of-the-log".to_vec(),
+            log_vlad: b"freshness-unit log vlad".to_vec(),
+            update_content: b"freshness-unit proposal content".to_vec(),
         }
     }
 
@@ -250,6 +295,45 @@ mod tests {
         assert_ne!(
             derive_freshness(&base).unwrap(),
             derive_freshness(&changed).unwrap()
+        );
+        // the two appended version-2 inputs move the digest on their own
+        let mut changed = base.clone();
+        changed.log_vlad = b"another log vlad".to_vec();
+        assert_ne!(
+            derive_freshness(&base).unwrap(),
+            derive_freshness(&changed).unwrap()
+        );
+        let mut changed = base.clone();
+        changed.update_content = b"another proposal content".to_vec();
+        assert_ne!(
+            derive_freshness(&base).unwrap(),
+            derive_freshness(&changed).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_appended_inputs_bind_only_update_content_change() {
+        // a context that changes only the update_content still moves the
+        // digest away from a context whose log_vlad moved the same way, so
+        // the two appended inputs bind independently
+        let base = ctx();
+        let mut vlad_moved = base.clone();
+        vlad_moved.log_vlad = b"only the log vlad moved".to_vec();
+        let mut content_moved = base.clone();
+        content_moved.update_content = b"only the proposal content moved".to_vec();
+        // each single-field move diverges from the base
+        assert_ne!(
+            derive_freshness(&base).unwrap(),
+            derive_freshness(&vlad_moved).unwrap()
+        );
+        assert_ne!(
+            derive_freshness(&base).unwrap(),
+            derive_freshness(&content_moved).unwrap()
+        );
+        // the two single-field moves diverge from one another
+        assert_ne!(
+            derive_freshness(&vlad_moved).unwrap(),
+            derive_freshness(&content_moved).unwrap()
         );
     }
 

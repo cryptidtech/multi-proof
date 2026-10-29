@@ -27,6 +27,13 @@
 //! key and path values into the step data they feed, and no transcript step
 //! absorbs them separately.
 //!
+//! The record's `log_vlad` and `update_content` are the two host-owned
+//! values the freshness derivation appends in its version 2: the composing
+//! host derives both from the pending entry and carries them in its own
+//! composed record, and a script-supplied record whose values differ
+//! rejects before any check runs (the record guard of
+//! [`crate::host::ScriptContext`]).
+//!
 //! # The binding checks
 //!
 //! [`check_path`] compares the evidence's claims against the pending entry:
@@ -94,13 +101,31 @@ pub struct UpdateContext {
     pub published_key: Vec<u8>,
     /// the key path the proposed update event modifies
     pub published_path: String,
+    /// the canonical bytes of the log's VLAD identifier, host-owned
+    ///
+    /// The composing host derives the value from the pending entry — the
+    /// log's VLAD canonical bytes — and owns it: a script-supplied record
+    /// whose bytes differ rejects before any check runs. The freshness
+    /// derivation frames the bytes as one of its two appended version-2
+    /// inputs.
+    pub log_vlad: Vec<u8>,
+    /// the proposal content bytes of the pending entry, host-owned
+    ///
+    /// The composing host derives the value from the pending entry — the
+    /// canonical encoding of the entry's `ops`, `locks`, and `unlock`
+    /// regions in the entry's binary layout order, with the proofs map
+    /// excluded — and owns it the same way. The freshness derivation frames
+    /// the bytes as the other appended version-2 input.
+    pub update_content: Vec<u8>,
 }
 
 impl UpdateContext {
     /// the pending entry's position context
     ///
     /// The freshness derivation reads the position values through
-    /// [`freshness::PositionContext`]; the helper reconstructs it from the record.
+    /// [`freshness::PositionContext`], the record's `log_vlad` and
+    /// `update_content` included; the helper reconstructs it from the
+    /// record field for field.
     #[must_use]
     pub fn position(&self) -> freshness::PositionContext {
         freshness::PositionContext {
@@ -111,6 +136,8 @@ impl UpdateContext {
             entry_version: self.entry_version,
             protocol_version: self.protocol_version,
             subject: self.subject.clone(),
+            log_vlad: self.log_vlad.clone(),
+            update_content: self.update_content.clone(),
         }
     }
 
@@ -303,6 +330,8 @@ mod tests {
                 Vec::from(key)
             },
             published_path: "example/published-key-path".to_string(),
+            log_vlad: b"binding-unit log vlad".to_vec(),
+            update_content: b"binding-unit proposal content".to_vec(),
         }
     }
 
@@ -537,5 +566,34 @@ mod tests {
         );
         // the actor claim rides the subject of the position
         assert_eq!(position.subject, update.subject);
+        // the host-owned version-2 inputs ride the position helper one for
+        // one
+        assert_eq!(position.log_vlad, update.log_vlad);
+        assert_eq!(position.update_content, update.update_content);
+    }
+
+    #[test]
+    fn test_derived_freshness_binds_the_appended_inputs() {
+        // changing only the proposal content moves the record's derived
+        // freshness: the two appended inputs are version-2 derivation
+        // inputs through the update surface too
+        let base = update();
+        let mut foreign = base.clone();
+        foreign.update_content = b"another proposal content".to_vec();
+        assert_ne!(
+            base.derived_freshness().unwrap(),
+            foreign.derived_freshness().unwrap()
+        );
+        let mut foreign = base.clone();
+        foreign.log_vlad = b"another log vlad".to_vec();
+        assert_ne!(
+            base.derived_freshness().unwrap(),
+            foreign.derived_freshness().unwrap()
+        );
+        // the position helper reproduces the same divergence
+        assert_ne!(
+            base.position().derive_freshness().unwrap(),
+            foreign.position().derive_freshness().unwrap()
+        );
     }
 }

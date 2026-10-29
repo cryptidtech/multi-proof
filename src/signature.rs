@@ -502,6 +502,34 @@ fn crypto_verify(public_key: &Multikey, ms: &Multisig, challenge: &[u8; 32]) -> 
         .map_err(Error::from)
 }
 
+/// the declared public key of an evidence statement
+///
+/// Returns the canonical [`Multikey`] wire bytes the statement declares in
+/// its `public-key` attribute ([`AttrId::PublicKey`], id 0x04, documented
+/// in `crate::attribute` as the canonical `Multikey` wire bytes of the
+/// proven public key). The bytes are content-determined and arrive in
+/// exactly one canonical form, which makes them the comparison value when
+/// competing statements declare equal-class evidence: the winner rules
+/// compare the declared keys byte for byte, and competitors whose equal
+/// facts fall to the key rung separate on these bytes.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::MissingAttribute`] when the statement
+/// carries no public-key attribute, and
+/// [`MultiproofError::InvalidPublishedKey`] when the attribute bytes do
+/// not decode as a `Multikey`.
+pub fn declared_public_key(mp: &Multiproof) -> Result<Vec<u8>, MultiproofError> {
+    let bytes = crate::views::attribute_bytes(mp, AttrId::PublicKey).map_err(|err| match err {
+        // the shared attribute reader reports only the named sibling
+        // above: a lookup in the attribute table raises no other error
+        Error::Multiproof(err) => err,
+        _ => MultiproofError::MissingAttribute(AttrId::PublicKey),
+    })?;
+    Multikey::try_from(bytes).map_err(|_| MultiproofError::InvalidPublishedKey)?;
+    Ok(bytes.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,5 +861,64 @@ mod tests {
             ),
             "expected CodecMismatch, got {err:?}"
         );
+    }
+
+    /// the Ed25519 public key the declared-key tests publish
+    fn declared_key() -> Multikey {
+        multi_key::Builder::new(Codec::Ed25519Pub)
+            .with_key_bytes(&[0x05u8; 32])
+            .try_build()
+            .unwrap()
+    }
+
+    /// an eddsa-msig-v1 statement that declares the given public key
+    fn statement_declaring(key: Multikey) -> Multiproof {
+        let ms = multisig_with_sig(Codec::EddsaMsig, &[0u8; 64]);
+        Builder::new(Codec::EddsaMsig)
+            .with_proof_data(&Vec::from(ms))
+            .with_proof_role(0)
+            .with_key_algorithm(key.codec())
+            .with_public_key(&Vec::from(key))
+            .with_freshness(&[0u8; 32])
+            .with_scheme_suite("eddsa-msig-v1")
+            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .try_build()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_declared_public_key_returns_the_declared_wire_bytes() {
+        let key = declared_key();
+        let expected = Vec::from(key.clone());
+        let mp = statement_declaring(key);
+        assert_eq!(declared_public_key(&mp).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_declared_public_key_reports_missing_attribute() {
+        // a statement the statement rules accepted always publishes a key,
+        // so the miss is reachable only through containers assembled
+        // outside the statement rules; the reader names it like the other
+        // attribute rules do
+        let mp = statement_declaring(declared_key());
+        let mut missing = mp.clone();
+        missing.attributes.remove(&AttrId::PublicKey);
+        let err = declared_public_key(&missing).unwrap_err();
+        assert!(matches!(
+            err,
+            MultiproofError::MissingAttribute(AttrId::PublicKey)
+        ));
+    }
+
+    #[test]
+    fn test_declared_public_key_rejects_undecodable_key_bytes() {
+        // an attribute table assembled outside the statement rules may
+        // hold key bytes that decode as no Multikey; those bytes report
+        // the invalid published-key error, not the transparent decode error
+        let mp = statement_declaring(declared_key());
+        let mut malformed = mp.clone();
+        malformed.attributes.insert(AttrId::PublicKey, Vec::new());
+        let err = declared_public_key(&malformed).unwrap_err();
+        assert!(matches!(err, MultiproofError::InvalidPublishedKey));
     }
 }

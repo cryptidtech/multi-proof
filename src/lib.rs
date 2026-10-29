@@ -78,24 +78,24 @@
 //!     ALL_YOUR_BASE_BLAKE3, ALL_YOUR_BASE_HASH, ALL_YOUR_BASE_SHA2_256, ALL_YOUR_BASE_WASM,
 //!     ARE_BELONG_TO_US_BLAKE3, ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_SHA2_256,
 //!     ARE_BELONG_TO_US_WASM, AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder,
-//!     CANONICAL_AUTH_PROVER, CANONICAL_AUTH_VERIFIER, CANONICAL_POP_PROVER,
-//!     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, COMPAT_SIG_CODECS, CreatedPop, DataView,
-//!     DataKind, EncodedMultiproof, Error, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
+//!     Candidate, CANONICAL_AUTH_PROVER, CANONICAL_AUTH_VERIFIER, CANONICAL_POP_PROVER,
+//!     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, COMPAT_SIG_CODECS, CreatedPop, Declaration,
+//!     DeclarationRun, DataView, DataKind, EncodedMultiproof, Error, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
 //!     FOR_GREAT_JUSTICE_SHA2_256, FOR_GREAT_JUSTICE_WASM, KEM_POP_CODECS, KvpPairs, KvpValue,
-//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
-//!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError,
+//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
+//!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError, OneTimeProperty,
 //!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL, PositionContext, PrefixPolicy,
-//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX,
-//!     ScriptArtifact, ScriptContext, ScriptDescriptor, ScriptRole, ScriptSelector,
-//!     SIGN_MESSAGE_LABEL, SIGIL, SiteLocalInputs, SignStateGuard, StatementKind,
-//!     StatementView, TranscriptStep, Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL,
-//!     VerifierScript, VerifyResult, ViewBuilder, ViewKind, authorize_authorization_role,
-//!     authorize_key_publication_role, canonical_script, check_key, check_path,
-//!     create_authorization_pop, create_key_publication_pop, create_site_local_pop,
-//!     is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
-//!     sign_message_challenge, suite_for_key_codec, suite_for_name, suite_for_proof_codec,
-//!     update_position, verify_authorization_pop, verify_evidence, verify_key_publication_pop,
-//!     verify_proof,
+//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SchemeClass,
+//!     SCHEME_SUITE_MAX, ScriptArtifact, ScriptContext, ScriptDescriptor, ScriptRole,
+//!     ScriptSelector, Slot, SIGN_MESSAGE_LABEL, SIGIL, SiteLocalInputs, SignStateGuard,
+//!     StatementKind, StatementView, TranscriptStep, Unselected, UpdateContext,
+//!     VERIFIER_SCRIPT_SIGIL, VerifierScript, VerifyResult, ViewBuilder, ViewKind,
+//!     authorize_authorization_role, authorize_key_publication_role, canonical_script, check_key,
+//!     check_path, create_authorization_pop, create_key_publication_pop, create_site_local_pop,
+//!     declaration_digest, declared_public_key, is_compat_signature_codec, is_kem_pop_codec,
+//!     is_pq_signature_codec, select_winner, sign_message_challenge, suite_for_key_codec,
+//!     suite_for_name, suite_for_proof_codec, update_position, verify_authorization_pop,
+//!     verify_declaration, verify_evidence, verify_key_publication_pop, verify_proof,
 //! };
 //!
 //! fn assert_kind<K: ViewKind>(_: K) {}
@@ -111,8 +111,10 @@
 //!     is_compat_signature_codec,
 //!     is_kem_pop_codec,
 //! );
-//! let _ = (verify_evidence, verify_proof, sign_message_challenge);
+//! let _ = (verify_evidence, verify_declaration, verify_proof, sign_message_challenge);
 //! let _ = (check_path, check_key, update_position);
+//! // the declaration and winner-rules surface binds as items
+//! let _ = (declaration_digest, declared_public_key, select_winner);
 //! // the generic site-local entry point binds through its own signature
 //! let site_local: for<'a> fn(
 //!     SiteLocalInputs<'a>,
@@ -172,6 +174,12 @@
 //!     core::mem::size_of::<MultiproofError>(),
 //!     core::mem::size_of::<AttributesError>(),
 //!     core::mem::size_of::<UpdateContext>(),
+//!     core::mem::size_of::<Declaration>(),
+//!     core::mem::size_of::<DeclarationRun>(),
+//!     core::mem::size_of::<Slot>(),
+//!     core::mem::size_of::<Candidate>(),
+//!     core::mem::size_of::<SchemeClass>(),
+//!     core::mem::size_of::<OneTimeProperty>(),
 //!     core::mem::size_of::<PrefixPolicy>(),
 //!     core::mem::size_of::<ScriptDescriptor>(),
 //!     core::mem::size_of::<ScriptContext>(),
@@ -274,6 +282,13 @@ mod multiproof;
 /// The scheme-suite registry table and its accessors
 pub mod registry;
 
+/// the declaration of a multi-check verification script: the ordered
+/// coverage contract over its evidence slots
+pub mod declaration;
+
+/// the winner rules over competing evidence
+pub mod ladder;
+
 mod role;
 
 /// The signature proof family framing and stateful-key rules
@@ -306,10 +321,12 @@ pub use attribute::AttrId;
 /// Multi-proof proof roles with their table constants
 pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX};
 
-/// the statement protocol verifier entry points and the stateful-key guard
+/// the statement protocol verifier entry points, the stateful-key guard,
+/// and the ordered declaration run
 pub use verifier::{
-    SIGN_MESSAGE_LABEL, SignStateGuard, sign_message_challenge, verify_authorization_pop,
-    verify_evidence, verify_key_publication_pop, verify_proof,
+    DeclarationRun, SIGN_MESSAGE_LABEL, SignStateGuard, sign_message_challenge,
+    verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
+    verify_proof,
 };
 
 /// the proposed-update-event input surface and the binding checks every
@@ -334,6 +351,20 @@ pub use freshness::PositionContext;
 
 /// the scheme-suite registry accessors shared by the prover and verifier
 pub use registry::{suite_for_key_codec, suite_for_name, suite_for_proof_codec};
+
+/// the scheme-suite classification every row carries
+pub use registry::{OneTimeProperty, SchemeClass};
+
+/// the declaration surface: the ordered coverage contract, its slots, and
+/// its canonical digest
+pub use declaration::{Declaration, MAX_SLOT_ENTRIES, MAX_SLOTS, Slot, declaration_digest};
+
+/// the winner-rules surface: the competitor facts and the one-winner
+/// selection
+pub use ladder::{Candidate, select_winner};
+
+/// the declared public key the statement family exposes for comparison
+pub use signature::declared_public_key;
 
 /// the codec allowlists and their role predicates
 pub use allowlist::{

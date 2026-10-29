@@ -78,6 +78,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"pop-signature-subject".to_vec(),
+        log_vlad: b"pop-signature log vlad".to_vec(),
+        update_content: b"pop-signature proposal content".to_vec(),
     }
 }
 
@@ -923,6 +925,8 @@ fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateCont
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
         published_path: published_path(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content.clone(),
     }
 }
 

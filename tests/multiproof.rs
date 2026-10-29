@@ -398,6 +398,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 2,
         subject: b"multiproof-subject".to_vec(),
+        log_vlad: b"multiproof log vlad".to_vec(),
+        update_content: b"multiproof proposal content".to_vec(),
     }
 }
 

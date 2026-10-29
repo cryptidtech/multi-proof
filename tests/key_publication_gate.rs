@@ -107,6 +107,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"key-publication-gate-subject".to_vec(),
+        log_vlad: b"key-publication-gate log vlad".to_vec(),
+        update_content: b"key-publication-gate proposal content".to_vec(),
     }
 }
 
@@ -179,6 +181,8 @@ fn update_context() -> UpdateContext {
         protocol_version: position.protocol_version,
         published_key: alice_public(),
         published_path: PATH.to_string(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content,
     }
 }
 

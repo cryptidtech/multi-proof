@@ -724,6 +724,8 @@ proptest! {
             protocol_version,
             published_key: x25519_key(&[0x13u8; 32]),
             published_path: key_path,
+            log_vlad: b"proptest log vlad".to_vec(),
+            update_content: b"proptest proposal content".to_vec(),
         };
         let freshness = update.derived_freshness().unwrap();
 
@@ -826,6 +828,8 @@ proptest! {
             protocol_version,
             published_key: public_wire.clone(),
             published_path: key_path.clone(),
+            log_vlad: b"proptest log vlad".to_vec(),
+            update_content: b"proptest proposal content".to_vec(),
         };
 
         // the skeleton: every fact of the final statement, the position

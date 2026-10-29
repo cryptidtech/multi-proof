@@ -2,18 +2,22 @@
 //! Known-answer table for the scheme-suite registry
 //!
 //! Pins every registered suite row against committed literal data: suite
-//! string, key codec, cap, activation status, and authorization roles. Also
+//! string, key codec, cap, activation status, authorization roles, scheme
+//! class, and one-time property. Also
 //! pins the allowlists to the registry rows they derive from and the PQ
 //! list to the first 33 entries of
 //! [`PROOF_CODECS`](multi_proof::PROOF_CODECS), so silent registry drift
 //! fails the build.
 
 use multi_codec::Codec;
-use multi_proof::registry::{AuthorizationPolicy, SCHEME_SUITES, SuiteStatus};
+use multi_proof::registry::{
+    AuthorizationPolicy, OneTimeProperty, SCHEME_SUITES, SchemeClass, SuiteStatus,
+};
 use multi_proof::{PROOF_CODECS, allowlist};
 
 /// one committed expected registry row: suite string, key codec, cap,
-/// status, authorization policy, key publication
+/// status, authorization policy, key publication, scheme class, one-time
+/// property
 type Expected = (
     &'static str,
     Codec,
@@ -21,6 +25,8 @@ type Expected = (
     SuiteStatus,
     AuthorizationPolicy,
     bool,
+    SchemeClass,
+    OneTimeProperty,
 );
 
 /// the committed 57-row scheme-suite table, in registry order
@@ -29,7 +35,9 @@ type Expected = (
 /// 4096 bytes (4 KiB) for the compat signature rows and the `XEdDSA` row,
 /// 2097152 bytes (2 MiB) for the ML-KEM rows, 4194304 bytes (4 MiB) for the
 /// `FrodoKEM` rows, and 0 (unset at the gate) for sntrup and the X25519
-/// hybrids.
+/// hybrids. Every row is single-signer; the stateful XMSS and
+/// Lamport-Merkle signature rows and the KEM rows are one-time, and every
+/// other row is reusable.
 #[allow(clippy::large_const_arrays)]
 const EXPECTED_TABLE: [Expected; 57] = [
     // 33 post-quantum signature suites: cap 256 KiB, every protocol role
@@ -40,6 +48,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "xmss-2-16-256-v1",
@@ -48,6 +58,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "xmss-2-20-256-v1",
@@ -56,6 +68,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "ml-dsa-65-v1",
@@ -64,6 +78,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "ml-dsa-87-v1",
@@ -72,6 +88,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-128f-v1",
@@ -80,6 +98,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-128s-v1",
@@ -88,6 +108,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-192f-v1",
@@ -96,6 +118,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-192s-v1",
@@ -104,6 +128,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-256f-v1",
@@ -112,6 +138,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-sha2-256s-v1",
@@ -120,6 +148,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-128f-v1",
@@ -128,6 +158,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-128s-v1",
@@ -136,6 +168,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-192f-v1",
@@ -144,6 +178,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-192s-v1",
@@ -152,6 +188,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-256f-v1",
@@ -160,6 +198,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "slh-dsa-shake-256s-v1",
@@ -168,6 +208,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "mayo-1-v1",
@@ -176,6 +218,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "mayo-3-v1",
@@ -184,6 +228,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "mayo-5-v1",
@@ -192,6 +238,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "fn-dsa-512-v1",
@@ -200,6 +248,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "fn-dsa-1024-v1",
@@ -208,6 +258,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "lamport-merkle-sha3-512-v1",
@@ -216,6 +268,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-sha3-384-v1",
@@ -224,6 +278,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-sha3-256-v1",
@@ -232,6 +288,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-sha2-512-v1",
@@ -240,6 +298,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-sha2-384-v1",
@@ -248,6 +308,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-sha2-256-v1",
@@ -256,6 +318,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-blake2b-512-v1",
@@ -264,6 +328,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-blake2s-256-v1",
@@ -272,6 +338,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-blake3-256-v1",
@@ -280,6 +348,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-shake-128-v1",
@@ -288,6 +358,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "lamport-merkle-shake-256-v1",
@@ -296,6 +368,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Always,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     // 6 compat signature suites: cap 4 KiB, authorization under the compat feature
     (
@@ -305,6 +379,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "es256k-msig-v1",
@@ -313,6 +389,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "es256-msig-v1",
@@ -321,6 +399,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "es384-msig-v1",
@@ -329,6 +409,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "es521-msig-v1",
@@ -337,6 +419,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     (
         "rs256-msig-v1",
@@ -345,6 +429,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::CompatFeature,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     // the XEdDSA suite: an X25519 key published under a 4 KiB proof
     (
@@ -354,6 +440,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::Active,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::Reusable,
     ),
     // 2 ML-KEM rows: gate-pending key publication, cap 2 MiB
     (
@@ -363,6 +451,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "ml-kem-1024-vg-v1",
@@ -371,6 +461,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     // 6 FrodoKEM rows: gate-pending key publication, cap 4 MiB
     (
@@ -380,6 +472,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "frodokem-640-shake-vg-v1",
@@ -388,6 +482,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "frodokem-976-aes-vg-v1",
@@ -396,6 +492,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "frodokem-976-shake-vg-v1",
@@ -404,6 +502,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "frodokem-1344-aes-vg-v1",
@@ -412,6 +512,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "frodokem-1344-shake-vg-v1",
@@ -420,6 +522,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     // 5 sntrup rows: gate-pending, cap unset at the gate
     (
@@ -429,6 +533,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "sntrup-857-vg-v1",
@@ -437,6 +543,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "sntrup-953-vg-v1",
@@ -445,6 +553,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "sntrup-1013-vg-v1",
@@ -453,6 +563,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "sntrup-1277-vg-v1",
@@ -461,6 +573,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     // 4 X25519-hybrid rows: gate-pending, cap unset at the gate
     (
@@ -470,6 +584,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "x25519-mlkem768-vg-v1",
@@ -478,6 +594,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "x25519-frodokem640aes-vg-v1",
@@ -486,6 +604,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
     (
         "x25519-frodokem640shake-vg-v1",
@@ -494,6 +614,8 @@ const EXPECTED_TABLE: [Expected; 57] = [
         SuiteStatus::GatePending,
         AuthorizationPolicy::Never,
         true,
+        SchemeClass::SingleSigner,
+        OneTimeProperty::OneTime,
     ),
 ];
 
@@ -506,7 +628,7 @@ fn registry_rows_match_the_committed_table() {
         "the registry must hold exactly the 57 committed suites"
     );
     for (row, expected) in SCHEME_SUITES.iter().zip(EXPECTED_TABLE.iter()) {
-        let (suite, key_codec, cap, status, policy, key_publication) = *expected;
+        let (suite, key_codec, cap, status, policy, key_publication, class, one_time) = *expected;
         assert_eq!(
             row.suite, suite,
             "suite string drift at codec {key_codec:?}"
@@ -521,6 +643,11 @@ fn registry_rows_match_the_committed_table() {
         assert_eq!(
             row.roles.key_publication, key_publication,
             "key-publication policy drift at suite {suite}"
+        );
+        assert_eq!(row.class, class, "scheme-class drift at suite {suite}");
+        assert_eq!(
+            row.one_time, one_time,
+            "one-time property drift at suite {suite}"
         );
     }
 }

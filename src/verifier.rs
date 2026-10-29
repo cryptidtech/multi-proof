@@ -43,15 +43,20 @@
 //! the recorded entry back: the guard's bookkeeping covers only entries the
 //! signature backs, and a rejection that never recorded leaves no trace.
 //! The guard is a plain value the caller owns and threads through every
-//! verification of stateful keys for the lifetime of the key's trust.
+//! verification of stateful keys for the lifetime of the key's trust. The
+//! record, rollback, consumption query, export, and import are public
+//! duties of the verifying site: the site keeps the consumed one-time state
+//! positions, one record per declared key, and rejects a reuse before any
+//! winner comparison runs.
 
 use crate::error::MultiproofError;
 use crate::{
-    Error, Multiproof, ProofRole, UpdateContext, ViewBuilder, allowlist, freshness, signature,
-    transcript, xeddsa,
+    Declaration, Error, Multiproof, ProofRole, UpdateContext, ViewBuilder, allowlist, freshness,
+    signature, transcript, xeddsa,
 };
+use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
 use multi_transcript::Multitranscript;
-use multi_util::CodecInfo;
+use multi_util::{CodecInfo, Varbytes, Varuint};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// the label the verifier derives the verification challenge under.
@@ -170,6 +175,87 @@ pub fn verify_evidence(
     let mut transcript = transcript::statement_transcript(mp)?;
     let challenge = sign_message_challenge(mp, &mut transcript)?;
     verify_proof(mp, &challenge, guard)
+}
+
+/// the ordered declaration run's outcome
+///
+/// The outcome carries the run's check count, the checks the run consumed
+/// under the `check-evidence` semantics. For a governing script's
+/// conformant call order the count is the declared check position of the
+/// check that succeeded, which is the count the winner rules of the
+/// provenance-log protocol compare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeclarationRun {
+    /// a declared check succeeded at the run's check count
+    Succeeded(usize),
+    /// no declared check succeeded: the run consumed the reported count
+    Rejected(usize),
+}
+
+/// run the ordered declaration over the run's evidence slots
+///
+/// The declaration of a multi-check verification script is the ordered
+/// coverage contract of the run: the slot at index `k` is the declared
+/// check at check position `k`, and the run walks the declared positions
+/// in declaration order, which is the governing script's call order. The
+/// `evidence` slots carry the run's evidence blobs in that order, `None`
+/// for a declared slot whose entry carries no blob.
+///
+/// The run applies the `check-evidence` semantics fail closed:
+///
+/// - a declared slot whose entry carries the evidence blob verifies
+///   through the native pipeline, and a false verdict consumes one from
+///   the run's check count;
+/// - a declared slot whose entry carries no blob is a failed check, and
+///   it consumes one from the run's check count;
+/// - evidence that no declared slot admits, and a blob that does not
+///   decode, is undeclared: the check fails closed and consumes no count.
+///
+/// A verdict the pipeline backs ends the run, so no further check runs.
+/// The run is single-pass in declaration order: a feed longer than the
+/// declaration rides no declared slot past it. The evidence blob of a
+/// declared slot rides the first slot in declaration order that admits
+/// its kind and codec classification
+/// ([`Declaration::matched_evidence_slot`]), so for a governing script's
+/// conformant call order the run's consumed check count is the declared
+/// check position of the check that succeeded.
+///
+/// The script host carries the run's check bound against its own counter;
+/// the declaration's slot bound of [`crate::MAX_SLOTS`] bounds the walk,
+/// so the run terminates on every declaration.
+#[must_use]
+pub fn verify_declaration(
+    declaration: &Declaration,
+    update: &UpdateContext,
+    evidence: &[Option<&[u8]>],
+    mut guard: Option<&mut SignStateGuard>,
+) -> DeclarationRun {
+    let mut consumed = 0usize;
+    for position in 0..declaration.slots().len() {
+        match evidence.get(position).copied().flatten() {
+            // a declared slot whose entry carries no blob is a failed
+            // check, and it consumes one
+            None => consumed += 1,
+            Some(blob) => {
+                // evidence that no declared slot admits, and a blob that
+                // does not decode, is undeclared: the check fails closed
+                // and consumes no count
+                let Ok(multiproof) = Multiproof::try_from(blob) else {
+                    continue;
+                };
+                if declaration.matched_evidence_slot(&multiproof).is_none() {
+                    continue;
+                }
+                // a verdict the pipeline backs ends the run; a false
+                // verdict consumes one and the walk carries on
+                if verify_evidence(&multiproof, update, guard.as_deref_mut()).is_ok() {
+                    return DeclarationRun::Succeeded(consumed);
+                }
+                consumed += 1;
+            }
+        }
+    }
+    DeclarationRun::Rejected(consumed)
 }
 
 /// the freshness gate of the uniform pipeline's verification entries
@@ -307,6 +393,18 @@ pub fn verify_proof(
 /// holds entries a signature backed. Rollback restores exactly the removed
 /// index: entries the key earned before it stay, and an emptied key drops
 /// out of the guard entirely. The stateless codecs never touch the guard.
+///
+/// The record and rollback operations are public because the verifying
+/// site is the owner of the consumption record: the site records the
+/// one-time state position an accepted statement consumed against the
+/// declared key, one record per declared key, and the site uses that record
+/// to reject a reuse before any winner comparison runs. The export and
+/// import operations carry the record across process boundaries: the export
+/// serializes the consumed positions in a canonical byte form, and the
+/// import merges a serialized record into the guard, so a record an earlier
+/// process consumed stays consumed. The consumption query reports whether a
+/// key's material already carries a consumed position, which is the reuse
+/// check the site applies before any comparison.
 #[derive(Debug, Default)]
 pub struct SignStateGuard {
     /// per public-key material bytes: the set of leaf indexes the verifier
@@ -324,6 +422,11 @@ impl SignStateGuard {
 
     /// record a leaf consumption for a key's material
     ///
+    /// The verifying site records the one-time state position an accepted
+    /// statement consumed; the signature-family verification records the
+    /// leaf index a backed signature consumed. One record per declared key
+    /// is the reuse-rejection duty of the site.
+    ///
     /// # Errors
     ///
     /// Reports [`MultiproofError::StatefulLeafReuse`] when the guard
@@ -331,7 +434,7 @@ impl SignStateGuard {
     /// [`MultiproofError::StatefulLeafRegression`] when the index is not
     /// above the highest index recorded for the key. A rejected index is
     /// not recorded.
-    pub(crate) fn record(&mut self, key: Vec<u8>, index: u64) -> Result<(), MultiproofError> {
+    pub fn record(&mut self, key: Vec<u8>, index: u64) -> Result<(), MultiproofError> {
         let consumed = self.used.entry(key).or_default();
         if consumed.contains(&index) {
             return Err(MultiproofError::StatefulLeafReuse(index));
@@ -351,7 +454,7 @@ impl SignStateGuard {
     /// by nothing, so the record drops out again. Removing the index leaves
     /// the key's remaining entries untouched, and an emptied key drops out
     /// of the guard entirely.
-    pub(crate) fn rollback(&mut self, key: &[u8], index: u64) {
+    pub fn rollback(&mut self, key: &[u8], index: u64) {
         if let Some(consumed) = self.used.get_mut(key) {
             consumed.remove(&index);
             if consumed.is_empty() {
@@ -359,12 +462,116 @@ impl SignStateGuard {
             }
         }
     }
+
+    /// the consumption query: whether the key's material carries a consumed
+    /// position
+    ///
+    /// The site applies this query before any comparison runs: a declared
+    /// key whose material already carries the consumed one-time state
+    /// position is a reuse, and a reuse rejects before the winner rules
+    /// compare anything.
+    #[must_use]
+    pub fn consumed_position(&self, key: &[u8], position: u64) -> bool {
+        self.used
+            .get(key)
+            .is_some_and(|consumed| consumed.contains(&position))
+    }
+
+    /// serialize the consumed positions of the whole guard
+    ///
+    /// The export is the canonical byte form the site persists: the varuint
+    /// count of the keys, then per key in ascending key-byte order the
+    /// varbytes key, the varuint count of the consumed positions, and the
+    /// positions as ascending varuints. The site imports the blob into a
+    /// fresh guard when it restores its record.
+    #[must_use]
+    pub fn export(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.used.len().saturating_mul(72));
+        out.extend_from_slice(&Vec::from(Varuint(self.used.len() as u64)));
+        for (key, consumed) in &self.used {
+            out.extend_from_slice(&Varbytes::new(key.clone()).encode_into());
+            out.extend_from_slice(&Vec::from(Varuint(consumed.len() as u64)));
+            for &position in consumed {
+                out.extend_from_slice(&Vec::from(Varuint(position)));
+            }
+        }
+        out
+    }
+
+    /// merge a serialized consumption record into the guard
+    ///
+    /// The import adds every key and position the blob carries to the
+    /// guard's own record: consumed state can only grow, so an import never
+    /// drops a position the guard already holds. Key bytes and positions
+    /// decode in the export's canonical form, and a duplicate key or a
+    /// duplicate position in the blob is malformed.
+    ///
+    /// # Errors
+    ///
+    /// Reports [`MultiproofError::StatefulGuardInvalid`] for any framing
+    /// failure: a missing count, truncated bytes, a duplicate key, a
+    /// duplicate position, or trailing bytes. A rejected import leaves the
+    /// guard unchanged.
+    pub fn import(&mut self, blob: &[u8]) -> Result<(), MultiproofError> {
+        let mut rest = blob;
+        let key_count = read_guard_varuint(&mut rest)?;
+        let mut imported: BTreeMap<Vec<u8>, BTreeSet<u64>> = BTreeMap::new();
+        for _ in 0..key_count {
+            let (key, tail) = read_guard_varbytes(rest)?;
+            rest = tail;
+            if imported.contains_key(&key) {
+                return Err(MultiproofError::StatefulGuardInvalid);
+            }
+            let mut positions = BTreeSet::new();
+            let position_count = read_guard_varuint(&mut rest)?;
+            for _ in 0..position_count {
+                let position = read_guard_varuint(&mut rest)?;
+                if !positions.insert(position) {
+                    return Err(MultiproofError::StatefulGuardInvalid);
+                }
+            }
+            imported.insert(key, positions);
+        }
+        if !rest.is_empty() {
+            return Err(MultiproofError::StatefulGuardInvalid);
+        }
+        for (key, mut positions) in imported {
+            let entry = self.used.entry(key).or_default();
+            entry.append(&mut positions);
+        }
+        Ok(())
+    }
+}
+
+/// read one varuint from a guard-state decode cursor
+///
+/// The cursor advances past the varuint's bytes on success. The guard state
+/// is a serialized consumption record, so every scalar rides varuint
+/// framing, and any decode failure is a malformed record.
+fn read_guard_varuint(cursor: &mut &[u8]) -> Result<u64, MultiproofError> {
+    let (value, rest) = Varuint::<u64>::try_decode_from(cursor)
+        .map_err(|_| MultiproofError::StatefulGuardInvalid)?;
+    *cursor = rest;
+    Ok(value.to_inner())
+}
+
+/// read one varbytes key blob from a guard-state decode cursor
+fn read_guard_varbytes(bytes: &[u8]) -> Result<(Vec<u8>, &[u8]), MultiproofError> {
+    let (length, rest) = Varuint::<u64>::try_decode_from(bytes)
+        .map_err(|_| MultiproofError::StatefulGuardInvalid)?;
+    let length = length.to_inner() as usize;
+    if rest.len() < length {
+        return Err(MultiproofError::StatefulGuardInvalid);
+    }
+    let (key, tail) = rest.split_at(length);
+    Ok((key.to_vec(), tail))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Builder;
+    use crate::{SchemeClass, Slot};
     use multi_cid::Cid;
     use multi_codec::Codec;
     use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
@@ -488,6 +695,10 @@ mod tests {
     }
 
     /// the fixed position context of the verifier tests
+    ///
+    /// The host-owned freshness-v2 inputs carry fixed values: the fields
+    /// fold into the derivation, so any fixed value keeps every fixture
+    /// deterministic.
     fn position() -> freshness::PositionContext {
         freshness::PositionContext {
             log_genesis_cid: Cid::null(),
@@ -497,6 +708,8 @@ mod tests {
             entry_version: 1,
             protocol_version: 1,
             subject: b"verifier-test-subject".to_vec(),
+            log_vlad: b"verifier-test log vlad".to_vec(),
+            update_content: b"verifier-test proposal content".to_vec(),
         }
     }
 
@@ -757,6 +970,8 @@ mod tests {
             protocol_version: position.protocol_version,
             published_key: Vec::from(public.clone()),
             published_path: "verifier-unit/published-path".to_string(),
+            log_vlad: position.log_vlad.clone(),
+            update_content: position.update_content.clone(),
         }
     }
 
@@ -830,5 +1045,168 @@ mod tests {
             err,
             Error::Multiproof(MultiproofError::PathBindingMismatch)
         ));
+    }
+
+    /// the declaration slot the run tests admit evidence through: the
+    /// authorization kind over the single-signer class, reusable codecs
+    /// included, as an extended-governing declaration admits
+    fn single_signer_slot() -> Slot {
+        Slot::admitting(
+            [crate::ProofKind::Authorization.id()],
+            [SchemeClass::SingleSigner],
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_verify_declaration_reports_the_declared_positions() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
+        let bytes = Vec::from(pop.proof.clone());
+
+        // one declared slot holding a backed verdict: the run succeeds at
+        // the count 0
+        let one = Declaration::from_slots([single_signer_slot()]).unwrap();
+        assert_eq!(
+            verify_declaration(&one, &update, &[Some(&bytes)], None),
+            DeclarationRun::Succeeded(0)
+        );
+
+        // two declared slots holding the evidence at the second: the slot
+        // at position 0 fed no blob consumes one, and the run succeeds at
+        // the count 1, the succeeded check's declared position
+        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
+        assert_eq!(
+            verify_declaration(&two, &update, &[None, Some(&bytes)], None),
+            DeclarationRun::Succeeded(1)
+        );
+
+        // a feed shorter than the declaration is a missing blob at every
+        // declared slot past it
+        let short: [Option<&[u8]>; 2] = [None, None];
+        assert_eq!(
+            verify_declaration(&two, &update, &short[..1], None),
+            DeclarationRun::Rejected(2)
+        );
+
+        // a feed longer than the declaration rides nothing past it: the
+        // walk is single-pass in declaration order
+        let long: [Option<&[u8]>; 3] = [None, Some(&bytes), None];
+        assert_eq!(
+            verify_declaration(&two, &update, &long, None),
+            DeclarationRun::Succeeded(1)
+        );
+    }
+
+    #[test]
+    fn test_verify_declaration_consumes_a_false_verdict() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        // the declared evidence whose freshness folds a foreign subject:
+        // the slot admits it, and the pipeline verdict is false
+        let mut foreign_position = position.clone();
+        foreign_position.subject = b"another-subject".to_vec();
+        let foreign_pop =
+            crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &foreign_position).unwrap();
+        let foreign = Vec::from(foreign_pop.proof.clone());
+        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
+        let bytes = Vec::from(pop.proof.clone());
+
+        let one = Declaration::from_slots([single_signer_slot()]).unwrap();
+        // the false verdict consumes one, and the run rejects
+        assert_eq!(
+            verify_declaration(&one, &update, &[Some(&foreign)], None),
+            DeclarationRun::Rejected(1)
+        );
+        // a false verdict at position 0 and a backed verdict at position 1:
+        // the consumption of the succeeded check is the count 1
+        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
+        assert_eq!(
+            verify_declaration(&two, &update, &[Some(&foreign), Some(&bytes)], None),
+            DeclarationRun::Succeeded(1)
+        );
+    }
+
+    #[test]
+    fn test_verify_declaration_fails_closed_on_undeclared_evidence() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
+        let bytes = Vec::from(pop.proof.clone());
+
+        // a one-time-only slot does not admit the reusable-classified
+        // codec: the evidence is undeclared and consumes no count
+        let one_time_only = Slot::admitting(
+            [crate::ProofKind::Authorization.id()],
+            [SchemeClass::SingleSigner],
+            true,
+        )
+        .unwrap();
+        let one = Declaration::from_slots([one_time_only]).unwrap();
+        assert_eq!(
+            verify_declaration(&one, &update, &[Some(&bytes)], None),
+            DeclarationRun::Rejected(0)
+        );
+
+        // evidence whose kind no slot admits is undeclared the same way
+        let publication_pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+        let publication = Vec::from(publication_pop.proof.clone());
+        assert_eq!(
+            verify_declaration(&one, &update, &[Some(&publication)], None),
+            DeclarationRun::Rejected(0)
+        );
+
+        // a blob that does not decode is undeclared too: the declared
+        // check around it reports failure and consumes no count, and the
+        // backed verdict at the next position succeeds at the count 0
+        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
+        assert_eq!(
+            verify_declaration(
+                &two,
+                &update,
+                &[Some(b"not a container"), Some(&bytes)],
+                None
+            ),
+            DeclarationRun::Succeeded(0)
+        );
+    }
+
+    #[test]
+    fn test_verify_declaration_walks_the_root_pattern() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
+        let bytes = Vec::from(pop.proof.clone());
+
+        // the root pattern declares one-time codec admission in every
+        // slot: the reusable-classified evidence rides no declared slot,
+        // and the run's count comes from position 0's missing blob alone
+        let pattern = Declaration::root_pattern();
+        assert_eq!(
+            verify_declaration(&pattern, &update, &[None, Some(&bytes)], None),
+            DeclarationRun::Rejected(1)
+        );
+        // the same feed without the undeclared blob consumes one more:
+        // the undeclared evidence itself consumed nothing
+        assert_eq!(
+            verify_declaration(&pattern, &update, &[None, None], None),
+            DeclarationRun::Rejected(2)
+        );
+        // the root pattern's own rules hold in the run's context: the
+        // pattern validates and the reusable evidence rides no slot
+        pattern.validate_root_pattern().unwrap();
+        assert_eq!(pattern.matched_evidence_slot(&pop.proof), None);
     }
 }

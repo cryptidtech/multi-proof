@@ -625,6 +625,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 2,
         subject: b"custom-codec-subject".to_vec(),
+        log_vlad: b"custom-codec log vlad".to_vec(),
+        update_content: b"custom-codec proposal content".to_vec(),
     }
 }
 

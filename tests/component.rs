@@ -50,8 +50,8 @@ use multi_codec::Codec;
 use multi_hash::Builder as HashBuilder;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    AttrId, Attributes, Multiproof, PositionContext, ScriptContext, UpdateContext, VerifyResult,
-    create_authorization_pop, create_key_publication_pop,
+    AttrId, Attributes, Declaration, Multiproof, PositionContext, ScriptContext, UpdateContext,
+    VerifyResult, create_authorization_pop, create_key_publication_pop,
 };
 use multi_trait::Null as _;
 use multi_transcript::TranscriptMode;
@@ -62,6 +62,14 @@ use wasmtime::{
     Engine, Store,
     component::{Component, HasSelf, Linker},
 };
+
+/// the host-owned log vlad the harness fixtures share: the state's host
+/// and the fixtures' records carry the same values, so the record guard
+/// the host applies passes through every component run
+const HARNESS_LOG_VLAD: &[u8] = b"harness log vlad";
+
+/// the host-owned update content the harness fixtures share
+const HARNESS_UPDATE_CONTENT: &[u8] = b"harness proposal content";
 
 /// the specialization step labels of the `XEdDSA` family, in order
 ///
@@ -122,8 +130,19 @@ struct HarnessState {
 
 impl HarnessState {
     fn new() -> Self {
+        // the canonical scripts call no check-evidence operation, so the
+        // empty declaration declares nothing and binds nothing; the
+        // host-owned values are the ones the fixtures' records carry, so
+        // the record guard of every position-taking operation passes
         Self {
-            host: ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into()),
+            host: ScriptContext::new(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                "wacc-run".into(),
+                HARNESS_LOG_VLAD.to_vec(),
+                HARNESS_UPDATE_CONTENT.to_vec(),
+                Declaration::new(),
+            ),
             calls: Vec::new(),
             squeezed: None,
             signed: None,
@@ -369,9 +388,23 @@ macro_rules! host_impl {
                 self.host.kem_pop_codecs()
             }
 
-            fn scheme_suite_registry(&mut self) -> Vec<(u64, String, u8)> {
+            fn scheme_suite_registry(&mut self) -> Vec<(u64, String, u8, u8, u8)> {
                 self.record("scheme-suite-registry", None);
                 self.host.scheme_suite_registry()
+            }
+
+            fn check_evidence(
+                &mut self,
+                evidence: Vec<u8>,
+                position: $wit::cryptid::wacc::host::UpdatePosition,
+            ) -> $wit::cryptid::wacc::host::VerifyResult {
+                self.record("check-evidence", None);
+                match position.to_update_context() {
+                    Ok(update) => $wit::cryptid::wacc::host::VerifyResult::from(
+                        self.host.check_evidence(&evidence, &update),
+                    ),
+                    Err(reason) => $wit::cryptid::wacc::host::VerifyResult::Invalid(reason),
+                }
             }
         }
     };
@@ -401,6 +434,8 @@ macro_rules! wit_impls {
                     self.protocol_version,
                     &self.published_key,
                     &self.published_path,
+                    &self.log_vlad,
+                    &self.update_content,
                 )
                 .map_err(|error| error.to_string())
             }
@@ -417,6 +452,8 @@ macro_rules! wit_impls {
                     protocol_version: update.protocol_version,
                     published_key: update.published_key.clone(),
                     published_path: update.published_path.clone(),
+                    log_vlad: update.log_vlad.clone(),
+                    update_content: update.update_content.clone(),
                 }
             }
         }
@@ -522,6 +559,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"script-subject".to_vec(),
+        log_vlad: HARNESS_LOG_VLAD.to_vec(),
+        update_content: HARNESS_UPDATE_CONTENT.to_vec(),
     }
 }
 
@@ -540,6 +579,8 @@ fn update_of(published_path: &str, published: Option<&Multikey>) -> UpdateContex
         protocol_version: 1,
         published_key: published.map_or_else(Vec::new, |key| Vec::from(key.clone())),
         published_path: published_path.to_string(),
+        log_vlad: HARNESS_LOG_VLAD.to_vec(),
+        update_content: HARNESS_UPDATE_CONTENT.to_vec(),
     }
 }
 
@@ -765,7 +806,14 @@ fn run_lock_only(
 
 /// the labels of one evidence's statement trace as the host reports them
 fn trace_labels(evidence: &[u8]) -> Vec<Vec<u8>> {
-    let host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "labels".into());
+    let host = ScriptContext::new(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "labels".into(),
+        HARNESS_LOG_VLAD.to_vec(),
+        HARNESS_UPDATE_CONTENT.to_vec(),
+        Declaration::new(),
+    );
     host.evidence_step_values(evidence)
         .unwrap()
         .into_iter()
@@ -1221,7 +1269,14 @@ fn test_the_append_gate_rejects_tampered_labels_and_order() {
         .map(|label| label.to_vec())
         .collect();
     let step_names = multi_proof::transcript::STEP_LABELS;
-    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    let mut host = ScriptContext::new(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "wacc-run".into(),
+        HARNESS_LOG_VLAD.to_vec(),
+        HARNESS_UPDATE_CONTENT.to_vec(),
+        Declaration::new(),
+    );
     host.transcript_init("wacc-pop");
 
     // the trace starts at the first base step: a later label rejects and
@@ -1253,7 +1308,14 @@ fn test_the_append_gate_rejects_tampered_labels_and_order() {
 fn test_the_append_gate_rejects_after_the_seal_and_the_trace() {
     let (evidence, _) = ml_dsa_publication();
     let step_names = multi_proof::transcript::STEP_LABELS;
-    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    let mut host = ScriptContext::new(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "wacc-run".into(),
+        HARNESS_LOG_VLAD.to_vec(),
+        HARNESS_UPDATE_CONTENT.to_vec(),
+        Declaration::new(),
+    );
     host.transcript_init("wacc-pop");
     trace(&mut host, &evidence);
 
@@ -1279,7 +1341,14 @@ fn test_the_append_gate_rejects_after_the_seal_and_the_trace() {
 #[test]
 fn test_the_check_sig_cross_check_pairs_the_challenge() {
     let (evidence, update) = ml_dsa_publication();
-    let mut host = ScriptContext::new(BTreeMap::new(), BTreeMap::new(), "wacc-run".into());
+    let mut host = ScriptContext::new(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "wacc-run".into(),
+        HARNESS_LOG_VLAD.to_vec(),
+        HARNESS_UPDATE_CONTENT.to_vec(),
+        Declaration::new(),
+    );
     host.transcript_init("wacc-pop");
     trace(&mut host, &evidence);
 

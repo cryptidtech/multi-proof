@@ -264,6 +264,23 @@ pub enum MultiproofError {
     /// parseable codec
     #[error("the published key does not carry a parseable codec")]
     InvalidPublishedKey,
+    /// a declaration's canonical wire does not decode, its shapes are
+    /// outside the declaration bounds, or a slot shape is malformed
+    #[error("the declaration is not well formed: {0}")]
+    InvalidDeclaration(&'static str),
+    /// a declaration does not carry the root pattern: the recovery-threshold
+    /// slot at check position 0, the single-key authorization slot at check
+    /// position 1, and one-time admission in every slot
+    #[error("the declaration does not carry the root pattern")]
+    RootPatternMismatch,
+    /// every competitor the winner rules received was rejected before the
+    /// rungs compared anything, so no winner exists
+    #[error("the winner rules received no competitor that remains a candidate")]
+    LadderExhausted,
+    /// a guard state blob does not carry the persisted one-time consumption
+    /// record the import rules decode
+    #[error("the guard state does not decode")]
+    StatefulGuardInvalid,
 }
 
 impl MultiproofError {
@@ -307,6 +324,10 @@ impl MultiproofError {
             Self::PathBindingMismatch => "PathBindingMismatch",
             Self::KeyBindingMismatch => "KeyBindingMismatch",
             Self::InvalidPublishedKey => "InvalidPublishedKey",
+            Self::InvalidDeclaration(_) => "InvalidDeclaration",
+            Self::RootPatternMismatch => "RootPatternMismatch",
+            Self::LadderExhausted => "LadderExhausted",
+            Self::StatefulGuardInvalid => "StatefulGuardInvalid",
         }
     }
 }

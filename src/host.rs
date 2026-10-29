@@ -28,13 +28,52 @@
 //!   [`ScriptContext::transcript_open`]: the named Merlin namespace
 //!   machinery whose sequence guard enforces the canonical labels and their
 //!   order.
-//! - The seven evidence operations [`ScriptContext::evidence_decode`] through
-//!   [`ScriptContext::check_sig`]: the container, gate, and binding steps of
-//!   the uniform pipeline, one host operation per pipeline step.
+//! - The eight evidence operations [`ScriptContext::evidence_decode`] through
+//!   [`ScriptContext::check_evidence`]: the container, gate, and binding
+//!   steps of the uniform pipeline, one host operation per pipeline step,
+//!   and the declared-slot check that runs the pipeline under the calling
+//!   script's coverage contract.
 //! - The three registry operations [`ScriptContext::pq_only_codecs`],
 //!   [`ScriptContext::kem_pop_codecs`], and
 //!   [`ScriptContext::scheme_suite_registry`]: the scheme-suite registry's
 //!   read surface.
+//!
+//! ## The record guard
+//!
+//! The caller of a script export supplies every field of the
+//! `update-position` record before a run starts, and the script passes the
+//! record back to the position-taking operations unchanged. Two fields are
+//! host-owned: `log_vlad` and `update_content`, the pending entry's log
+//! VLAD canonical bytes and proposal content bytes the composing host
+//! derives per the Provenance Logs Specification. The context carries its
+//! own composed copies, and every position-taking evidence operation
+//! — [`ScriptContext::evidence_validate`],
+//! [`ScriptContext::evidence_check_freshness`],
+//! [`ScriptContext::evidence_check_path`],
+//! [`ScriptContext::evidence_check_key`], [`ScriptContext::check_sig`], and
+//! [`ScriptContext::check_evidence`] — applies the record guard first: a
+//! record whose copies differ rejects before any check runs, and a
+//! rejected guard consumes no check.
+//!
+//! The record's values also enter the freshness derivation: the derivation
+//! of `src/freshness.rs` in its version 2 frames them as its two appended
+//! inputs, so the evidence's freshness attribute binds them the same way a
+//! re-trace binds every statement fact.
+//!
+//! ## The declared evidence slots
+//!
+//! [`ScriptContext::check_evidence`] verifies one evidence blob of the run
+//! against the calling script's declaration, the ordered coverage contract
+//! the site supplies to [`ScriptContext::new`]. The slot match is
+//! first-admitting in declaration order with no cursor: a blob rides the
+//! first slot that admits its kind and codec classification, whatever
+//! checks the script ran before it. For a script of the conformant
+//! governing call order — one `check-evidence` call per declared check, in
+//! declaration order, the script feeding an empty blob for each slot whose
+//! entry carries none — the run's consumed check count at the succeeded
+//! check is its declared position, which is the count the winner rules
+//! compare. Scripts are pinned artifacts, so the order their bytes follow
+//! is fixed content the host reads as composed.
 //!
 //! ## The transcript-name binding rule
 //!
@@ -111,6 +150,8 @@
 //!     entry_version: 1,
 //!     protocol_version: 1,
 //!     subject: b"doc-subject".to_vec(),
+//!     log_vlad: b"doc-log-vlad".to_vec(),
+//!     update_content: b"doc-proposal-content".to_vec(),
 //! };
 //! let pop = create_key_publication_pop(&secret, "ml-dsa-65-v1", b"doc/path", &position)
 //!     .unwrap();
@@ -126,13 +167,22 @@
 //!         .cloned()
 //!         .unwrap_or_default()),
 //!     "doc/path",
+//!     &position.log_vlad,
+//!     &position.update_content,
 //! )
 //! .unwrap();
 //! let evidence = Vec::from(pop.proof);
 //!
-//! // one context hosts both scripts of the paired run
-//! let mut host =
-//!     ScriptContext::new(Default::default(), Default::default(), "run/".to_string());
+//! // one context hosts both scripts of the paired run: the site supplies
+//! // the host-owned record values and the calling script's declaration
+//! let mut host = ScriptContext::new(
+//!     Default::default(),
+//!     Default::default(),
+//!     "run/".to_string(),
+//!     position.log_vlad.clone(),
+//!     position.update_content.clone(),
+//!     multi_proof::Declaration::new(),
+//! );
 //! host.transcript_init("wacc-pop");
 //!
 //! // the prover script: decode, gate, trace, challenge, seal
@@ -164,6 +214,7 @@
 //! );
 //! ```
 
+use crate::declaration::Declaration;
 use crate::error::MultiproofError;
 use crate::freshness;
 use crate::transcript::{DOMAIN, STEP_LABELS};
@@ -224,6 +275,23 @@ const HOST_REASON_UNPAIRED: &str = "the sealed state does not pair with the name
 
 /// the script reason of a challenge that does not pair
 const HOST_REASON_CHALLENGE: &str = "the challenge does not pair with the named transcript";
+
+/// the script reason of a record whose log VLAD differs from the host's
+const HOST_REASON_RECORD_VLAD: &str = "the record's log vlad does not match the host's own";
+
+/// the script reason of a record whose proposal content differs from the
+/// host's
+const HOST_REASON_RECORD_CONTENT: &str =
+    "the record's update content does not match the host's own";
+
+/// the script reason of evidence bytes that decode to no container
+const HOST_REASON_NO_DECODE: &str = "the evidence does not decode";
+
+/// the script reason of evidence that no declared slot admits
+const HOST_REASON_UNDECLARED: &str = "the evidence matches no declared slot";
+
+/// the script reason of a declared slot whose entry carries no blob
+const HOST_REASON_EMPTY_SLOT: &str = "the declared evidence slot carries no blob";
 
 /// the check result of a script-visible proof operation
 ///
@@ -397,9 +465,28 @@ impl KvpValue {
 /// One context hosts one paired script run: the caller installs its current
 /// and proposed key-value pairs, the run binds one transcript namespace,
 /// the evidence operations run the uniform pipeline's steps against the
-/// caller's position record, and every check fails closed. Integrate the
-/// context into a wasmtime store by delegating the generated host trait's
-/// methods to these operations.
+/// caller's position record, and every check fails closed. The context
+/// carries the two host-owned record values — `log_vlad` and
+/// `update_content`, which the composing host derives from its pending
+/// entry — and the declaration of the calling script, the ordered coverage
+/// contract the site supplies. Integrate the context into a wasmtime store
+/// by delegating the generated host trait's methods to these operations.
+///
+/// Every position-taking evidence operation applies the record guard
+/// first: a position record whose host-owned values differ from the
+/// context's own composed copies rejects before any check runs, and a
+/// rejected guard consumes no check.
+///
+/// The check count of [`ScriptContext::check_evidence`] emerges from the
+/// conformant governing-script call order: the declaration's slot at index
+/// `k` is the declared check at check position `k`, a script of the root
+/// pattern calls one evidence check per declared position in order and
+/// feeds an empty blob for each slot whose entry carries none, and the
+/// checks the run consumed before the succeeded one are its declared
+/// position. Scripts are pinned artifacts, so the call order their bytes
+/// carry is fixed content, and the host reads the count off the run rather
+/// than off a cursor: the slot match is first-admitting in declaration
+/// order with no cursor state.
 pub struct ScriptContext {
     /// the key-value pairs of the current log state
     current: BTreeMap<String, KvpValue>,
@@ -417,19 +504,41 @@ pub struct ScriptContext {
     failure: Option<String>,
     /// the paired-run state of the named transcript operations
     run: ScriptRun,
+    /// the canonical bytes of the log's VLAD identifier the composing host
+    /// derived from its pending entry, and the record guard's host-owned
+    /// comparison value for `log_vlad`
+    log_vlad: Vec<u8>,
+    /// the proposal content bytes the composing host derived from its
+    /// pending entry, and the record guard's host-owned comparison value
+    /// for `update_content`
+    update_content: Vec<u8>,
+    /// the declaration of the calling script: the ordered coverage
+    /// contract [`ScriptContext::check_evidence`] verifies against
+    declaration: Declaration,
 }
 
 impl ScriptContext {
-    /// a host context over the caller's key-value pairs and branch prefix
+    /// a host context over the caller's key-value pairs, branch prefix,
+    /// host-owned record values, and declaration
     ///
     /// The current pairs name the committed state the script machine reads,
     /// the proposed pairs name the update's values, and the context path
-    /// prefixes every [`ScriptContext::branch`] key.
+    /// prefixes every [`ScriptContext::branch`] key. The `log_vlad` and
+    /// `update_content` values are the context's own composed record: the
+    /// host derives both from its pending entry, and a script-supplied
+    /// position record whose values differ rejects before any check runs.
+    /// The declaration is the calling script's coverage contract the site
+    /// supplies; a declaration of no slots declares nothing, so every
+    /// evidence slot of [`ScriptContext::check_evidence`] fails closed.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         current: BTreeMap<String, KvpValue>,
         proposed: BTreeMap<String, KvpValue>,
         context_path: String,
+        log_vlad: Vec<u8>,
+        update_content: Vec<u8>,
+        declaration: Declaration,
     ) -> Self {
         Self {
             current,
@@ -440,6 +549,9 @@ impl ScriptContext {
             log_buffer: Vec::new(),
             failure: None,
             run: ScriptRun::new(),
+            log_vlad,
+            update_content,
+            declaration,
         }
     }
 
@@ -475,6 +587,50 @@ impl ScriptContext {
             return self.fail("maximum check count exceeded".to_string());
         }
         true
+    }
+
+    /// the position-record guard every position-taking operation applies
+    ///
+    /// The host owns the record's `log_vlad` and `update_content` values: a
+    /// script-supplied record whose copies differ from the context's own
+    /// composed values names the first differing field's reason, and the
+    /// calling operation rejects before any check runs. A rejected guard
+    /// consumes no check.
+    fn record_guard_mismatch(
+        &self,
+        position: &crate::update::UpdateContext,
+    ) -> Option<&'static str> {
+        if position.log_vlad != self.log_vlad {
+            return Some(HOST_REASON_RECORD_VLAD);
+        }
+        if position.update_content != self.update_content {
+            return Some(HOST_REASON_RECORD_CONTENT);
+        }
+        None
+    }
+
+    /// conclude a failed evidence check: consume one from the check count
+    ///
+    /// The consumption is the one [`ScriptContext::check_fail`] applies:
+    /// the count's bound replaces the reason once the run passed the check
+    /// limit, and a bounded run carries no increment.
+    fn evidence_check_fail(&mut self, reason: String) -> VerifyResult {
+        if self.checks >= CHECK_FAIL_CAP {
+            return VerifyResult::Invalid("maximum check count exceeded".to_string());
+        }
+        self.checks += 1;
+        VerifyResult::Invalid(reason)
+    }
+
+    /// conclude a passed evidence check, bounded by the check count
+    ///
+    /// A backed verdict consumes nothing; past the check limit the
+    /// operation fails like every other check of the run.
+    fn evidence_check_succeed(&self) -> VerifyResult {
+        if self.checks >= CHECK_FAIL_CAP {
+            return VerifyResult::Invalid("maximum check count exceeded".to_string());
+        }
+        VerifyResult::Valid
     }
 
     /// a copy of the parameter stack's top value
@@ -901,8 +1057,10 @@ impl ScriptContext {
 
     /// run the statement gate of an evidence against a position
     ///
-    /// The operation checks the container and statement rules, the kind's
-    /// codec allowlist consult, and the freshness attribute against the
+    /// The operation checks the record guard first: a position record
+    /// whose host-owned values differ rejects before any check runs. Then
+    /// it checks the container and statement rules, the kind's codec
+    /// allowlist consult, and the freshness attribute against the
     /// host-supplied position: the same gate the native verifier's entry
     /// runs before any binding step. The binding checks are the operations
     /// that follow, and no single verify call includes them.
@@ -911,6 +1069,9 @@ impl ScriptContext {
         evidence: &[u8],
         position: &crate::update::UpdateContext,
     ) -> VerifyResult {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
         match gate(evidence, position) {
             Ok(()) => VerifyResult::Valid,
             Err(error) => VerifyResult::Invalid(error.to_string()),
@@ -952,14 +1113,19 @@ impl ScriptContext {
 
     /// check the evidence's freshness attribute against a position
     ///
-    /// The freshness digest is a derivation over the position record's
-    /// fields, and the check rejects an evidence whose freshness attribute
-    /// does not equal it.
+    /// The operation applies the record guard first: a position record
+    /// whose host-owned values differ rejects before any check runs. The
+    /// freshness digest is a derivation over the position record's fields,
+    /// and the check rejects an evidence whose freshness attribute does
+    /// not equal it.
     pub fn evidence_check_freshness(
         &self,
         evidence: &[u8],
         position: &crate::update::UpdateContext,
     ) -> VerifyResult {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
         VerifyResult::of(
             Multiproof::try_from(evidence).and_then(|multiproof| {
                 freshness::check_freshness(&multiproof, &position.position())
@@ -969,16 +1135,21 @@ impl ScriptContext {
 
     /// check the path binding of the evidence against a position
     ///
-    /// The operation compares the evidence's claims against the key path
-    /// the position record's pending entry modifies: the subject attribute
-    /// against the record's subject, every carried position attribute
-    /// against its record value, and the context attribute against the key
-    /// path when the evidence carries it.
+    /// The operation applies the record guard first: a position record
+    /// whose host-owned values differ rejects before any check runs. Then
+    /// it compares the evidence's claims against the key path the position
+    /// record's pending entry modifies: the subject attribute against the
+    /// record's subject, every carried position attribute against its
+    /// record value, and the context attribute against the key path when
+    /// the evidence carries it.
     pub fn evidence_check_path(
         &self,
         evidence: &[u8],
         position: &crate::update::UpdateContext,
     ) -> VerifyResult {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
         VerifyResult::of(
             Multiproof::try_from(evidence)
                 .and_then(|multiproof| crate::update::check_path(&multiproof, position)),
@@ -987,15 +1158,20 @@ impl ScriptContext {
 
     /// check the key binding of the evidence against a position
     ///
-    /// The operation compares the evidence's claims against the key the
-    /// position record's pending entry publishes: the authorization kind
-    /// passes without a published-key binding, and the proof-of-possession
-    /// kind must carry the published key and its codec.
+    /// The operation applies the record guard first: a position record
+    /// whose host-owned values differ rejects before any check runs. Then
+    /// it compares the evidence's claims against the key the position
+    /// record's pending entry publishes: the authorization kind passes
+    /// without a published-key binding, and the proof-of-possession kind
+    /// must carry the published key and its codec.
     pub fn evidence_check_key(
         &self,
         evidence: &[u8],
         position: &crate::update::UpdateContext,
     ) -> VerifyResult {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
         VerifyResult::of(
             Multiproof::try_from(evidence)
                 .and_then(|multiproof| crate::update::check_key(&multiproof, position)),
@@ -1004,20 +1180,24 @@ impl ScriptContext {
 
     /// verify the evidence's signature over a caller-derived challenge
     ///
-    /// The verifier script derives the challenge with
-    /// [`ScriptContext::transcript_challenge`] and passes it here. The host
-    /// verifies the signature over that challenge and cross-checks the
-    /// challenge against the pairing of the script run's namespace the host
-    /// maintains: a challenge that is not 32 bytes, or one that does not
-    /// match the namespace's last 32-byte squeeze, fails. This keeps the
-    /// explicit re-trace meaningful: the script, not the host, drives the
-    /// transcript.
+    /// The operation applies the record guard first: a position record
+    /// whose host-owned values differ rejects before any check runs. Then
+    /// the verifier script's derived challenge — it derives the challenge
+    /// with [`ScriptContext::transcript_challenge`] and passes it here —
+    /// cross-checks against the pairing of the script run's namespace the
+    /// host maintains: a challenge that is not 32 bytes, or one that does
+    /// not match the namespace's last 32-byte squeeze, fails. This keeps
+    /// the explicit re-trace meaningful: the script, not the host, drives
+    /// the transcript.
     pub fn check_sig(
         &self,
         evidence: &[u8],
-        _position: &crate::update::UpdateContext,
+        position: &crate::update::UpdateContext,
         challenge: &[u8],
     ) -> VerifyResult {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
         if challenge.len() != 32 || self.run.challenge.as_deref() != Some(challenge) {
             return VerifyResult::Invalid(HOST_REASON_CHALLENGE.to_string());
         }
@@ -1027,6 +1207,100 @@ impl ScriptContext {
             Multiproof::try_from(evidence)
                 .and_then(|multiproof| verifier::verify_proof(&multiproof, &native, None)),
         )
+    }
+
+    /// check one evidence blob of the run against the script's declared
+    /// slots
+    ///
+    /// The declaration of the calling script names the evidence slots the
+    /// script accepts; the site supplies it to [`ScriptContext::new`]. The
+    /// operation applies the record guard first — a position record whose
+    /// host-owned values differ rejects before any check runs and consumes
+    /// no check — and then runs the `check-evidence` semantics fail closed:
+    ///
+    /// - evidence bytes of no length are the declared slot whose entry
+    ///   carries no blob: a failed check, which consumes one from the
+    ///   run's check count;
+    /// - a blob that decodes to no container, and a decoded container that
+    ///   no declared slot admits, are undeclared evidence: the check
+    ///   reports failure and consumes no count;
+    /// - a blob a declared slot admits rides the first slot in declaration
+    ///   order that admits it. The slot match is first-admitting in
+    ///   declaration order with no cursor: the host holds no call
+    ///   position, so a blob a later slot also admits still rides the
+    ///   earlier one. The native pipeline verifies the blob, and the
+    ///   verdict rule of the script components pairs it: the challenge the
+    ///   evidence's own `sign-message` derivation produces must pair with
+    ///   the run namespace state the host maintains — the same pairing
+    ///   rule [`ScriptContext::check_sig`]. A pipeline failure and a
+    ///   pairing failure are both a false verdict, which consumes one from
+    ///   the count; a backed verdict consumes nothing.
+    ///
+    /// The count the run carries is the declared check position the winner
+    /// rules compare: a governing script of the conformant call order runs
+    /// one `check-evidence` call per declared check in declaration order
+    /// and feeds an empty blob for each declared slot whose entry carries
+    /// none, so the checks consumed before the succeeded one are that
+    /// check's declared position. Scripts are pinned artifacts, so the
+    /// call order that produces the count is fixed content the host need
+    /// not re-derive: the host holds no cursor over the declaration, and
+    /// the count is the only state the runs' checks leave.
+    pub fn check_evidence(
+        &mut self,
+        evidence: &[u8],
+        position: &crate::update::UpdateContext,
+    ) -> VerifyResult {
+        // the record guard runs before any check: a script-supplied record
+        // whose host-owned values differ rejects and consumes no check
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return VerifyResult::Invalid(reason.to_string());
+        }
+        // the declared slot whose entry carries no blob is a failed check,
+        // and it consumes one; no declared slot makes the empty feed
+        // undeclared, which fails closed without a count
+        if evidence.is_empty() {
+            return if self.declaration.is_empty() {
+                VerifyResult::Invalid(HOST_REASON_UNDECLARED.to_string())
+            } else {
+                self.evidence_check_fail(HOST_REASON_EMPTY_SLOT.to_string())
+            };
+        }
+        // undeclared evidence fails closed: a blob that decodes to no
+        // container, and a decoded container that no declared slot admits,
+        // consume no count
+        let Ok(multiproof) = Multiproof::try_from(evidence) else {
+            return VerifyResult::Invalid(HOST_REASON_NO_DECODE.to_string());
+        };
+        if self
+            .declaration
+            .matched_evidence_slot(&multiproof)
+            .is_none()
+        {
+            return VerifyResult::Invalid(HOST_REASON_UNDECLARED.to_string());
+        }
+        // the native pipeline: a failure is a false verdict, which
+        // consumes one from the count
+        if let Err(error) = verifier::verify_evidence(&multiproof, position, None) {
+            return self.evidence_check_fail(error.to_string());
+        }
+        // the verdict rule pairs the challenge the evidence's own
+        // `sign-message` derivation produces with the run namespace state:
+        // the same pairing rule `check_sig` enforces for a caller-derived
+        // challenge, re-derived here from the decoded container
+        let paired = match crate::transcript::statement_transcript(&multiproof) {
+            Ok(mut state) => match verifier::sign_message_challenge(&multiproof, &mut state) {
+                Ok(challenge) => self.run.challenge.as_deref() == Some(challenge.as_slice()),
+                Err(_) => false,
+            },
+            // a derivation failure is a pairing failure: the evidence
+            // carries no challenge that can pair
+            Err(_) => false,
+        };
+        if paired {
+            self.evidence_check_succeed()
+        } else {
+            self.evidence_check_fail(HOST_REASON_CHALLENGE.to_string())
+        }
     }
 
     // -- the registry operations ------------------------------------------
@@ -1049,9 +1323,17 @@ impl ScriptContext {
             .collect()
     }
 
-    /// the scheme-suite registry as (key-algorithm code, suite, active) rows
+    /// the scheme-suite registry as (key-algorithm code, suite, active,
+    /// scheme class, one-time property) rows
+    ///
+    /// Each row carries the registry row's key codec, its suite string, its
+    /// activation status as `1`/`0`, its scheme class as the class's wire
+    /// byte, and its one-time property as the property's wire byte. The
+    /// declaration of a governing script reads the class and the one-time
+    /// property off these rows: every slot of a governing declaration
+    /// admits one-time-classified codecs only.
     #[must_use]
-    pub fn scheme_suite_registry(&self) -> Vec<(u64, String, u8)> {
+    pub fn scheme_suite_registry(&self) -> Vec<(u64, String, u8, u8, u8)> {
         crate::registry::SCHEME_SUITES
             .iter()
             .map(|row| {
@@ -1062,6 +1344,8 @@ impl ScriptContext {
                         crate::registry::SuiteStatus::Active => 1,
                         crate::registry::SuiteStatus::GatePending => 0,
                     },
+                    row.class.wire(),
+                    row.one_time.wire(),
                 )
             })
             .collect()
@@ -1081,10 +1365,16 @@ fn gate(evidence: &[u8], position: &crate::update::UpdateContext) -> Result<(), 
 ///
 /// This is the conversion the host runs for `evidence-validate`,
 /// `evidence-check-freshness`, `evidence-check-path`, `evidence-check-key`,
-/// and `check-sig`: the record arrives as bare fields of the WIT type, and
-/// the CID fields decode here as the canonical binary encodings a record of
-/// no trailing bytes carries. Every field of the record is mandatory; no
-/// field carries a default.
+/// `check-sig`, and `check-evidence`: the record arrives as bare fields of
+/// the WIT type, and the CID fields decode here as the canonical binary
+/// encodings a record of no trailing bytes carries. The trailing
+/// `log_vlad` and `update_content` fields carry the host-owned values the
+/// composing host derives from its pending entry; the host stores both
+/// into the native record, and the record guard of
+/// [`ScriptContext`] rejects a script-supplied record whose copies differ.
+/// Every field of the record is mandatory; no field carries a default, and
+/// the host's own composed values are the comparison values, not caller
+/// data.
 ///
 /// # Errors
 ///
@@ -1102,6 +1392,8 @@ pub fn update_position(
     protocol_version: u64,
     published_key: &[u8],
     published_path: &str,
+    log_vlad: &[u8],
+    update_content: &[u8],
 ) -> Result<crate::update::UpdateContext, Error> {
     Ok(crate::update::UpdateContext {
         subject: subject.to_vec(),
@@ -1113,6 +1405,8 @@ pub fn update_position(
         protocol_version,
         published_key: published_key.to_vec(),
         published_path: published_path.to_string(),
+        log_vlad: log_vlad.to_vec(),
+        update_content: update_content.to_vec(),
     })
 }
 
@@ -1138,9 +1432,19 @@ pub type KvpPairs = BTreeMap<String, KvpValue>;
 mod tests {
     use super::*;
     use crate::Builder;
+    use crate::declaration::Slot;
+    use crate::registry::SchemeClass;
     use multi_sig::Builder as MultisigBuilder;
     use multi_trait::{EncodeInto as _, Null as _};
     use multi_transcript::TranscriptMode;
+
+    /// the host-owned log vlad the host tests share: the host fixture and
+    /// the record fixtures carry the same values, so every position-taking
+    /// operation's record guard passes
+    const HOST_LOG_VLAD: &[u8] = b"host log vlad";
+
+    /// the host-owned update content the host tests share
+    const HOST_UPDATE_CONTENT: &[u8] = b"host update content";
 
     /// a fresh host context over a fixed pair set
     fn host() -> ScriptContext {
@@ -1159,7 +1463,24 @@ mod tests {
         );
         let mut proposed: KvpPairs = BTreeMap::new();
         proposed.insert("text".to_string(), KvpValue::Str("message".to_string()));
-        ScriptContext::new(current, proposed, "unit/".to_string())
+        // the declaration admits a key-publication statement of the
+        // single-signer class: the publication evidence the check-evidence
+        // tests feed rides it
+        let declaration = Declaration::from_slots([Slot::admitting(
+            [ProofRole::KeyPublication.id()],
+            [SchemeClass::SingleSigner],
+            false,
+        )
+        .unwrap()])
+        .unwrap();
+        ScriptContext::new(
+            current,
+            proposed,
+            "unit/".to_string(),
+            HOST_LOG_VLAD.to_vec(),
+            HOST_UPDATE_CONTENT.to_vec(),
+            declaration,
+        )
     }
 
     /// a fixed ed25519 keypair from a fixed seed
@@ -1202,6 +1523,8 @@ mod tests {
             entry_version: 1,
             protocol_version: 1,
             subject: b"host-subject".to_vec(),
+            log_vlad: HOST_LOG_VLAD.to_vec(),
+            update_content: HOST_UPDATE_CONTENT.to_vec(),
         }
     }
 
@@ -1218,6 +1541,8 @@ mod tests {
             protocol_version: 1,
             published_key: Vec::from(public.clone()),
             published_path: "unit/published-path".to_string(),
+            log_vlad: HOST_LOG_VLAD.to_vec(),
+            update_content: HOST_UPDATE_CONTENT.to_vec(),
         };
         let pop = crate::create_key_publication_pop(
             &secret,
@@ -1593,6 +1918,8 @@ mod tests {
                         protocol_version: 1,
                         published_key: b"opaque".to_vec(),
                         published_path: "unit/published-path".to_string(),
+                        log_vlad: HOST_LOG_VLAD.to_vec(),
+                        update_content: HOST_UPDATE_CONTENT.to_vec(),
                     },
                     &challenge
                 )
@@ -1824,6 +2151,149 @@ mod tests {
         assert!(host.check_sig(&evidence, &update, &short).is_invalid());
     }
 
+    // -- the check-evidence verdict pair -----------------------------------
+
+    #[test]
+    fn test_check_evidence_backs_a_traced_evidence() {
+        let mut host = host();
+        let (evidence, update) = publication();
+        host.transcript_init("wacc-pop");
+        trace(&mut host, &evidence);
+
+        // the calling script re-traced the statement and squeezed its
+        // pairing challenge: the backed verdict consumes no check
+        let challenge = host.transcript_challenge("wacc-pop", verifier::SIGN_MESSAGE_LABEL, 32);
+        assert_eq!(challenge.len(), 32);
+        assert_eq!(host.check_evidence(&evidence, &update), VerifyResult::Valid);
+        assert_eq!(host.checks, 0);
+    }
+
+    #[test]
+    fn test_check_evidence_rejects_foreign_records() {
+        let mut host = host();
+        let (evidence, update) = publication();
+
+        // a foreign record value rejects before any check and consumes none
+        let mut foreign = update.clone();
+        foreign.log_vlad = b"another vlad".to_vec();
+        assert_eq!(
+            host.check_evidence(&evidence, &foreign),
+            VerifyResult::Invalid(HOST_REASON_RECORD_VLAD.to_string())
+        );
+        assert_eq!(host.checks, 0);
+
+        let mut foreign = update.clone();
+        foreign.update_content = b"another content".to_vec();
+        assert_eq!(
+            host.check_evidence(&evidence, &foreign),
+            VerifyResult::Invalid(HOST_REASON_RECORD_CONTENT.to_string())
+        );
+        assert_eq!(host.checks, 0);
+    }
+
+    #[test]
+    fn test_check_evidence_fails_the_undeclared_slots_closed() {
+        let mut host = host();
+        let (_, update) = publication();
+
+        // an empty feed over a declared declaration is the declared slot
+        // whose entry carries no blob: a failed check that consumes one
+        assert_eq!(
+            host.check_evidence(b"", &update),
+            VerifyResult::Invalid(HOST_REASON_EMPTY_SLOT.to_string())
+        );
+        assert_eq!(host.checks, 1);
+
+        // a blob that decodes to no container is undeclared evidence, and
+        // it consumes no count
+        assert_eq!(
+            host.check_evidence(b"junk", &update),
+            VerifyResult::Invalid(HOST_REASON_NO_DECODE.to_string())
+        );
+        assert_eq!(host.checks, 1);
+
+        // a decoded container that no declared slot admits fails closed
+        // the same way, and it also consumes no count
+        let (secret, _) = ml_dsa_65_keypair();
+        let authorization =
+            crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position()).unwrap();
+        assert_eq!(
+            host.check_evidence(&Vec::from(authorization.proof), &update),
+            VerifyResult::Invalid(HOST_REASON_UNDECLARED.to_string())
+        );
+        assert_eq!(host.checks, 1);
+    }
+
+    #[test]
+    fn test_check_evidence_reports_a_false_verdict() {
+        let mut host = host();
+        let (evidence, update) = publication();
+
+        // the namespace pairs no challenge until the script squeezes one:
+        // a verified evidence whose challenge cannot pair is a false
+        // verdict, which consumes one from the count
+        assert_eq!(
+            host.check_evidence(&evidence, &update),
+            VerifyResult::Invalid(HOST_REASON_CHALLENGE.to_string())
+        );
+        assert_eq!(host.checks, 1);
+
+        // a foreign position fails the native pipeline, which is also a
+        // false verdict and consumes one
+        let mut foreign = update.clone();
+        foreign.seqno += 1;
+        assert!(host.check_evidence(&evidence, &foreign).is_invalid());
+        assert_eq!(host.checks, 2);
+    }
+
+    #[test]
+    fn test_check_evidence_bounds_the_run_check_count() {
+        let mut host = host();
+        let (evidence, update) = publication();
+        // every empty slot feed is a failed check, and the count bounds them
+        for _ in 0..CHECK_FAIL_CAP {
+            assert_eq!(
+                host.check_evidence(b"", &update),
+                VerifyResult::Invalid(HOST_REASON_EMPTY_SLOT.to_string())
+            );
+        }
+        // past the limit every consumed conclusion carries the bound reason
+        assert_eq!(
+            host.check_evidence(b"", &update),
+            VerifyResult::Invalid("maximum check count exceeded".to_string())
+        );
+
+        // a conclusion that consumes no count keeps its own reason past the
+        // limit: the undeclared and no-decode feeds, and the record guard
+        assert_eq!(
+            host.check_evidence(b"junk", &update),
+            VerifyResult::Invalid(HOST_REASON_NO_DECODE.to_string())
+        );
+        let (secret, _) = ml_dsa_65_keypair();
+        let authorization =
+            crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position()).unwrap();
+        assert_eq!(
+            host.check_evidence(&Vec::from(authorization.proof), &update),
+            VerifyResult::Invalid(HOST_REASON_UNDECLARED.to_string())
+        );
+        let mut foreign = update.clone();
+        foreign.log_vlad = b"another vlad".to_vec();
+        assert_eq!(
+            host.check_evidence(&evidence, &foreign),
+            VerifyResult::Invalid(HOST_REASON_RECORD_VLAD.to_string())
+        );
+
+        // a backed verdict past the limit fails like every other check, and
+        // a false verdict past the limit carries the bound reason too
+        host.transcript_init("wacc-pop");
+        trace(&mut host, &evidence);
+        let _ = host.transcript_challenge("wacc-pop", verifier::SIGN_MESSAGE_LABEL, 32);
+        assert_eq!(
+            host.check_evidence(&evidence, &update),
+            VerifyResult::Invalid("maximum check count exceeded".to_string())
+        );
+    }
+
     // -- the update-position conversion -----------------------------------
 
     #[test]
@@ -1839,6 +2309,8 @@ mod tests {
             update.protocol_version,
             &update.published_key,
             &update.published_path,
+            &update.log_vlad,
+            &update.update_content,
         )
         .unwrap();
         assert_eq!(built, update);
@@ -1854,6 +2326,8 @@ mod tests {
             update.protocol_version,
             &update.published_key,
             &update.published_path,
+            &update.log_vlad,
+            &update.update_content,
         )
         .unwrap_err();
         assert!(matches!(
@@ -1872,6 +2346,8 @@ mod tests {
             update.protocol_version,
             &update.published_key,
             &update.published_path,
+            &update.log_vlad,
+            &update.update_content,
         )
         .unwrap_err();
         assert!(matches!(
@@ -1888,6 +2364,8 @@ mod tests {
             update.protocol_version,
             &update.published_key,
             &update.published_path,
+            &update.log_vlad,
+            &update.update_content,
         )
         .unwrap_err();
         assert!(matches!(
@@ -1908,6 +2386,8 @@ mod tests {
             update.protocol_version,
             &update.published_key,
             &update.published_path,
+            &update.log_vlad,
+            &update.update_content,
         )
         .unwrap_err();
         assert!(matches!(
@@ -1925,7 +2405,9 @@ mod tests {
         assert_ne!(host.kem_pop_codecs(), Vec::<u64>::new());
         let rows = host.scheme_suite_registry();
         assert_eq!(rows.len(), crate::registry::SCHEME_SUITES.len());
-        for ((code, suite, active), row) in rows.iter().zip(&crate::registry::SCHEME_SUITES) {
+        for ((code, suite, active, class, one_time), row) in
+            rows.iter().zip(&crate::registry::SCHEME_SUITES)
+        {
             assert_eq!(*code, u64::from(row.key_codec));
             assert_eq!(suite, &row.suite.to_string());
             assert_eq!(
@@ -1935,6 +2417,8 @@ mod tests {
                     crate::registry::SuiteStatus::GatePending => 0,
                 }
             );
+            assert_eq!(*class, row.class.wire());
+            assert_eq!(*one_time, row.one_time.wire());
         }
     }
 

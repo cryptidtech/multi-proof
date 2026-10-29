@@ -392,6 +392,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 2,
         subject: b"pop-statement-subject".to_vec(),
+        log_vlad: b"pop-statement log vlad".to_vec(),
+        update_content: b"pop-statement proposal content".to_vec(),
     }
 }
 

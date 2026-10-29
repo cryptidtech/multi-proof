@@ -48,6 +48,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"compat-matrix-subject".to_vec(),
+        log_vlad: b"compat-matrix log vlad".to_vec(),
+        update_content: b"compat-matrix proposal content".to_vec(),
     }
 }
 
@@ -96,6 +98,8 @@ fn publication_update(position: &PositionContext, published_key: &[u8]) -> Updat
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
         published_path: PUBLISHED_PATH.to_string(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content.clone(),
     }
 }
 

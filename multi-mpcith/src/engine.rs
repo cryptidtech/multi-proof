@@ -484,6 +484,47 @@ impl Kkw18 {
         Ok(())
     }
 
+    /// the one-time state positions a proof consumed
+    ///
+    /// The checked repetitions of an `MPCitH` proof are the proof's consumed
+    /// one-time state positions: the repetitions the Fiat-Shamir digest
+    /// selected for checking are exactly the repetitions the proof reveals
+    /// response material for, so a one-time codec binding these positions
+    /// consumes them per proof. The verifying site reads this list after a
+    /// successful [`verify`](Kkw18::verify) and records the positions
+    /// against the declared key, and the record rejects a proof of the same
+    /// key that reuses a position.
+    ///
+    /// The positions are a fact of the proof bytes alone — they ride the
+    /// digest the proof carries — so the read needs no statement and no
+    /// witness. The read rejects the same framing failures
+    /// [`verify`](Kkw18::verify) rejects before the instance tree, and a
+    /// proof that checks a repetition twice is malformed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProofTooLarge`] when the proof exceeds the size
+    /// cap, and [`Error::MalformedProof`] for framing failures and a proof
+    /// that checks a repetition twice.
+    pub fn state_positions(&self, proof_bytes: &[u8]) -> Result<Vec<u64>, Error> {
+        if proof_bytes.len() > MAX_PROOF_BYTES {
+            return Err(Error::ProofTooLarge {
+                requested: proof_bytes.len(),
+                max: MAX_PROOF_BYTES,
+            });
+        }
+        let proof = Proof::parse(proof_bytes, self.params, &self.dims)?;
+        // the consumed positions are the proof's own fact: a check list
+        // with a repeated instance is not a consumption record at all
+        let mut seen = std::collections::BTreeSet::new();
+        for &t in &proof.lc {
+            if !seen.insert(t) {
+                return Err(Error::MalformedProof("a repetition is checked twice"));
+            }
+        }
+        Ok(proof.lc.iter().copied().map(u64::from).collect())
+    }
+
     /// process one checked repetition on the verifying side
     ///
     /// Reconstructs the party tapes around the hidden opened party,
@@ -790,5 +831,82 @@ mod tests {
             .verify(&bytes, &[false, false])
             .expect_err("a corrupted digest is rejected");
         assert!(matches!(error, Error::OpeningMismatch(_)));
+    }
+
+    #[test]
+    fn test_state_positions_reports_the_proven_consumptions() {
+        let engine = test_engine();
+        let proof = engine
+            .prove(&[false, false, false, false], &[false, false])
+            .expect("the engine proves the sample circuit");
+        engine
+            .verify(&proof, &[false, false])
+            .expect("the proof verifies");
+        let positions = engine
+            .state_positions(&proof)
+            .expect("the proof reads its consumption record");
+        // exactly the checked repetitions, every one distinct and inside
+        // the repetition count
+        let params = engine.params();
+        assert_eq!(positions.len(), usize::from(params.checked));
+        // the draw order carries; the distinctness holds over the set
+        let mut sorted = positions.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            positions.len(),
+            "consumed positions are distinct"
+        );
+        assert!(positions.iter().all(|&p| u64::from(params.instances) > p));
+        // the positions ride the proof digest: expand_challenge over the
+        // proof's own bytes cannot answer differently, and the read needs
+        // no statement
+        let h = crate::proof::Proof::parse(&proof, params, &engine.dims())
+            .expect("the proven proof parses")
+            .h;
+        let (lc, _lp) = expand_challenge(h, params).expect("challenge expands");
+        assert_eq!(
+            positions,
+            lc.iter().map(|&t| u64::from(t)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_state_positions_reads_framed_proofs_without_backing() {
+        // a structurally framed proof reads its consumption record before
+        // any cryptographic backing: the positions are the digest's own
+        // checked list
+        let engine = test_engine();
+        let dims = validate(&TestCircuit::sample_mixed()).expect("circuit is valid");
+        let h = hash::fs_digest(hash::TAG_FS_H, &[b"unbacked"]).expect("digest derives");
+        let bytes = unbacked_proof_bytes(&engine, h, dims);
+        let positions = engine
+            .state_positions(&bytes)
+            .expect("a framed proof reads");
+        let (lc, _lp) = expand_challenge(h, engine.params()).expect("challenge expands");
+        assert_eq!(
+            positions,
+            lc.iter().map(|&t| u64::from(t)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_state_positions_rejects_framing_failures() {
+        let engine = test_engine();
+        let oversized = vec![0u8; MAX_PROOF_BYTES + 1];
+        assert!(matches!(
+            engine.state_positions(&oversized),
+            Err(Error::ProofTooLarge { .. })
+        ));
+        assert!(matches!(
+            engine.state_positions(&[]),
+            Err(Error::MalformedProof(_))
+        ));
+        let truncated = vec![crate::proof::PROOF_VERSION, 16];
+        assert!(matches!(
+            engine.state_positions(&truncated),
+            Err(Error::MalformedProof(_))
+        ));
     }
 }

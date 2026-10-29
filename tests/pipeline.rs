@@ -64,6 +64,8 @@ fn position() -> PositionContext {
         entry_version: 1,
         protocol_version: 1,
         subject: b"pipeline-subject".to_vec(),
+        log_vlad: b"pipeline log vlad".to_vec(),
+        update_content: b"pipeline proposal content".to_vec(),
     }
 }
 
@@ -110,6 +112,8 @@ fn update_context(position: &PositionContext, published_key: &[u8]) -> UpdateCon
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
         published_path: PATH.to_string(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content.clone(),
     }
 }
 

@@ -63,6 +63,8 @@ fn update_context(published_key: &Multikey) -> UpdateContext {
         protocol_version: 1,
         published_key: Vec::from(published_key.clone()),
         published_path: "verify-cost/published-key".to_string(),
+        log_vlad: b"verify-cost log vlad".to_vec(),
+        update_content: b"verify-cost proposal content".to_vec(),
     }
 }
 

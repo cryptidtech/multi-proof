@@ -77,7 +77,7 @@ sha2 = "0.11"
 serde_json = "1.0"
 serde_test = "1.0"
 # the component harness instantiates the committed script components
-wasmtime = { version = "49.0", default-features = false, features = [
+wasmtime = { version = "50.0", default-features = false, features = [
     "component-model",
     "cranelift",
     "parallel-compilation",
@@ -118,19 +118,3 @@ multiple_crate_versions = { level = "allow", priority = 1 }
 
 [lints.rust]
 unsafe_code = "deny"
-
-# Temporary path patches: multi-util 2.0.0, multi-hash 4.0.0, multi-sig 3.0.0,
-# multi-key 3.0.0, and multi-cid 0.4.0 are not on crates.io yet — the
-# published sibling releases of the multi-codec 2.0.0 graph. multi-codec
-# 2.0.0 itself is published and unpatched. Remove this section before
-# `cargo publish` — cargo rejects publishing a manifest with a [patch]
-# section, and the published sibling versions then satisfy the requirements
-# directly. The removal gate is the crates.io publish of the five sibling
-# crates. SECURITY.md and CHANGELOG.md document this patch window; keep the
-# three in sync.
-[patch.crates-io]
-multi-cid = { path = "../multi-cid" }
-multi-hash = { path = "../multi-hash" }
-multi-key = { path = "../multi-key" }
-multi-sig = { path = "../multi-sig" }
-multi-util = { path = "../multi-util" }

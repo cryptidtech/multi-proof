@@ -298,7 +298,7 @@ mod tests {
     use crate::Builder;
     use multi_codec::Codec;
     use multi_hash::Multihash;
-    use multi_transcript::TranscriptMode;
+    use multi_sponge::SpongeMode;
 
     /// a fixed CID over a sha2-256 multihash of the given bytes
     fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
@@ -344,7 +344,7 @@ mod tests {
             .with_subject(&update.subject)
             .with_freshness(&update.derived_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }
@@ -470,7 +470,7 @@ mod tests {
             .with_subject(&update.subject)
             .with_freshness(&update.derived_freshness().unwrap())
             .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         check_key(&mp, &update).unwrap();
@@ -529,7 +529,7 @@ mod tests {
             .with_subject(&update.subject)
             .with_freshness(&update.derived_freshness().unwrap())
             .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         // a decoded container always validates, so this case is reachable

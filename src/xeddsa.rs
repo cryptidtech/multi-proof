@@ -67,8 +67,8 @@ use curve25519_dalek::{edwards::EdwardsPoint, montgomery::MontgomeryPoint};
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
+use multi_sponge::{Multisponge, SpongeMode};
 use multi_trait::TryDecodeFrom;
-use multi_transcript::{Multitranscript, TranscriptMode};
 use multi_util::CodecInfo as _;
 use std::cmp::Ordering;
 
@@ -254,7 +254,7 @@ pub(crate) fn specialization_steps(
 /// Reports the statement-rule errors of the base transcript constructor and
 /// the point-validation errors of [`canonical_lift`].
 pub(crate) fn absorb_specialization(
-    transcript: &mut Multitranscript,
+    transcript: &mut Multisponge,
     mp: &Multiproof,
 ) -> Result<(), Error> {
     for (label, data) in specialization_steps(mp)? {
@@ -278,7 +278,7 @@ pub(crate) fn absorb_specialization(
 /// Reports [`MultiproofError::UnsupportedProofCodec`] for a statement whose
 /// proof-system codec is not `xeddsa-msig`, the statement-rule errors of the
 /// base transcript constructor, the point-validation errors of the lift, and
-/// the transparent multitranscript error of a failed squeeze.
+/// the transparent multisponge error of a failed squeeze.
 ///
 /// # Examples
 ///
@@ -470,7 +470,7 @@ pub(crate) fn create_pop(
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(TranscriptMode::ACTIVE);
+        .with_transcript_mode(SpongeMode::ACTIVE);
     builder = match statement {
         // the key-publication role publishes in an application context
         Some(context) => builder.with_context(context),
@@ -498,7 +498,7 @@ pub(crate) fn create_pop(
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(TranscriptMode::ACTIVE);
+        .with_transcript_mode(SpongeMode::ACTIVE);
     builder = match statement {
         Some(context) => builder.with_context(context),
         None => builder.with_key_purpose(0),
@@ -674,7 +674,7 @@ mod tests {
             .with_public_key(&Vec::from(key))
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let err = sign_message(&mp).unwrap_err();
@@ -718,7 +718,7 @@ mod tests {
             .with_subject(&position.subject)
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -728,10 +728,10 @@ mod tests {
             assert_eq!(step.0, *label);
         }
 
-        let mut direct = Multitranscript::new(b"wacc-pop");
+        let mut direct = Multisponge::new(b"wacc-pop");
         crate::transcript::absorb(&mp, &mut direct);
         absorb_specialization(&mut direct, &mp).unwrap();
-        let mut replay = Multitranscript::new(b"wacc-pop");
+        let mut replay = Multisponge::new(b"wacc-pop");
         crate::transcript::absorb(&mp, &mut replay);
         for (label, data) in &steps {
             replay.append_label(label, data);
@@ -776,7 +776,7 @@ mod tests {
             .with_subject(&position.subject)
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let a = sign_message(&mp).unwrap();

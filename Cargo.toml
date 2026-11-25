@@ -23,16 +23,16 @@ exclude = [
 ]
 
 [workspace]
-members = ["multi-transcript", "multi-mpcith"]
+members = ["multi-sponge", "multi-mpcith"]
 exclude = ["components"]
 
 [features]
 default = ["serde", "mpcith"]
-# SHA2-256 canonical script pin hashes and SHAKE256 transcript duplex
+# SHA2-256 canonical script pin hashes and a SHAKE256 sponge duplex
 # instead of the blake3 and Keccak-f1600 defaults. Challenge and
 # checkpoint values differ between modes, so proofs verify only in the
 # mode they were built in.
-fips = ["multi-transcript/fips", "multi-hash/fips"]
+fips = ["multi-sponge/fips", "multi-hash/fips"]
 # Six classic signature codecs additionally authorized for both protocol
 # roles: authorization and key publication. Post-quantum remains the
 # default set in every build.
@@ -53,8 +53,8 @@ multi-hash = { version = "4.0", default-features = false }
 multi-key = "3.0"
 multi-mpcith = { path = "multi-mpcith", version = "0.2", optional = true }
 multi-sig = "3.0"
+multi-sponge = { path = "multi-sponge", version = "0.3" }
 multi-trait = { version = "1.1", default-features = false }
-multi-transcript = { path = "multi-transcript", version = "0.2" }
 multi-util = "2.0"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }

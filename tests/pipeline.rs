@@ -30,8 +30,8 @@ use multi_proof::{
     create_authorization_pop, create_key_publication_pop, sign_message_challenge, transcript,
     verify_authorization_pop, verify_evidence, verify_key_publication_pop, verify_proof,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, Null as _, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{Varbytes, Varuint};
 
 /// the key path the key-publication evidence of these tests binds
@@ -233,7 +233,7 @@ fn position_bound_builder(public: &Multikey, update: &UpdateContext) -> Statemen
         .with_context(update.published_path.as_bytes())
         .with_freshness(&freshness)
         .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .with_seq_no(update.seqno)
         .with_prev_cid(&update.prev_cid)
         .with_lipmaa_cid(&update.lipmaa_cid)
@@ -387,7 +387,7 @@ fn claimed_mode_wire(mp: &Multiproof, mode: u8) -> Vec<u8> {
     for _ in 0..*count {
         let (id, next) = AttrId::try_decode_from(rest).expect("the attribute id decodes");
         let (value, next) = Varbytes::try_decode_from(next).expect("the attribute value decodes");
-        let value = if id == AttrId::TranscriptMode {
+        let value = if id == AttrId::SpongeMode {
             Vec::from(Varuint(mode))
         } else {
             value.to_inner()
@@ -412,10 +412,10 @@ fn test_other_transcript_mode_rejects() {
     let wire: Vec<u8> = pop.proof.clone().into();
 
     // the re-encode with the active mode reproduces the canonical wire exactly
-    let same = claimed_mode_wire(&pop.proof, TranscriptMode::ACTIVE.as_u8());
+    let same = claimed_mode_wire(&pop.proof, SpongeMode::ACTIVE.as_u8());
     assert_eq!(same, wire, "the no-flip re-encode reproduces the wire");
 
-    let active = TranscriptMode::ACTIVE.as_u8();
+    let active = SpongeMode::ACTIVE.as_u8();
     let other = 1 - active;
     let flipped = claimed_mode_wire(&pop.proof, other);
     let err =

@@ -3,7 +3,7 @@
 //! The statement protocol transcript.
 //!
 //! A multiproof binds its statement through an absorb-challenge transcript
-//! built over [`multi_transcript::Multitranscript`] with the
+//! built over [`multi_sponge::Multisponge`] with the
 //! [`transcript::DOMAIN`] separator. The
 //! transcript absorbs fourteen labeled steps in this exact order:
 //!
@@ -44,7 +44,7 @@
 //! ## Verifier-derived challenges
 //!
 //! Every challenge derives through
-//! [`multi_transcript::Multitranscript::challenge_bytes`] on
+//! [`multi_sponge::Multisponge::challenge_bytes`] on
 //! the same transcript object. The API accepts no prover-supplied challenge
 //! input anywhere: a proof that carries a claimed challenge never re-enters
 //! this layer, and the per-family verification steps draw their challenges
@@ -59,7 +59,7 @@
 //! therefore verifies only in that mode.
 
 use crate::{AttrId, Error, Multiproof, statement};
-use multi_transcript::{Multitranscript, TranscriptMode};
+use multi_sponge::{Multisponge, SpongeMode};
 use multi_util::{CodecInfo, Varuint};
 
 /// the statement protocol domain separator
@@ -109,8 +109,8 @@ pub type StepBytes = (&'static [u8], Vec<u8>);
 /// # Errors
 ///
 /// Returns the statement-rule errors of `Multiproof::validate_statement`,
-/// including [`crate::MultiproofError::TranscriptModeMismatch`] when the
-/// statement claims a mode other than [`TranscriptMode::ACTIVE`], and
+/// including [`crate::MultiproofError::SpongeModeMismatch`] when the
+/// statement claims a mode other than [`SpongeMode::ACTIVE`], and
 /// [`crate::MultiproofError::UnknownSchemeSuite`] when the scheme-suite
 /// attribute does not pair with the statement's codec. See the statement
 /// rules for the complete rejection set.
@@ -120,14 +120,14 @@ pub type StepBytes = (&'static [u8], Vec<u8>);
 /// ```
 /// use multi_codec::Codec;
 /// use multi_proof::{Builder, transcript};
-/// use multi_transcript::TranscriptMode;
+/// use multi_sponge::SpongeMode;
 ///
 /// let mp = Builder::new(Codec::EddsaMsig)
 ///     .with_proof_data(&[0x42u8; 32])
 ///     .with_proof_role(0)
 ///     .with_freshness(&[0u8; 32])
 ///     .with_scheme_suite("eddsa-msig-v1")
-///     .with_transcript_mode(TranscriptMode::ACTIVE)
+///     .with_transcript_mode(SpongeMode::ACTIVE)
 ///     .try_build()
 ///     .unwrap();
 ///
@@ -142,11 +142,11 @@ pub type StepBytes = (&'static [u8], Vec<u8>);
 /// ts2.challenge_bytes(b"sign-message", &mut again).unwrap();
 /// assert_eq!(challenge, again);
 /// ```
-pub fn statement_transcript(mp: &Multiproof) -> Result<Multitranscript, Error> {
+pub fn statement_transcript(mp: &Multiproof) -> Result<Multisponge, Error> {
     // the single source of truth for statement rules runs before any
     // absorb: a statement that violates a rule never reaches a challenge
     mp.validate_statement()?;
-    let mut transcript = Multitranscript::new(DOMAIN);
+    let mut transcript = Multisponge::new(DOMAIN);
     absorb(mp, &mut transcript);
     Ok(transcript)
 }
@@ -166,7 +166,7 @@ pub fn statement_steps(mp: &Multiproof) -> Vec<StepBytes> {
         (STEP_LABELS[1], Vec::from(Varuint(PROTOCOL_VERSION))),
         (
             STEP_LABELS[2],
-            Vec::from(Varuint(u64::from(TranscriptMode::ACTIVE.as_u8()))),
+            Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
         ),
         (STEP_LABELS[3], Vec::from(mp.codec())),
         (STEP_LABELS[4], attr_value(mp, AttrId::ProofRole).to_vec()),
@@ -193,7 +193,7 @@ pub fn statement_steps(mp: &Multiproof) -> Vec<StepBytes> {
 /// The steps replay over any transcript object, which is how the verifier
 /// rebuild and the known-answer vectors check the absorb order. The steps
 /// come from [`statement_steps`], the single source of the step bytes.
-pub(crate) fn absorb(mp: &Multiproof, transcript: &mut Multitranscript) {
+pub(crate) fn absorb(mp: &Multiproof, transcript: &mut Multisponge) {
     for (label, data) in statement_steps(mp) {
         transcript.append_label(label, &data);
     }
@@ -224,7 +224,7 @@ mod tests {
             .with_subject(b"subject-bytes")
             .with_freshness(&[7u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }
@@ -254,7 +254,7 @@ mod tests {
             .with_subject(b"other-subject")
             .with_freshness(&[7u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let mut a = statement_transcript(&mp).unwrap();
@@ -276,7 +276,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[7u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let other = Builder::new(Codec::EddsaMsig)
@@ -284,7 +284,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[7u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let mut a = statement_transcript(&base).unwrap();
@@ -300,7 +300,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[8u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let mut c = statement_transcript(&changed).unwrap();
@@ -317,7 +317,7 @@ mod tests {
         // statement_transcript
         let mp = sample();
         let mut expected = statement_transcript(&mp).unwrap();
-        let mut replay = Multitranscript::new(DOMAIN);
+        let mut replay = Multisponge::new(DOMAIN);
         absorb(&mp, &mut replay);
         let mut ce = [0u8; 32];
         let mut cr = [0u8; 32];
@@ -338,7 +338,7 @@ mod tests {
             assert_eq!(step.0, *label);
         }
         let mut traced = statement_transcript(&mp).unwrap();
-        let mut replay = Multitranscript::new(DOMAIN);
+        let mut replay = Multisponge::new(DOMAIN);
         for (label, data) in &steps {
             replay.append_label(label, data);
         }

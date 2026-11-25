@@ -2,7 +2,7 @@
 //! FIPS 202 SHAKE-mode checkpoint vectors for the transcript
 //!
 //! With the `fips` feature the active transcript duplex is the SHAKE256
-//! extendable-output function, and `TranscriptMode::ACTIVE` names that
+//! extendable-output function, and `SpongeMode::ACTIVE` names that
 //! mode. These tests pin the feature-active properties and replay the
 //! committed known-answer history, checking the two checkpoint digests the
 //! mode derives from it. The checkpoint advances the transcript state, so
@@ -12,7 +12,7 @@
 use multi_codec::Codec;
 use multi_hash::SAFE_FIPS_CODECS;
 use multi_hash::prelude::CodecInfo;
-use multi_transcript::{Multitranscript, TranscriptMode};
+use multi_sponge::{Multisponge, SpongeMode};
 
 /// the RFC 8032 Ed25519 test vector 1 public key the shared history absorbs
 const PUBLIC_KEY: [u8; 32] = [
@@ -35,8 +35,8 @@ const CHECKPOINT_SHAKE256: &str = "1b0b90f6581f15d19d449a735517143cbe407de1f6542
 /// The history absorbs the protocol labels and the Ed25519 public key,
 /// derives the two Fiat-Shamir challenges, and returns the transcript for
 /// the caller's checkpoint.
-fn replay_history() -> Multitranscript {
-    let mut transcript = Multitranscript::new(b"wacc-pop");
+fn replay_history() -> Multisponge {
+    let mut transcript = Multisponge::new(b"wacc-pop");
     transcript.append_label(b"protocol", b"wacc-pop");
     transcript.append_label(b"version", &[0x01]);
     transcript.append_label(b"proof-codec", b"xeddsa-x25519-v1");
@@ -61,7 +61,7 @@ fn test_safe_fips_codecs_contains_shake256() {
 /// the active transcript mode of a `fips` build is the SHAKE256 duplex
 #[test]
 fn test_active_mode_is_shake256() {
-    assert_eq!(TranscriptMode::ACTIVE, TranscriptMode::Shake256);
+    assert_eq!(SpongeMode::ACTIVE, SpongeMode::Shake256);
 }
 
 /// the SHAKE-mode history derives the committed sha2-256 checkpoint digest

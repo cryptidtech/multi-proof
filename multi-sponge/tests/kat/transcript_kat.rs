@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Known-answer vectors for the `Multitranscript` framing, both sponge modes
+//! Known-answer vectors for the `Multisponge` framing, both sponge modes
 //!
 //! The vectors replay one fixed absorb history over the `wacc-pop` domain:
 //!
 //! ```text
-//! Multitranscript::new(b"wacc-pop")
+//! Multisponge::new(b"wacc-pop")
 //! append_label(b"protocol", b"wacc-pop")
 //! append_label(b"version", &[0x01])
 //! append_label(b"proof-codec", b"xeddsa-x25519-v1")
@@ -26,7 +26,7 @@
 use multi_codec::Codec;
 use multi_hash::Multihash;
 use multi_hash::prelude::CodecInfo;
-use multi_transcript::Multitranscript;
+use multi_sponge::Multisponge;
 
 /// the RFC 8032 Ed25519 test vector 1 public key the history absorbs
 const PUBLIC_KEY_HEX: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -85,7 +85,7 @@ const EXPECTED: Expected = Expected {
 /// checkpoint consumes the state, so the checkpoint digest is the last
 /// value of one run.
 fn replay() -> (Vec<u8>, Vec<u8>, Multihash) {
-    let mut transcript = Multitranscript::new(b"wacc-pop");
+    let mut transcript = Multisponge::new(b"wacc-pop");
     transcript.append_label(b"protocol", b"wacc-pop");
     transcript.append_label(b"version", &[0x01]);
     transcript.append_label(b"proof-codec", b"xeddsa-x25519-v1");

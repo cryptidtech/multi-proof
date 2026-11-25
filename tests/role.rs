@@ -7,8 +7,8 @@ use multi_proof::{
     AttrId, Builder, CANONICAL_SCRIPTS, Error, Multiproof, MultiproofError, ProofKind, ProofRole,
     ROLE_SITE_LOCAL_BASE, ScriptRole, canonical_script,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::TryDecodeFrom;
-use multi_transcript::TranscriptMode;
 use multi_util::Varuint;
 
 /// the last id of the reserved band, one below the site-local base
@@ -24,7 +24,7 @@ fn site_local_builder_without_name() -> Builder {
         .with_proof_data(&[0x77u8; 16])
         .with_proof_role(SITE_LOCAL_FIRST + 11)
         .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete site-local statement builder: the site-local role id carries
@@ -35,7 +35,7 @@ fn site_local_statement() -> Builder {
         .with_proof_role(SITE_LOCAL_FIRST + 11)
         .with_role_name("publish-check")
         .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete key-publication statement builder: a real X25519 public key
@@ -49,7 +49,7 @@ fn key_publication_statement() -> Builder {
         .with_context(&b"path"[..])
         .with_freshness(&[0u8; 32])
         .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete authorization statement builder
@@ -59,7 +59,7 @@ fn authorization_statement() -> Builder {
         .with_proof_role(0)
         .with_freshness(&[0x11u8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a deterministic X25519 public key in canonical `Multikey` wire form,
@@ -244,7 +244,7 @@ fn test_non_canonical_varuint_rejected() {
     let cases: [(AttrId, Vec<u8>, &'static str); 4] = [
         // two bytes for a mode value must not decode to mode 0 u8-truncated
         (
-            AttrId::TranscriptMode,
+            AttrId::SpongeMode,
             vec![0x80, 0x02],
             "not a canonical varuint",
         ),

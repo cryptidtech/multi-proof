@@ -55,8 +55,8 @@ use multi_proof::{
     ScriptSelector, SignStateGuard, UpdateContext, canonical_script, check_key, check_path,
     create_key_publication_pop, verify_evidence, verify_key_publication_pop,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::Null as _;
-use multi_transcript::TranscriptMode;
 
 /// the key path the publication statements of these tests publish into
 const PATH: &str = "key-publication-gate-context";
@@ -311,7 +311,7 @@ fn ed25519_publication_statement(freshness: &[u8; 32]) -> Multiproof {
         .with_subject(&position().subject)
         .with_freshness(freshness)
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect("a classic key-publication statement builds in every build")
 }
@@ -382,7 +382,7 @@ fn test_role_mismatch_precedes_the_gate() {
         .with_subject(&position().subject)
         .with_freshness(&position().derive_freshness().unwrap())
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect("a classic authorization statement builds in every build");
     let err = verify_key_publication_pop(&statement, &position(), None)
@@ -496,7 +496,7 @@ fn test_authorization_gate_rejects_xeddsa() {
         .with_subject(&position().subject)
         .with_freshness(&position().derive_freshness().unwrap())
         .with_scheme_suite(XEDDSA_SUITE)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect_err("the xeddsa role table rejects an authorization statement");
     let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {

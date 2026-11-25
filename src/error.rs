@@ -30,9 +30,9 @@ pub enum Error {
     /// multisig error
     #[error(transparent)]
     Multisig(#[from] multi_sig::Error),
-    /// multitranscript error
+    /// multisponge error
     #[error(transparent)]
-    Multitranscript(#[from] multi_transcript::Error),
+    Multisponge(#[from] multi_sponge::Error),
     /// multihash error
     #[error(transparent)]
     Multihash(#[from] multi_hash::Error),
@@ -53,7 +53,7 @@ impl Error {
             Self::Multitrait(_) => "Multitrait",
             Self::Multikey(_) => "Multikey",
             Self::Multisig(_) => "Multisig",
-            Self::Multitranscript(_) => "Multitranscript",
+            Self::Multisponge(_) => "Multisponge",
             Self::Multihash(_) => "Multihash",
             Self::Utf8(_) => "Utf8",
         }
@@ -200,7 +200,7 @@ pub enum MultiproofError {
     /// the statement binds a transcript mode other than the mode this build
     /// of the library runs, so its challenges derive differently
     #[error("statement transcript mode {claimed} does not match the active mode {active}")]
-    TranscriptModeMismatch {
+    SpongeModeMismatch {
         /// the transcript-mode id the statement claims
         claimed: u8,
         /// the transcript-mode id of this build
@@ -312,7 +312,7 @@ impl MultiproofError {
             Self::RoleNotAllowed { .. } => "RoleNotAllowed",
             Self::ProofTooLarge { .. } => "ProofTooLarge",
             Self::FreshnessMismatch => "FreshnessMismatch",
-            Self::TranscriptModeMismatch { .. } => "TranscriptModeMismatch",
+            Self::SpongeModeMismatch { .. } => "SpongeModeMismatch",
             Self::NonPqAuthorization(_) => "NonPqAuthorization",
             Self::NonPqKeyPublication(_) => "NonPqKeyPublication",
             Self::CodecMismatch { .. } => "CodecMismatch",
@@ -472,7 +472,7 @@ mod tests {
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::FreshnessMismatch;
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::TranscriptModeMismatch {
+        let err = MultiproofError::SpongeModeMismatch {
             claimed: 0,
             active: 1,
         };

@@ -12,8 +12,8 @@ use multi_proof::{
     AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, SIGIL, UpdateContext,
     sign_message_challenge, transcript, verify_evidence, xeddsa,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto as _, Null as _, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 use proptest::prelude::*;
 use std::cmp::Ordering;
@@ -171,8 +171,8 @@ fn statement_facts(
         (AttrId::Freshness, freshness.to_vec()),
         (AttrId::SchemeSuite, b"eddsa-msig-v1".to_vec()),
         (
-            AttrId::TranscriptMode,
-            Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8())),
+            AttrId::SpongeMode,
+            Vec::from(Varuint(SpongeMode::ACTIVE.as_u8())),
         ),
         // the six position attributes the binding checks compare
         (AttrId::SeqNo, Vec::from(Varuint(7u64))),
@@ -280,7 +280,7 @@ fn xeddsa_key_publication_statement(key_wire: &[u8], freshness: &[u8; 32]) -> Mu
         .with_context(b"lift-property-context")
         .with_freshness(freshness)
         .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -314,7 +314,7 @@ proptest! {
             .with_proof_role(SITE_LOCAL_ID + 7)
             .with_role_name(&role_name)
             .with_freshness(&freshness)
-            .with_transcript_mode(TranscriptMode::ACTIVE);
+            .with_transcript_mode(SpongeMode::ACTIVE);
         if codec == Codec::Identity {
             builder = builder.with_algorithm_name(&algorithm_name);
         } else {
@@ -374,7 +374,7 @@ proptest! {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -402,7 +402,7 @@ proptest! {
             .with_proof_role(id)
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE);
+            .with_transcript_mode(SpongeMode::ACTIVE);
         if id >= SITE_LOCAL_ID {
             builder = builder.with_role_name(&role_name);
         }
@@ -449,7 +449,7 @@ proptest! {
                 .with_subject(b"proptest subject")
                 .with_context(b"proptest context")
                 .with_scheme_suite("eddsa-msig-v1")
-                .with_transcript_mode(TranscriptMode::ACTIVE)
+                .with_transcript_mode(SpongeMode::ACTIVE)
                 .try_build()
                 .unwrap();
             prop_assert_eq!(mp.kind().unwrap(), ProofKind::ProofOfPossession);
@@ -518,7 +518,7 @@ proptest! {
             let builder = Builder::new(codec)
                 .with_proof_data(proof)
                 .with_freshness(&[0x33u8; 32])
-                .with_transcript_mode(TranscriptMode::ACTIVE);
+                .with_transcript_mode(SpongeMode::ACTIVE);
             // the xeddsa suite speaks for an X25519 key at the
             // key-publication role, so its statement completes with the key
             // facts and the application context; the compat suite binds the
@@ -569,7 +569,7 @@ proptest! {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE);
+            .with_transcript_mode(SpongeMode::ACTIVE);
         if let Some(subject) = subject {
             builder = builder.with_subject(&subject);
         }
@@ -597,7 +597,7 @@ proptest! {
         proof in proof_payload(),
         freshness in freshness_value(),
     ) {
-        let other = TranscriptMode::try_from(TranscriptMode::ACTIVE.as_u8() ^ 1)
+        let other = SpongeMode::try_from(SpongeMode::ACTIVE.as_u8() ^ 1)
             .expect("the active mode's complement is a known mode");
 
         let err = Builder::new(Codec::EddsaMsig)
@@ -611,8 +611,8 @@ proptest! {
         prop_assert!(
             matches!(
                 err,
-                Error::Multiproof(MultiproofError::TranscriptModeMismatch { claimed, active })
-                    if claimed == other.as_u8() && active == TranscriptMode::ACTIVE.as_u8()
+                Error::Multiproof(MultiproofError::SpongeModeMismatch { claimed, active })
+                    if claimed == other.as_u8() && active == SpongeMode::ACTIVE.as_u8()
             ),
             "unexpected error: {err:?}"
         );
@@ -622,13 +622,13 @@ proptest! {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         // the mode value is a one-byte varuint, so flipping it never moves
         // the framing that follows
         let wire: Vec<u8> = mp.clone().into();
-        let at = attribute_value_offset(&mp, AttrId::TranscriptMode)
+        let at = attribute_value_offset(&mp, AttrId::SpongeMode)
             .expect("a valid statement carries its transcript-mode attribute");
         let mut patched = wire;
         patched[at] ^= 0x01;
@@ -637,8 +637,8 @@ proptest! {
         prop_assert!(
             matches!(
                 err,
-                Error::Multiproof(MultiproofError::TranscriptModeMismatch { claimed, active })
-                    if claimed == other.as_u8() && active == TranscriptMode::ACTIVE.as_u8()
+                Error::Multiproof(MultiproofError::SpongeModeMismatch { claimed, active })
+                    if claimed == other.as_u8() && active == SpongeMode::ACTIVE.as_u8()
             ),
             "unexpected error: {err:?}"
         );
@@ -739,7 +739,7 @@ proptest! {
             .with_subject(&subject)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_seq_no(seqno)
             .with_prev_cid(&prev_cid)
             .with_lipmaa_cid(&lipmaa_cid)
@@ -843,7 +843,7 @@ proptest! {
             .with_subject(&subject)
             .with_freshness(&update.derived_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_seq_no(seqno)
             .with_prev_cid(&prev_cid)
             .with_lipmaa_cid(&lipmaa_cid)

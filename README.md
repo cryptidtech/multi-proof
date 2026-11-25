@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats multiproof evidence container and the proof-of-possession protocol it binds. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.3"` in `Cargo.toml`, or as a path dependency meanwhile. Import it as `multi_proof` in Rust, for example `use multi_proof::Builder;`. The member crates `multi-transcript` and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
+A Rust implementation of the multiformats multiproof evidence container and the proof-of-possession protocol it binds. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.3"` in `Cargo.toml`, or as a path dependency meanwhile. Import it as `multi_proof` in Rust, for example `use multi_proof::Builder;`. The member crates `multi-sponge` and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
 
 ## Table of Contents
 
@@ -94,7 +94,7 @@ Every attribute id, its value encoding, and its meaning:
 | `0x08` | `AttrId::Freshness` | 32 raw bytes | position-derived freshness |
 | `0x09` | `AttrId::SchemeSuite` | varbytes ASCII | registry-registered suite string |
 | `0x0A` | `AttrId::AlgorithmName` | varbytes UTF-8 | site-local proof-system name for `Codec::Identity` |
-| `0x0B` | `AttrId::TranscriptMode` | varuint | 0 Keccak default, 1 Shake256 fips |
+| `0x0B` | `AttrId::SpongeMode` | varuint | 0 Keccak default, 1 Shake256 fips |
 | `0x0C` | `AttrId::SeqNo` | varuint | the entry sequence number |
 | `0x0D` | `AttrId::PrevCid` | varbytes | the predecessor entry CID, canonical binary encoding |
 | `0x0E` | `AttrId::LipmaaCid` | varbytes | the lipmaa link CID, canonical binary encoding; the null CID when absent |
@@ -166,7 +166,7 @@ The type-state builder `ViewBuilder<'mp, K: ViewKind>` creates the views. The ki
 ```rust
 use multi_codec::Codec;
 use multi_proof::{Builder, ProofRole, ViewBuilder};
-use multi_transcript::TranscriptMode;
+use multi_sponge::SpongeMode;
 
 let mp = Builder::new(Codec::MlDsa65Msig)
     .with_proof_data(b"proof payload")
@@ -175,7 +175,7 @@ let mp = Builder::new(Codec::MlDsa65Msig)
     .with_subject(b"subject identity")
     .with_context(b"/published/path")
     .with_scheme_suite("ml-dsa-65-v1")
-    .with_transcript_mode(TranscriptMode::ACTIVE)
+    .with_transcript_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
@@ -205,7 +205,7 @@ Built-in dispatch wins over factories. A codec outside `PROOF_CODECS` consults t
 | `with_freshness` | `AttrId::Freshness` |
 | `with_scheme_suite` | `AttrId::SchemeSuite` |
 | `with_algorithm_name` | `AttrId::AlgorithmName` |
-| `with_transcript_mode` | `AttrId::TranscriptMode` |
+| `with_transcript_mode` | `AttrId::SpongeMode` |
 | `with_seq_no` | `AttrId::SeqNo` |
 | `with_prev_cid` | `AttrId::PrevCid` |
 | `with_lipmaa_cid` | `AttrId::LipmaaCid` |
@@ -220,7 +220,7 @@ The typed helpers stamp the canonical value encoding of their attribute: every c
 ```rust
 use multi_codec::Codec;
 use multi_proof::Builder;
-use multi_transcript::TranscriptMode;
+use multi_sponge::SpongeMode;
 
 let mp = Builder::new(Codec::MlDsa65Msig)
     .with_comment("example")
@@ -228,7 +228,7 @@ let mp = Builder::new(Codec::MlDsa65Msig)
     .with_proof_role(0)
     .with_freshness(&[0u8; 32])
     .with_scheme_suite("ml-dsa-65-v1")
-    .with_transcript_mode(TranscriptMode::ACTIVE)
+    .with_transcript_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
@@ -583,14 +583,14 @@ use multi_codec::Codec;
 use multi_proof::{
     AttrId, AttrView, Builder, Error, MultiproofError, ProofRole, ROLE_SITE_LOCAL_BASE, ViewBuilder,
 };
-use multi_transcript::TranscriptMode;
+use multi_sponge::SpongeMode;
 
 let mp = Builder::new(Codec::Identity)
     .with_proof_data(b"site-local proof payload")
     .with_proof_role(ROLE_SITE_LOCAL_BASE)
     .with_role_name("example")
     .with_algorithm_name("example-protocol")
-    .with_transcript_mode(TranscriptMode::ACTIVE)
+    .with_transcript_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
@@ -718,11 +718,11 @@ The workspace covers three crates and four excluded guest packages:
 | Crate | Responsibility |
 |-------|----------------|
 | `multi-proof` | the `Multiproof` evidence container, the attribute table and kind rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the script containers and the pinned component constants, and the key-path selection policy. The framing and the policy machinery live here. |
-| `multi-transcript` | the `Multitranscript` absorb-challenge transcript, the `TranscriptMode` sponge modes, and the checkpoints. No framing and no policy. |
+| `multi-sponge` | the `Multisponge` absorb-challenge transcript, the `SpongeMode` sponge modes, and the checkpoints. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 | the script guests `all-your-base`, `for-great-justice`, `move-every-zig`, and `are-belong-to-us` | the four canonical script components at `components/<name>`, one Cargo project each. Excluded from workspace membership. Builds for `wasm32-wasip2`. |
 
-The transcript crate exposes `Multitranscript::new(domain: &[u8])`, `append_label(&mut self, label, data)`, `challenge_bytes(&mut self, label, &mut out)`, and `checkpoint(&mut self, codec) -> Result<Multihash, Error>`. `TranscriptMode::Keccak` is the mode id 0 and `TranscriptMode::Shake256` the mode id 1. `TranscriptMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
+The transcript crate exposes `Multisponge::new(domain: &[u8])`, `append_label(&mut self, label, data)`, `challenge_bytes(&mut self, label, &mut out)`, and `checkpoint(&mut self, codec) -> Result<Multihash, Error>`. `SpongeMode::Keccak` is the mode id 0 and `SpongeMode::Shake256` the mode id 1. `SpongeMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
 
 The engine crate binds every proof to the caller-supplied `fs_seed` and `statement_digest` inputs. Its engine caps limit the installed circuits, `CAP_GATES` = 1,048,576 among them.
 

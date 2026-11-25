@@ -43,8 +43,8 @@ use multi_proof::{
 #[cfg(feature = "compat")]
 use multi_sig::ViewBuilder as MultisigViewBuilder;
 use multi_sig::{Builder as MultisigBuilder, Multisig};
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, Null as _, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varbytes, Varuint};
 
 /// the application context the key-publication statements of these tests
@@ -689,7 +689,7 @@ fn test_codec_mismatch_key_pairing() {
             .with_subject(&position.subject)
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap(),
     )
@@ -714,7 +714,7 @@ fn test_codec_mismatch_key_pairing() {
         .with_subject(&position.subject)
         .with_freshness(&position.derive_freshness().unwrap())
         .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect("the cross-family statement passes the statement rules");
     let err = verify_key_publication_pop(&statement, &position, None)
@@ -1166,7 +1166,7 @@ fn test_update_context_pipeline_rejects_an_unknown_kind() {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("publish-check")
         .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
 

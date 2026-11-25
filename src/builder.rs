@@ -3,8 +3,8 @@ use crate::{AttrId, Attributes, Error, Multiproof, multiproof::EncodedMultiproof
 use multi_base::Base;
 use multi_cid::Cid;
 use multi_codec::Codec;
+use multi_sponge::SpongeMode;
 use multi_trait::EncodeInto;
-use multi_transcript::TranscriptMode;
 use multi_util::{BaseEncoded, EncodingInfo, Varuint};
 
 /// Builder for evidence containers
@@ -153,8 +153,8 @@ impl Builder {
     /// The mode rides the wire as a varuint (0 Keccak, 1 Shake256); a proof
     /// built in one mode verifies only in that mode.
     #[must_use]
-    pub fn with_transcript_mode(self, mode: TranscriptMode) -> Self {
-        self.with_attribute(AttrId::TranscriptMode, &Vec::from(Varuint(mode.as_u8())))
+    pub fn with_transcript_mode(self, mode: SpongeMode) -> Self {
+        self.with_attribute(AttrId::SpongeMode, &Vec::from(Varuint(mode.as_u8())))
     }
 
     /// add the entry sequence number of the log position the proof binds
@@ -273,7 +273,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+            .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
     }
 
     #[test]
@@ -321,7 +321,7 @@ mod tests {
             .with_freshness(&freshness)
             .with_scheme_suite("xeddsa-x25519-v1")
             .with_algorithm_name("site-local")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -340,8 +340,8 @@ mod tests {
             &Vec::from(Varuint(2u8))
         );
         assert_eq!(
-            mp.attributes.get(&AttrId::TranscriptMode).unwrap(),
-            &Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8()))
+            mp.attributes.get(&AttrId::SpongeMode).unwrap(),
+            &Vec::from(Varuint(SpongeMode::ACTIVE.as_u8()))
         );
         assert_eq!(
             mp.attributes.get(&AttrId::Freshness).unwrap().as_slice(),
@@ -370,7 +370,7 @@ mod tests {
             .with_proof_role(SITE_LOCAL_ID)
             .with_role_name(ROLE_NAME)
             .with_algorithm_name("site-local")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_proof_data(&[1])
             .with_proof_data(&[2, 2])
             .try_build()

@@ -16,8 +16,8 @@ mod tests {
     use crate::{AttrId, Builder, Multiproof};
     use multi_base::Base;
     use multi_codec::Codec;
+    use multi_sponge::SpongeMode;
     use multi_trait::{EncodeInto, Null};
-    use multi_transcript::TranscriptMode;
     use multi_util::{Varbytes, Varuint};
     use serde::Serialize;
     use serde_test::{Configure, Token, assert_tokens};
@@ -55,7 +55,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -74,7 +74,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -109,9 +109,7 @@ mod tests {
                 Token::TupleEnd,
                 Token::Tuple { len: 2 },
                 Token::Str("transcript-mode"),
-                Token::Str(token_value(&Vec::from(Varuint(
-                    TranscriptMode::ACTIVE.as_u8(),
-                )))),
+                Token::Str(token_value(&Vec::from(Varuint(SpongeMode::ACTIVE.as_u8())))),
                 Token::TupleEnd,
                 Token::SeqEnd,
                 Token::StructEnd,
@@ -129,7 +127,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -148,7 +146,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_key_purpose(0)
             .try_build()
             .unwrap();
@@ -171,7 +169,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
 
@@ -240,7 +238,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[4u8; 32])
             .with_algorithm_name("test")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_seq_no(7)
             .with_prev_cid(&prev_cid)
             .with_lipmaa_cid(&lipmaa_cid)
@@ -283,9 +281,7 @@ mod tests {
                 Token::TupleEnd,
                 Token::Tuple { len: 2 },
                 Token::Str("transcript-mode"),
-                Token::Str(token_value(&Vec::from(Varuint(
-                    TranscriptMode::ACTIVE.as_u8(),
-                )))),
+                Token::Str(token_value(&Vec::from(Varuint(SpongeMode::ACTIVE.as_u8())))),
                 Token::TupleEnd,
                 Token::Tuple { len: 2 },
                 Token::Str("seq-no"),

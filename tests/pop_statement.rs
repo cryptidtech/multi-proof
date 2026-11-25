@@ -8,8 +8,8 @@ use multi_proof::freshness::PositionContext;
 use multi_proof::{
     AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, ROLE_SITE_LOCAL_BASE,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, Null, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::Varuint;
 
 /// statement rule cases: a statement factory, the attribute to drop or
@@ -25,7 +25,7 @@ fn authorization() -> Builder {
         .with_proof_role(0)
         .with_freshness(&freshness)
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete key-publication statement builder: a real X25519 public key
@@ -39,7 +39,7 @@ fn key_publication() -> Builder {
         .with_context(&b"path"[..])
         .with_freshness(&[0u8; 32])
         .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete site-local statement builder: the `Identity` codec carries
@@ -50,7 +50,7 @@ fn site_local() -> Builder {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 3)
         .with_role_name("publish-check")
         .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// A deterministic X25519 public key in canonical `Multikey` wire form,
@@ -159,15 +159,15 @@ fn statement_rule_rows() -> Vec<Row> {
         // of this build
         (
             auth,
-            AttrId::TranscriptMode,
+            AttrId::SpongeMode,
             None,
-            MultiproofError::MissingAttribute(AttrId::TranscriptMode).into(),
+            MultiproofError::MissingAttribute(AttrId::SpongeMode).into(),
         ),
         (
             auth,
-            AttrId::TranscriptMode,
+            AttrId::SpongeMode,
             Some(Vec::from(Varuint(2u8))),
-            TranscriptMode::try_from(2).unwrap_err().into(),
+            SpongeMode::try_from(2).unwrap_err().into(),
         ),
         // attribute value rules
         (
@@ -336,17 +336,17 @@ fn test_scheme_suite_value_rules() {
 #[test]
 fn test_transcript_mode_values() {
     let mp = authorization()
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     mp.validate_statement().unwrap();
 
     let bytes: Vec<u8> = mp.into();
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
-    let value = decoded.attributes.get(&AttrId::TranscriptMode).unwrap();
+    let value = decoded.attributes.get(&AttrId::SpongeMode).unwrap();
     assert_eq!(
         value.as_slice(),
-        &Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8()))
+        &Vec::from(Varuint(SpongeMode::ACTIVE.as_u8()))
     );
 
     // the null container is the zero placeholder, not a statement: the

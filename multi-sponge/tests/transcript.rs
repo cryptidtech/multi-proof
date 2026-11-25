@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Integration tests for the `Multitranscript` absorb-challenge discipline
+//! Integration tests for the `Multisponge` absorb-challenge discipline
 //!
 //! Every assertion is relative, so the set holds under the default Keccak
 //! duplex and the `fips` SHAKE256 duplex alike: determinism, domain and
@@ -11,19 +11,19 @@ use multi_codec::Codec;
 use multi_hash::HASH_CODECS;
 use multi_hash::Multihash;
 use multi_hash::prelude::CodecInfo;
-use multi_transcript::{Error, MAX_CHALLENGE_BYTES, Multitranscript, SealedMultitranscript};
+use multi_sponge::{Error, MAX_CHALLENGE_BYTES, Multisponge, SealedMultisponge};
 
 /// a transcript replays an identical history into identical challenge bytes
 /// and identical checkpoint digests
 #[test]
 fn test_determinism() {
-    let mut left = Multitranscript::new(b"wacc-dom");
+    let mut left = Multisponge::new(b"wacc-dom");
     left.append_label(b"session", b"shared-history-v1");
     left.append_label(b"party", &[0x11, 0x22, 0x33]);
     let mut left_seed = [0u8; 32];
     left.challenge_bytes(b"seed", &mut left_seed).unwrap();
 
-    let mut right = Multitranscript::new(b"wacc-dom");
+    let mut right = Multisponge::new(b"wacc-dom");
     right.append_label(b"session", b"shared-history-v1");
     right.append_label(b"party", &[0x11, 0x22, 0x33]);
     let mut right_seed = [0u8; 32];
@@ -40,12 +40,12 @@ fn test_determinism() {
 /// separates its byte stream from named domains
 #[test]
 fn test_empty_domain() {
-    let mut first = Multitranscript::new(b"");
+    let mut first = Multisponge::new(b"");
     first.append_label(b"session", b"history");
     let mut first_seed = [0u8; 32];
     first.challenge_bytes(b"seed", &mut first_seed).unwrap();
 
-    let mut second = Multitranscript::new(b"");
+    let mut second = Multisponge::new(b"");
     second.append_label(b"session", b"history");
     let mut second_seed = [0u8; 32];
     second.challenge_bytes(b"seed", &mut second_seed).unwrap();
@@ -53,7 +53,7 @@ fn test_empty_domain() {
 
     // the empty domain still separates: the same history under a named
     // domain derives different bytes
-    let mut named = Multitranscript::new(b"wacc-dom");
+    let mut named = Multisponge::new(b"wacc-dom");
     named.append_label(b"session", b"history");
     let mut named_seed = [0u8; 32];
     named.challenge_bytes(b"seed", &mut named_seed).unwrap();
@@ -64,12 +64,12 @@ fn test_empty_domain() {
 /// history
 #[test]
 fn test_domain_separation() {
-    let mut first = Multitranscript::new(b"wacc-dom-a");
+    let mut first = Multisponge::new(b"wacc-dom-a");
     first.append_label(b"session", b"history");
     let mut first_seed = [0u8; 32];
     first.challenge_bytes(b"seed", &mut first_seed).unwrap();
 
-    let mut second = Multitranscript::new(b"wacc-dom-b");
+    let mut second = Multisponge::new(b"wacc-dom-b");
     second.append_label(b"session", b"history");
     let mut second_seed = [0u8; 32];
     second.challenge_bytes(b"seed", &mut second_seed).unwrap();
@@ -80,13 +80,13 @@ fn test_domain_separation() {
 /// challenge bytes
 #[test]
 fn test_order_separation() {
-    let mut forward = Multitranscript::new(b"wacc-dom");
+    let mut forward = Multisponge::new(b"wacc-dom");
     forward.append_label(b"first", b"one");
     forward.append_label(b"second", b"two");
     let mut forward_seed = [0u8; 32];
     forward.challenge_bytes(b"seed", &mut forward_seed).unwrap();
 
-    let mut reverse = Multitranscript::new(b"wacc-dom");
+    let mut reverse = Multisponge::new(b"wacc-dom");
     reverse.append_label(b"second", b"two");
     reverse.append_label(b"first", b"one");
     let mut reverse_seed = [0u8; 32];
@@ -99,12 +99,12 @@ fn test_order_separation() {
 /// the empty label or empty data cases are valid and deterministic
 #[test]
 fn test_label_framing() {
-    let mut left = Multitranscript::new(b"wacc-dom");
+    let mut left = Multisponge::new(b"wacc-dom");
     left.append_label(b"ab", b"c");
     let mut left_seed = [0u8; 32];
     left.challenge_bytes(b"seed", &mut left_seed).unwrap();
 
-    let mut right = Multitranscript::new(b"wacc-dom");
+    let mut right = Multisponge::new(b"wacc-dom");
     right.append_label(b"a", b"bc");
     let mut right_seed = [0u8; 32];
     right.challenge_bytes(b"seed", &mut right_seed).unwrap();
@@ -112,12 +112,12 @@ fn test_label_framing() {
 
     // empty label and empty data absorb a framed, stateless-looking call
     // that still advances the sponge deterministically
-    let mut first = Multitranscript::new(b"wacc-dom");
+    let mut first = Multisponge::new(b"wacc-dom");
     first.append_label(b"", b"");
     let mut first_seed = [0u8; 32];
     first.challenge_bytes(b"seed", &mut first_seed).unwrap();
 
-    let mut second = Multitranscript::new(b"wacc-dom");
+    let mut second = Multisponge::new(b"wacc-dom");
     second.append_label(b"", b"");
     let mut second_seed = [0u8; 32];
     second.challenge_bytes(b"seed", &mut second_seed).unwrap();
@@ -128,12 +128,12 @@ fn test_label_framing() {
 /// label twice with different data changes the output deterministically
 #[test]
 fn test_duplicate_labels() {
-    let mut once = Multitranscript::new(b"wacc-dom");
+    let mut once = Multisponge::new(b"wacc-dom");
     once.append_label(b"role", b"first");
     let mut once_seed = [0u8; 32];
     once.challenge_bytes(b"seed", &mut once_seed).unwrap();
 
-    let mut twice = Multitranscript::new(b"wacc-dom");
+    let mut twice = Multisponge::new(b"wacc-dom");
     twice.append_label(b"role", b"first");
     twice.append_label(b"role", b"second");
     let mut twice_seed = [0u8; 32];
@@ -141,7 +141,7 @@ fn test_duplicate_labels() {
     assert_ne!(once_seed, twice_seed);
 
     // the doubled absorption replays exactly
-    let mut replay = Multitranscript::new(b"wacc-dom");
+    let mut replay = Multisponge::new(b"wacc-dom");
     replay.append_label(b"role", b"first");
     replay.append_label(b"role", b"second");
     let mut replay_seed = [0u8; 32];
@@ -153,13 +153,13 @@ fn test_duplicate_labels() {
 /// next challenge of a replayed history matches
 #[test]
 fn test_zero_length_challenge() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"session", b"history");
     transcript.challenge_bytes(b"noop", &mut []).unwrap();
     let mut seed = [0u8; 32];
     transcript.challenge_bytes(b"seed", &mut seed).unwrap();
 
-    let mut replay = Multitranscript::new(b"wacc-dom");
+    let mut replay = Multisponge::new(b"wacc-dom");
     replay.append_label(b"session", b"history");
     replay.challenge_bytes(b"noop", &mut []).unwrap();
     let mut replay_seed = [0u8; 32];
@@ -171,7 +171,7 @@ fn test_zero_length_challenge() {
 /// fields, while a request of exactly the maximum succeeds
 #[test]
 fn test_challenge_too_large() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
 
     let mut over = vec![0u8; MAX_CHALLENGE_BYTES + 1];
     let err = transcript.challenge_bytes(b"seed", &mut over).unwrap_err();
@@ -194,7 +194,7 @@ fn test_challenge_too_large() {
     // maximum derives from the same state as a replayed history
     let mut exact = vec![0u8; MAX_CHALLENGE_BYTES];
     transcript.challenge_bytes(b"seed", &mut exact).unwrap();
-    let mut replay = Multitranscript::new(b"wacc-dom");
+    let mut replay = Multisponge::new(b"wacc-dom");
     let mut expected = vec![0u8; MAX_CHALLENGE_BYTES];
     replay.challenge_bytes(b"seed", &mut expected).unwrap();
     assert_eq!(exact, expected);
@@ -205,7 +205,7 @@ fn test_challenge_too_large() {
 #[test]
 fn test_checkpoint_all_hash_codecs() {
     for &codec in &HASH_CODECS {
-        let mut transcript = Multitranscript::new(b"wacc-dom");
+        let mut transcript = Multisponge::new(b"wacc-dom");
         transcript.append_label(b"checkpoint", b"all-codecs");
         let checkpoint = transcript
             .checkpoint(codec)
@@ -224,7 +224,7 @@ fn test_checkpoint_digest_shapes() {
         (Codec::Shake256, 64),
         (Codec::Sha2256, 32),
     ] {
-        let mut transcript = Multitranscript::new(b"wacc-dom");
+        let mut transcript = Multisponge::new(b"wacc-dom");
         transcript.append_label(b"checkpoint", b"digest-shapes");
         let checkpoint = transcript.checkpoint(codec).unwrap();
         assert_eq!(checkpoint.codec(), codec);
@@ -241,13 +241,13 @@ fn test_checkpoint_digest_shapes() {
 /// again
 #[test]
 fn test_checkpoint_advances_state() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"checkpoint", b"advance");
     let first = transcript.checkpoint(Codec::Blake3).unwrap();
     let second = transcript.checkpoint(Codec::Blake3).unwrap();
     assert_ne!(first.as_ref(), second.as_ref());
 
-    let mut replay = Multitranscript::new(b"wacc-dom");
+    let mut replay = Multisponge::new(b"wacc-dom");
     replay.append_label(b"checkpoint", b"advance");
     let replayed = replay.checkpoint(Codec::Blake3).unwrap();
     assert_eq!(first.as_ref(), replayed.as_ref());
@@ -258,7 +258,7 @@ fn test_checkpoint_advances_state() {
 /// same codec and digest
 #[test]
 fn test_checkpoint_multihash_round_trip() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"statement", b"round trip");
     let checkpoint = transcript.checkpoint(Codec::Blake3).unwrap();
 
@@ -272,7 +272,7 @@ fn test_checkpoint_multihash_round_trip() {
 /// `Error::UnsupportedHash`
 #[test]
 fn test_unsupported_checkpoint_codec() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"checkpoint", b"unsupported");
     let err = transcript.checkpoint(Codec::Identity).unwrap_err();
     assert!(matches!(&err, Error::UnsupportedHash(Codec::Identity)));
@@ -286,8 +286,8 @@ fn test_transcript_send_sync() {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}
 
-    assert_send::<Multitranscript>();
-    assert_sync::<Multitranscript>();
+    assert_send::<Multisponge>();
+    assert_sync::<Multisponge>();
 }
 
 /// sealing freezes the transcript state: repeated checkpoint calls of one
@@ -299,7 +299,7 @@ fn test_transcript_send_sync() {
 /// checkpoint, which is what these assertions pin.
 #[test]
 fn test_sealed_state_immutable() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"session", b"history");
     let mut seed = [0u8; 32];
     transcript.challenge_bytes(b"seed", &mut seed).unwrap();
@@ -322,11 +322,11 @@ fn test_sealed_state_immutable() {
 /// so the equality holds only at the seal point.
 #[test]
 fn test_seal_matches_live_checkpoint() {
-    let mut live = Multitranscript::new(b"wacc-dom");
+    let mut live = Multisponge::new(b"wacc-dom");
     live.append_label(b"session", b"history");
     let live_checkpoint = live.checkpoint(Codec::Blake3).unwrap();
 
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"session", b"history");
     let sealed = transcript.seal();
     let sealed_checkpoint = sealed.checkpoint(Codec::Blake3).unwrap();
@@ -337,12 +337,12 @@ fn test_seal_matches_live_checkpoint() {
     // the equality also holds when the seal follows a live checkpoint: the
     // advanced history replays, seals at the same point, and the sealed
     // digest equals the live digest there
-    let mut advanced_live = Multitranscript::new(b"wacc-dom");
+    let mut advanced_live = Multisponge::new(b"wacc-dom");
     advanced_live.append_label(b"session", b"history");
     advanced_live.checkpoint(Codec::Blake3).unwrap();
     let after_checkpoint = advanced_live.checkpoint(Codec::Blake3).unwrap();
 
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"session", b"history");
     transcript.checkpoint(Codec::Blake3).unwrap();
     let sealed_after_checkpoint = transcript.seal().checkpoint(Codec::Blake3).unwrap();
@@ -354,17 +354,17 @@ fn test_seal_matches_live_checkpoint() {
 /// history seals to a different one
 #[test]
 fn test_seal_replay_and_separation() {
-    let mut first = Multitranscript::new(b"wacc-dom");
+    let mut first = Multisponge::new(b"wacc-dom");
     first.append_label(b"session", b"history-a");
     let sealed_first = first.seal();
     let sealed_checkpoint = sealed_first.checkpoint(Codec::Blake3).unwrap();
 
-    let mut replay = Multitranscript::new(b"wacc-dom");
+    let mut replay = Multisponge::new(b"wacc-dom");
     replay.append_label(b"session", b"history-a");
     let replayed = replay.seal().checkpoint(Codec::Blake3).unwrap();
     assert_eq!(sealed_checkpoint.as_ref(), replayed.as_ref());
 
-    let mut other = Multitranscript::new(b"wacc-dom");
+    let mut other = Multisponge::new(b"wacc-dom");
     other.append_label(b"session", b"history-b");
     let other_checkpoint = other.seal().checkpoint(Codec::Blake3).unwrap();
     assert_ne!(sealed_checkpoint.as_ref(), other_checkpoint.as_ref());
@@ -375,7 +375,7 @@ fn test_seal_replay_and_separation() {
 #[test]
 fn test_sealed_checkpoint_all_hash_codecs() {
     for &codec in &HASH_CODECS {
-        let mut transcript = Multitranscript::new(b"wacc-dom");
+        let mut transcript = Multisponge::new(b"wacc-dom");
         transcript.append_label(b"checkpoint", b"all-codecs");
         let sealed = transcript.seal();
         let checkpoint = sealed
@@ -400,7 +400,7 @@ fn test_sealed_checkpoint_digest_shapes() {
         (Codec::Shake256, 64),
         (Codec::Sha2256, 32),
     ] {
-        let mut transcript = Multitranscript::new(b"wacc-dom");
+        let mut transcript = Multisponge::new(b"wacc-dom");
         transcript.append_label(b"checkpoint", b"digest-shapes");
         let checkpoint = transcript.seal().checkpoint(codec).unwrap();
         assert_eq!(checkpoint.codec(), codec);
@@ -416,7 +416,7 @@ fn test_sealed_checkpoint_digest_shapes() {
 /// `Error::UnsupportedHash` for a sealed state, as for a live one
 #[test]
 fn test_sealed_unsupported_checkpoint_codec() {
-    let mut transcript = Multitranscript::new(b"wacc-dom");
+    let mut transcript = Multisponge::new(b"wacc-dom");
     transcript.append_label(b"checkpoint", b"unsupported");
     let sealed = transcript.seal();
     let err = sealed.checkpoint(Codec::Identity).unwrap_err();
@@ -431,6 +431,6 @@ fn test_sealed_send_sync() {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}
 
-    assert_send::<SealedMultitranscript>();
-    assert_sync::<SealedMultitranscript>();
+    assert_send::<SealedMultisponge>();
+    assert_sync::<SealedMultisponge>();
 }

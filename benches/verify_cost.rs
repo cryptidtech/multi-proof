@@ -17,7 +17,7 @@
 //! path and key binding checks, and the signature check.
 //!
 //! The transcript-duplex group measures the steady-state absorb and
-//! challenge cost with one fresh `Multitranscript` per iteration.
+//! challenge cost with one fresh `Multisponge` per iteration.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use multi_codec::Codec;
@@ -26,8 +26,8 @@ use multi_proof::{
     SignStateGuard, UpdateContext, create_authorization_pop, create_key_publication_pop,
     verify_evidence,
 };
+use multi_sponge::Multisponge;
 use multi_trait::Null as _;
-use multi_transcript::Multitranscript;
 use std::hint::black_box;
 
 /// a sha2-256 multihash over fixed bytes, as the CIDs of the event need
@@ -254,7 +254,7 @@ fn bench_transcript_duplex(c: &mut Criterion) {
     // one labeled absorb of a 64-byte payload per iteration
     group.bench_function("transcript_absorb", |b| {
         b.iter(|| {
-            let mut transcript = Multitranscript::new(b"verify-cost-bench");
+            let mut transcript = Multisponge::new(b"verify-cost-bench");
             transcript.append_label(b"verify-cost-absorb", black_box(&[0u8; 64]));
             transcript
         });
@@ -262,7 +262,7 @@ fn bench_transcript_duplex(c: &mut Criterion) {
     // one 32-byte challenge derivation per iteration
     group.bench_function("transcript_challenge", |b| {
         b.iter(|| {
-            let mut transcript = Multitranscript::new(b"verify-cost-bench");
+            let mut transcript = Multisponge::new(b"verify-cost-bench");
             let mut challenge = [0u8; 32];
             transcript
                 .challenge_bytes(b"verify-cost-challenge", black_box(&mut challenge))

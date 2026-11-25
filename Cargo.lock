@@ -1904,7 +1904,7 @@ dependencies = [
  "multi-codec",
  "multi-hash",
  "multi-key",
- "multi-transcript",
+ "multi-sponge",
  "sha3 0.12.0",
  "shake",
  "thiserror",
@@ -1926,8 +1926,8 @@ dependencies = [
  "multi-key",
  "multi-mpcith",
  "multi-sig",
+ "multi-sponge",
  "multi-trait",
- "multi-transcript",
  "multi-util",
  "proptest",
  "rand",
@@ -1968,18 +1968,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "multi-trait"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87e9b05062168dcec4308b6b2649c8f429d0a3f8dca560d219cc2d059d017a18"
-dependencies = [
- "thiserror",
- "unsigned-varint",
-]
-
-[[package]]
-name = "multi-transcript"
-version = "0.2.0"
+name = "multi-sponge"
+version = "0.3.0"
 dependencies = [
  "hex",
  "multi-codec",
@@ -1988,6 +1978,16 @@ dependencies = [
  "shake",
  "thiserror",
  "tiny-keccak",
+]
+
+[[package]]
+name = "multi-trait"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87e9b05062168dcec4308b6b2649c8f429d0a3f8dca560d219cc2d059d017a18"
+dependencies = [
+ "thiserror",
+ "unsigned-varint",
 ]
 
 [[package]]

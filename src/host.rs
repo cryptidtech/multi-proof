@@ -225,8 +225,8 @@ use multi_codec::Codec;
 use multi_hash::{Builder as HashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
+use multi_sponge::Multisponge;
 use multi_trait::TryDecodeFrom;
-use multi_transcript::Multitranscript;
 use multi_util::CodecInfo;
 use std::collections::BTreeMap;
 use std::mem;
@@ -350,7 +350,7 @@ enum TranscriptSlot {
     Live {
         /// the Merlin state the namespace derives challenges over, boxed
         /// because the sealed slot carries no transcript at all
-        transcript: Box<Multitranscript>,
+        transcript: Box<Multisponge>,
         /// the index of the expected next step in the canonical trace
         next: usize,
     },
@@ -890,7 +890,7 @@ impl ScriptContext {
             Some(_) => return,
         }
         self.run.state = TranscriptSlot::Live {
-            transcript: Box::new(Multitranscript::new(DOMAIN)),
+            transcript: Box::new(Multisponge::new(DOMAIN)),
             next: 0,
         };
         self.run.challenge = None;
@@ -1018,7 +1018,7 @@ impl ScriptContext {
                 self.run.seal = None;
                 self.run.challenge = None;
                 self.run.state = TranscriptSlot::Live {
-                    transcript: Box::new(Multitranscript::new(DOMAIN)),
+                    transcript: Box::new(Multisponge::new(DOMAIN)),
                     next: 0,
                 };
                 Ok(())
@@ -1435,8 +1435,8 @@ mod tests {
     use crate::declaration::Slot;
     use crate::registry::SchemeClass;
     use multi_sig::Builder as MultisigBuilder;
+    use multi_sponge::SpongeMode;
     use multi_trait::{EncodeInto as _, Null as _};
-    use multi_transcript::TranscriptMode;
 
     /// the host-owned log vlad the host tests share: the host fixture and
     /// the record fixtures carry the same values, so every position-taking
@@ -2448,7 +2448,7 @@ mod tests {
             .with_public_key(&Vec::from(public.clone()))
             .with_freshness(&position().derive_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         assert_eq!(

@@ -23,7 +23,7 @@ use std::fmt;
 /// | [`AttrId::Freshness`] | 0x08 | 32 raw bytes | position-derived freshness |
 /// | [`AttrId::SchemeSuite`] | 0x09 | varbytes ASCII | registry-registered suite string |
 /// | [`AttrId::AlgorithmName`] | 0x0A | varbytes UTF-8 | site-local proof-system name for `Codec::Identity` |
-/// | [`AttrId::TranscriptMode`] | 0x0B | varuint | 0 Keccak default, 1 Shake256 fips |
+/// | [`AttrId::SpongeMode`] | 0x0B | varuint | 0 Keccak default, 1 Shake256 fips |
 /// | [`AttrId::SeqNo`] | 0x0C | varuint | entry sequence number |
 /// | [`AttrId::PrevCid`] | 0x0D | varbytes | canonical binary encoding of the entry's predecessor CID |
 /// | [`AttrId::LipmaaCid`] | 0x0E | varbytes | canonical binary encoding of the entry's lipmaa link CID |
@@ -65,7 +65,7 @@ pub enum AttrId {
     /// `Codec::Identity` containers
     AlgorithmName,
     /// the transcript sponge mode: 0 Keccak default, 1 Shake256 fips
-    TranscriptMode,
+    SpongeMode,
     /// the entry sequence number of the log position the proof binds
     SeqNo,
     /// the canonical binary encoding of the entry's predecessor CID
@@ -104,7 +104,7 @@ impl AttrId {
             Self::Freshness => "freshness",
             Self::SchemeSuite => "scheme-suite",
             Self::AlgorithmName => "algorithm-name",
-            Self::TranscriptMode => "transcript-mode",
+            Self::SpongeMode => "transcript-mode",
             Self::SeqNo => "seq-no",
             Self::PrevCid => "prev-cid",
             Self::LipmaaCid => "lipmaa-cid",
@@ -137,7 +137,7 @@ impl TryFrom<u8> for AttrId {
             0x08 => Ok(Self::Freshness),
             0x09 => Ok(Self::SchemeSuite),
             0x0A => Ok(Self::AlgorithmName),
-            0x0B => Ok(Self::TranscriptMode),
+            0x0B => Ok(Self::SpongeMode),
             0x0C => Ok(Self::SeqNo),
             0x0D => Ok(Self::PrevCid),
             0x0E => Ok(Self::LipmaaCid),
@@ -193,7 +193,7 @@ impl TryFrom<&str> for AttrId {
             "freshness" => Ok(Self::Freshness),
             "scheme-suite" => Ok(Self::SchemeSuite),
             "algorithm-name" => Ok(Self::AlgorithmName),
-            "transcript-mode" => Ok(Self::TranscriptMode),
+            "transcript-mode" => Ok(Self::SpongeMode),
             "seq-no" => Ok(Self::SeqNo),
             "prev-cid" => Ok(Self::PrevCid),
             "lipmaa-cid" => Ok(Self::LipmaaCid),
@@ -268,7 +268,7 @@ mod tests {
             AttrId::ProofData,
             AttrId::ProofRole,
             AttrId::Freshness,
-            AttrId::TranscriptMode,
+            AttrId::SpongeMode,
         ] {
             for attr in position {
                 assert!(statement_fact < attr);
@@ -300,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             multi_util::Varuint(0x0Bu8).encode_into(),
-            Vec::from(AttrId::TranscriptMode)
+            Vec::from(AttrId::SpongeMode)
         );
     }
 }

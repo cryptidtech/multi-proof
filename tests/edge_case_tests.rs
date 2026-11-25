@@ -72,7 +72,7 @@ fn authorization(codec: Codec) -> Builder {
                 .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
                 .suite,
         )
-        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
 }
 
 /// Dropping the last byte of a container truncates the final attribute
@@ -252,7 +252,7 @@ fn test_total_decoded_size_cap_rejected() {
         .with_role_name("site")
         .with_algorithm_name("total-size-cap")
         .with_attribute(AttrId::Context, &spill)
-        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let wire: Vec<u8> = mp.into();
@@ -352,9 +352,7 @@ fn complete_authorization_pairs() -> Vec<(u8, Vec<u8>)> {
         (0x09, b"eddsa-msig-v1".to_vec()),
         (
             0x0B,
-            Vec::from(Varuint(u64::from(
-                multi_transcript::TranscriptMode::ACTIVE.as_u8(),
-            ))),
+            Vec::from(Varuint(u64::from(multi_sponge::SpongeMode::ACTIVE.as_u8()))),
         ),
     ]
 }
@@ -440,7 +438,7 @@ fn test_zero_position_values_are_canonical() {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
         .with_algorithm_name("zero-position-v1")
-        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
         .with_seq_no(0)
         .with_prev_cid(&prev)
         .with_lipmaa_cid(&multi_cid::Cid::null())

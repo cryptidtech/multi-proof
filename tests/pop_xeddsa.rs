@@ -30,8 +30,8 @@ use multi_proof::{
     create_key_publication_pop, transcript, verify_evidence, verify_key_publication_pop, xeddsa,
 };
 use multi_sig::{Builder as MultisigBuilder, Multisig, ViewBuilder as MultisigViewBuilder};
+use multi_sponge::SpongeMode;
 use multi_trait::{Null as _, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::CodecInfo as _;
 
 /// the application context the key-publication statements of these tests
@@ -166,7 +166,7 @@ fn xeddsa_statement_with_payload(key: &Multikey, proof: &[u8]) -> Multiproof {
         .with_subject(&position().subject)
         .with_freshness(&position().derive_freshness().unwrap())
         .with_scheme_suite(SUITE)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect("a placeholder xeddsa statement builds")
 }
@@ -485,7 +485,7 @@ fn test_role_misuse_rejects() {
         .with_freshness(&position().derive_freshness().unwrap())
         .with_subject(&position().subject)
         .with_scheme_suite(SUITE)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect_err("the xeddsa role table rejects an authorization statement");
     let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
@@ -570,7 +570,7 @@ fn test_oversize_proof_rejects() {
         .with_subject(&position().subject)
         .with_freshness(&position().derive_freshness().unwrap())
         .with_scheme_suite(SUITE)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .expect_err("a statement over the suite cap rejects");
     assert!(

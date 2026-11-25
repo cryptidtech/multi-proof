@@ -53,8 +53,8 @@ use multi_proof::{
     AttrId, Attributes, Declaration, Multiproof, PositionContext, ScriptContext, UpdateContext,
     VerifyResult, create_authorization_pop, create_key_publication_pop,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::Null as _;
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo as _, Varuint};
 use sha2::Digest as _;
 use std::collections::BTreeMap;
@@ -669,9 +669,9 @@ fn encode_container(codec: Codec, comment: &str, attributes: &Attributes) -> Vec
 /// build's other mode
 fn container_claiming_foreign_mode(wire: &[u8]) -> Vec<u8> {
     let mp = Multiproof::try_from(wire).unwrap();
-    let flip = 1 - TranscriptMode::ACTIVE.as_u8();
+    let flip = 1 - SpongeMode::ACTIVE.as_u8();
     let mut attributes = mp.attributes.clone();
-    attributes.insert(AttrId::TranscriptMode, Vec::from(Varuint(u64::from(flip))));
+    attributes.insert(AttrId::SpongeMode, Vec::from(Varuint(u64::from(flip))));
     encode_container(mp.codec(), &mp.comment, &attributes)
 }
 

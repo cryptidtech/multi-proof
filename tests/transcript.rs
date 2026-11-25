@@ -8,8 +8,8 @@ use multi_proof::transcript::{
     DOMAIN, PROTOCOL_VERSION, STEP_LABELS, statement_steps, statement_transcript,
 };
 use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError};
+use multi_sponge::{Multisponge, SpongeMode};
 use multi_trait::EncodeInto;
-use multi_transcript::{Multitranscript, TranscriptMode};
 use multi_util::{CodecInfo, Varbytes, Varuint};
 
 /// a valid, complete authorization statement over the eddsa-msig codec
@@ -22,7 +22,7 @@ fn eddsa_statement() -> Multiproof {
         .with_key_purpose(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -46,14 +46,14 @@ fn wire(codec: Codec, comment: &str, attrs: &[(u64, Vec<u8>)]) -> Vec<u8> {
 /// This is the verifier-side rebuild path: the documented absorb order,
 /// written out from the protocol definition rather than through the
 /// production absorb helper.
-fn replay_transcript(mp: &Multiproof) -> Multitranscript {
+fn replay_transcript(mp: &Multiproof) -> Multisponge {
     let empty: &[_] = &[];
-    let mut ts = Multitranscript::new(DOMAIN);
+    let mut ts = Multisponge::new(DOMAIN);
     ts.append_label(b"protocol", DOMAIN);
     ts.append_label(b"version", &Vec::from(Varuint(PROTOCOL_VERSION)));
     ts.append_label(
         b"transcript-mode",
-        &Vec::from(Varuint(u64::from(TranscriptMode::ACTIVE.as_u8()))),
+        &Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
     );
     ts.append_label(b"proof-codec", &Vec::from(mp.codec()));
     ts.append_label(b"proof-role", attr_or(mp, AttrId::ProofRole, empty));
@@ -75,7 +75,7 @@ fn attr_or<'a>(mp: &'a Multiproof, id: AttrId, empty: &'a [u8]) -> &'a [u8] {
 }
 
 /// derive a 32-byte challenge from a transcript
-fn challenge(ts: &mut Multitranscript, label: &[u8]) -> [u8; 32] {
+fn challenge(ts: &mut Multisponge, label: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     ts.challenge_bytes(label, &mut out).unwrap();
     out
@@ -124,7 +124,7 @@ fn test_freshness_change_diverges() {
         .with_key_purpose(0)
         .with_freshness(&[8u8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let mut live = statement_transcript(&mp).unwrap();
@@ -139,10 +139,10 @@ fn test_freshness_change_diverges() {
 fn test_mode_mismatch_rejects_at_validation() {
     // a statement bound to the other sponge mode never validates: the
     // claimed mode id is the only difference from the active statement
-    let other = if TranscriptMode::ACTIVE == TranscriptMode::Keccak {
-        TranscriptMode::Shake256.as_u8()
+    let other = if SpongeMode::ACTIVE == SpongeMode::Keccak {
+        SpongeMode::Shake256.as_u8()
     } else {
-        TranscriptMode::Keccak.as_u8()
+        SpongeMode::Keccak.as_u8()
     };
     let attrs: Vec<(u64, Vec<u8>)> = vec![
         (0x00, vec![0x42u8; 64]),
@@ -155,7 +155,7 @@ fn test_mode_mismatch_rejects_at_validation() {
     let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
     assert!(matches!(
         err,
-        Error::Multiproof(MultiproofError::TranscriptModeMismatch { .. })
+        Error::Multiproof(MultiproofError::SpongeModeMismatch { .. })
     ));
     assert_eq!(err.kind(), "Multiproof");
 }
@@ -163,10 +163,10 @@ fn test_mode_mismatch_rejects_at_validation() {
 #[test]
 fn test_other_mode_is_unbuildable() {
     // the builder refuses a transcript mode the runtime does not run
-    let other = if TranscriptMode::ACTIVE == TranscriptMode::Keccak {
-        TranscriptMode::Shake256
+    let other = if SpongeMode::ACTIVE == SpongeMode::Keccak {
+        SpongeMode::Shake256
     } else {
-        TranscriptMode::Keccak
+        SpongeMode::Keccak
     };
     let result = Builder::new(Codec::EddsaMsig)
         .with_proof_data(&[0x42u8; 64])
@@ -177,7 +177,7 @@ fn test_other_mode_is_unbuildable() {
         .try_build();
     assert!(matches!(
         result.unwrap_err(),
-        Error::Multiproof(MultiproofError::TranscriptModeMismatch { .. })
+        Error::Multiproof(MultiproofError::SpongeModeMismatch { .. })
     ));
 }
 
@@ -190,7 +190,7 @@ fn test_pairing_mismatch_rejects() {
         .with_proof_role(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build();
     assert!(matches!(
         result.unwrap_err(),
@@ -207,7 +207,7 @@ fn test_unknown_suite_rejects() {
         .with_proof_role(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("not-in-the-registry-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build();
     assert!(matches!(
         result.unwrap_err(),
@@ -224,7 +224,7 @@ fn test_gated_suite_fails_closed() {
         .with_proof_role(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("ml-kem-768-vg-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build();
     assert!(matches!(
         result.unwrap_err(),
@@ -241,7 +241,7 @@ fn test_decode_rejects_unpaired_suite() {
         (0x01, vec![0]),
         (0x08, vec![7u8; 32]),
         (0x09, b"fn-dsa-1024-v1".to_vec()),
-        (0x0B, vec![TranscriptMode::ACTIVE.as_u8()]),
+        (0x0B, vec![SpongeMode::ACTIVE.as_u8()]),
     ];
     let bytes = wire(Codec::EddsaMsig, "unpaired suite", &attrs);
     let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
@@ -261,7 +261,7 @@ fn test_proof_cap_rejects_oversize_payload() {
         .with_proof_role(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("xmss-2-10-256-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build();
     let err = result.unwrap_err();
     assert!(matches!(
@@ -283,7 +283,7 @@ fn test_proof_cap_admits_exact_cap() {
         .with_proof_role(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let mut ts = statement_transcript(&mp).unwrap();
@@ -302,7 +302,7 @@ fn test_identity_container_stays_outside_the_registry() {
         .with_proof_role(multi_proof::ROLE_SITE_LOCAL_BASE)
         .with_role_name("site-local-system")
         .with_attribute(AttrId::AlgorithmName, b"my-site-system")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let mut ts = statement_transcript(&mp).unwrap();
@@ -325,7 +325,7 @@ fn test_fips_safe_codec_membership() {
     {
         // the default build runs the legacy Keccak duplex; the assertion
         // keeps this test compilable in both configurations
-        assert_eq!(TranscriptMode::ACTIVE, TranscriptMode::Keccak);
+        assert_eq!(SpongeMode::ACTIVE, SpongeMode::Keccak);
     }
 }
 
@@ -356,13 +356,13 @@ fn test_statement_steps_carry_the_canonical_label_order() {
     // the mode step absorbs the active mode's own wire id
     assert_eq!(
         steps[2].1,
-        Vec::from(Varuint(u64::from(TranscriptMode::ACTIVE.as_u8())))
+        Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8())))
     );
-    assert_eq!(TranscriptMode::Keccak.as_u8(), 0);
-    assert_eq!(TranscriptMode::Shake256.as_u8(), 1);
+    assert_eq!(SpongeMode::Keccak.as_u8(), 0);
+    assert_eq!(SpongeMode::Shake256.as_u8(), 1);
 
     // the replay of the trace derives the built transcript's challenge
-    let mut replay = Multitranscript::new(DOMAIN);
+    let mut replay = Multisponge::new(DOMAIN);
     for (label, data) in &steps {
         replay.append_label(label, data);
     }
@@ -384,7 +384,7 @@ fn test_step_trace_is_proof_free() {
         .with_key_purpose(0)
         .with_freshness(&[7u8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_ne!(base.attributes, other.attributes);
@@ -403,7 +403,7 @@ fn test_tampered_trace_diverges() {
     // a replaced label moves the absorb history even over equal data
     let mut renamed = statement_steps(&mp);
     renamed[7].0 = b"tampered";
-    let mut replay = Multitranscript::new(DOMAIN);
+    let mut replay = Multisponge::new(DOMAIN);
     for (label, data) in &renamed {
         replay.append_label(label, data);
     }
@@ -413,7 +413,7 @@ fn test_tampered_trace_diverges() {
     // order also diverge
     let mut swapped = statement_steps(&mp);
     swapped.swap(6, 7);
-    let mut replay = Multitranscript::new(DOMAIN);
+    let mut replay = Multisponge::new(DOMAIN);
     for (label, data) in &swapped {
         replay.append_label(label, data);
     }

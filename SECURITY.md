@@ -22,7 +22,7 @@ implemented proof-system families. The uniform pipeline verifies an evidence
 container of either kind over a caller-supplied `UpdateContext`. The script
 machinery is part of the same surface: the wasm script containers, the host
 operations of `src/host.rs`, and the key-path selection of `src/policy.rs`.
-The `multi-transcript` companion crate gives the sponge duplex of the
+The `multi-sponge` companion crate gives the sponge duplex of the
 derived challenges, and the `multi-mpcith` companion crate gives the
 MPC-in-the-head proof engine of the KEM families. This document describes
 the security properties of the workspace across that surface.
@@ -140,7 +140,7 @@ release.
 ## Verifier-Derived Challenges
 
 The prover API accepts no prover challenge. Prover and verifier replay one
-absorb history over one `Multitranscript` object, and the verifier derives
+absorb history over one `Multisponge` object, and the verifier derives
 the `sign-message` challenge over that history.
 
 The transcript binds the proof-free statement. The two statement absorbs of
@@ -403,7 +403,7 @@ must ship together:
   (SHA2-256 for the pins, SHAKE256 for the sponge) from the
   `SAFE_FIPS_CODECS` list of `multi-hash`, and tests pin both memberships.
 - The transcript sponge is SHAKE256 instead of Keccak-f1600
-  (`TranscriptMode::ACTIVE`).
+  (`SpongeMode::ACTIVE`).
 
 The challenge and checkpoint values differ between the two modes, so a
 proof verifies only in the transcript mode it was built in. A statement

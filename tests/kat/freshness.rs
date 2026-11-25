@@ -230,7 +230,7 @@ fn test_statement_binds_the_committed_freshness() {
         .with_proof_role(0)
         .with_freshness(&digest)
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     check_freshness(&mp, &ctx).unwrap();
@@ -248,7 +248,7 @@ fn test_statement_binds_the_committed_freshness() {
         .with_proof_role(0)
         .with_freshness(&genesis)
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let err = check_freshness(&mp_wrong, &ctx).unwrap_err();

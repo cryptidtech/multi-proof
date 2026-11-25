@@ -42,7 +42,7 @@ use multi_codec::Codec;
 use multi_proof::statement::{ATTRS_FRAMING, canonical_attributes, canonical_statement};
 use multi_proof::transcript::{DOMAIN, PROTOCOL_VERSION, statement_transcript};
 use multi_proof::{AttrId, Builder, Multiproof, ROLE_SITE_LOCAL_BASE};
-use multi_transcript::{Multitranscript, TranscriptMode};
+use multi_sponge::{Multisponge, SpongeMode};
 use multi_util::{CodecInfo, Varuint};
 
 mod kat_regen;
@@ -146,7 +146,7 @@ fn eddsa_statement() -> Multiproof {
         .with_subject(b"kat-subject")
         .with_freshness(&[0x5Au8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -159,7 +159,7 @@ fn site_local_statement() -> Multiproof {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("kat-site")
         .with_algorithm_name("kat-alg")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -268,7 +268,7 @@ fn test_proof_data_never_moves_a_challenge() {
         .with_subject(b"kat-subject")
         .with_freshness(&[0x5Au8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let other = Builder::new(Codec::EddsaMsig)
@@ -278,7 +278,7 @@ fn test_proof_data_never_moves_a_challenge() {
         .with_subject(b"kat-subject")
         .with_freshness(&[0x5Au8; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_ne!(
@@ -308,7 +308,7 @@ fn test_proof_data_never_moves_a_challenge() {
 fn test_mode_id_matches_the_committed_table() {
     kat_regen::maybe_regen(regen_table);
     // the vectors pin the sponge mode of this configuration
-    assert_eq!(TranscriptMode::ACTIVE.as_u8(), kat::MODE_ID);
+    assert_eq!(SpongeMode::ACTIVE.as_u8(), kat::MODE_ID);
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn test_eddsa_statement_matches_the_committed_vectors() {
     // table pins: the transcript-mode step sits between the protocol header
     // and the attribute steps
     let attrs = &mp.attributes;
-    let mode = attrs.get(&AttrId::TranscriptMode).unwrap();
+    let mode = attrs.get(&AttrId::SpongeMode).unwrap();
     assert_eq!(
         mode.as_slice(),
         &Vec::from(Varuint(u64::from(kat::MODE_ID)))
@@ -345,14 +345,14 @@ fn test_site_local_statement_matches_the_committed_vectors() {
 /// The replay derives from the protocol definition, not from this crate's
 /// absorb helper, so a committed digest can only match when the production
 /// absorb order and framing keep matching the documented order.
-fn replay_documented_absorb(mp: &Multiproof) -> Multitranscript {
+fn replay_documented_absorb(mp: &Multiproof) -> Multisponge {
     let empty: &[u8] = &[];
-    let mut transcript = Multitranscript::new(DOMAIN);
+    let mut transcript = Multisponge::new(DOMAIN);
     transcript.append_label(b"protocol", DOMAIN);
     transcript.append_label(b"version", &Vec::from(Varuint(PROTOCOL_VERSION)));
     transcript.append_label(
         b"transcript-mode",
-        &Vec::from(Varuint(u64::from(TranscriptMode::ACTIVE.as_u8()))),
+        &Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
     );
     transcript.append_label(b"proof-codec", &Vec::from(mp.codec()));
     let steps: [(&[u8], AttrId); 6] = [

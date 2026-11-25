@@ -16,8 +16,8 @@ use multi_proof::{
     AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, ProofRole, SCHEME_SUITE_MAX,
     allowlist,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::Null as _;
-use multi_transcript::TranscriptMode;
 
 /// a suite string is non-empty lowercase ASCII of bounded length; digits and
 /// dashes shape registered names
@@ -453,7 +453,7 @@ fn test_ml_dsa_suite_carries_position_attributes_for_both_kinds() {
             .with_subject(b"registry-subject")
             .with_freshness(&[0x11u8; 32])
             .with_scheme_suite(row.suite)
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_seq_no(7)
             .with_prev_cid(&prev_cid)
             .with_lipmaa_cid(&multi_cid::Cid::null())

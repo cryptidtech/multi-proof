@@ -534,7 +534,7 @@ pub fn declared_public_key(mp: &Multiproof) -> Result<Vec<u8>, MultiproofError> 
 mod tests {
     use super::*;
     use crate::Builder;
-    use multi_transcript::TranscriptMode;
+    use multi_sponge::SpongeMode;
 
     #[test]
     fn test_is_signature_codec() {
@@ -814,7 +814,7 @@ mod tests {
             .with_proof_role(crate::ROLE_SITE_LOCAL_BASE + 7)
             .with_role_name("site")
             .with_algorithm_name("site-alg")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let mut guard = crate::verifier::SignStateGuard::new();
@@ -847,7 +847,7 @@ mod tests {
             .with_public_key(&Vec::from(key))
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let err = verify(&mp, &[0u8; 32], None).unwrap_err();
@@ -881,7 +881,7 @@ mod tests {
             .with_public_key(&Vec::from(key))
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }

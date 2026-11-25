@@ -55,14 +55,14 @@ pub const ATTRS_FRAMING: &[u8] = b"wacc-pop-attrs-v1";
 /// ```
 /// use multi_codec::Codec;
 /// use multi_proof::{Builder, statement};
-/// use multi_transcript::TranscriptMode;
+/// use multi_sponge::SpongeMode;
 ///
 /// let mp = Builder::new(Codec::EddsaMsig)
 ///     .with_proof_data(&[0x42u8; 32])
 ///     .with_proof_role(0)
 ///     .with_freshness(&[0u8; 32])
 ///     .with_scheme_suite("eddsa-msig-v1")
-///     .with_transcript_mode(TranscriptMode::ACTIVE)
+///     .with_transcript_mode(SpongeMode::ACTIVE)
 ///     .try_build()
 ///     .unwrap();
 ///
@@ -155,8 +155,8 @@ mod tests {
     use super::*;
     use crate::Builder;
     use multi_codec::Codec;
+    use multi_sponge::SpongeMode;
     use multi_trait::TryDecodeFrom;
-    use multi_transcript::TranscriptMode;
     use multi_util::{Varbytes, Varuint};
 
     fn sample() -> Multiproof {
@@ -166,7 +166,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }
@@ -211,11 +211,11 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let b = Builder::new(Codec::EddsaMsig)
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_scheme_suite("eddsa-msig-v1")
             .with_freshness(&[0u8; 32])
             .with_proof_role(0)
@@ -267,7 +267,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let b = Builder::new(Codec::EddsaMsig)
@@ -275,7 +275,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[0u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         assert_ne!(a.attributes, b.attributes);

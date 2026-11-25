@@ -7,7 +7,7 @@
 //! the typed view layer over container contents, and the prover and verifier
 //! APIs for the supported proof families.
 //!
-//! Companion crates in the workspace: `multi-transcript` supplies the
+//! Companion crates in the workspace: `multi-sponge` supplies the
 //! absorb-challenge statement transcript and `multi-mpcith` supplies the
 //! MPC-in-the-head proof engine. Neither sibling holds framing or policy;
 //! this crate owns both.
@@ -39,7 +39,7 @@
 //! ```rust
 //! use multi_proof::Builder;
 //! use multi_codec::Codec;
-//! use multi_transcript::TranscriptMode;
+//! use multi_sponge::SpongeMode;
 //!
 //! let mp = Builder::new(Codec::EddsaMsig)
 //!     .with_comment("example")
@@ -47,7 +47,7 @@
 //!     .with_proof_role(0)
 //!     .with_freshness(&[0u8; 32])
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(TranscriptMode::ACTIVE)
+//!     .with_transcript_mode(SpongeMode::ACTIVE)
 //!     .try_build()
 //!     .unwrap();
 //!
@@ -300,7 +300,7 @@ pub mod xeddsa;
 /// Canonical statement framings absorbed by the protocol transcript
 pub mod statement;
 
-/// The statement protocol transcript over `Multitranscript`
+/// The statement protocol transcript over `Multisponge`
 pub mod transcript;
 
 /// The statement protocol's proof-of-possession verifier
@@ -417,7 +417,7 @@ pub mod serde;
 ///     .with_proof_role(0)
 ///     .with_freshness(&[0u8; 32])
 ///     .with_scheme_suite("eddsa-msig-v1")
-///     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+///     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
 ///     .try_build()
 ///     .unwrap();
 /// ```

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! # multi-transcript
+//! # multi-sponge
 //!
 //! A Merlin-style absorb-challenge transcript for proof protocols. Statement
 //! data is absorbed under domain-separated labels, and every challenge is
@@ -15,9 +15,9 @@
 //! The default mode runs a Keccak-f1600 duplex, and the `fips` feature runs
 //! a SHAKE256 duplex, the FIPS 202 approved extendable-output function. A
 //! proof built in one mode verifies only in that mode:
-//! [`TranscriptMode::ACTIVE`] names the mode of the running build, and the
+//! [`SpongeMode::ACTIVE`] names the mode of the running build, and the
 //! same absorb history derives different challenge bytes under each mode.
-//! [`TranscriptMode::Keccak`] is not a FIPS approved primitive; [`TranscriptMode::Shake256`] is.
+//! [`SpongeMode::Keccak`] is not a FIPS approved primitive; [`SpongeMode::Shake256`] is.
 //!
 //! ## Duplex framing
 //!
@@ -29,10 +29,10 @@
 //!
 //! Calls carry fixed-width framing:
 //!
-//! - [`Multitranscript::new`] absorbs `u64le(domain.len()) || domain`.
-//! - [`Multitranscript::append_label`] absorbs
+//! - [`Multisponge::new`] absorbs `u64le(domain.len()) || domain`.
+//! - [`Multisponge::append_label`] absorbs
 //!   `u64le(label.len()) || label || u64le(data.len()) || data`.
-//! - [`Multitranscript::challenge_bytes`] absorbs
+//! - [`Multisponge::challenge_bytes`] absorbs
 //!   `u64le(label.len()) || label || u64le(0)` and drains the challenge.
 //!
 //! Duplicate labels are data, not errors: the length framing and per-call
@@ -45,22 +45,22 @@
 //!
 //! ## Checkpoints
 //!
-//! [`Multitranscript::checkpoint`] squeezes a fixed 64-byte state read
+//! [`Multisponge::checkpoint`] squeezes a fixed 64-byte state read
 //! through the active duplex and wraps it as a [`Multihash`] with the
 //! requested multihash codec, never bypassing `multi-hash` for multihash
 //! framing. Extendable-output codecs take policy lengths: 32 bytes for
 //! `Blake3` and `Shake128`, 64 bytes for `Shake256`. A checkpoint advances
 //! the transcript, so replays the same history to compare checkpoints
 //! instead of checkpointing one object twice. Sealing freezes the state
-//! instead: a [`SealedMultitranscript`] reports one fixed checkpoint.
+//! instead: a [`SealedMultisponge`] reports one fixed checkpoint.
 //!
 //! ## Sealing
 //!
 //! A live transcript is deliberately not `Clone`. Two transcribers running
 //! from one mid-protocol copy would derive identical challenge streams,
 //! which is challenge reuse: a related-input failure the protocol cannot
-//! absorb. [`Multitranscript::seal`] consumes the live transcript and
-//! freezes its state as a [`SealedMultitranscript`], the immutable final
+//! absorb. [`Multisponge::seal`] consumes the live transcript and
+//! freezes its state as a [`SealedMultisponge`], the immutable final
 //! state of the run. The sealed type is `Clone` — copies of finished
 //! protocol state cannot misbehave, and every clone reports the identical
 //! checkpoint — and it exposes no absorb, no challenge derivation, and no
@@ -79,7 +79,7 @@ mod mode;
 mod sponge;
 
 pub use error::Error;
-pub use mode::TranscriptMode;
+pub use mode::SpongeMode;
 
 use multi_codec::Codec;
 use multi_hash::Multihash;
@@ -109,8 +109,8 @@ const fn frame_len(len: usize) -> [u8; 8] {
 /// drain the 64-byte state read through the duplex and build the codec's
 /// checkpoint multihash over it
 ///
-/// Shared by [`Multitranscript::checkpoint`] and
-/// [`SealedMultitranscript::checkpoint`]: both derive one checkpoint
+/// Shared by [`Multisponge::checkpoint`] and
+/// [`SealedMultisponge::checkpoint`]: both derive one checkpoint
 /// multihash from one duplex state read. The sealed read runs over a clone
 /// of the frozen state, so it does not advance anything.
 fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> {
@@ -134,23 +134,23 @@ fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> 
 ///
 /// One transcript per protocol run. Absorb statement data under labels
 /// while proving; derive every challenge through the same object while
-/// verifying. The sponge mode is [`TranscriptMode::ACTIVE`], fixed by the
+/// verifying. The sponge mode is [`SpongeMode::ACTIVE`], fixed by the
 /// `fips` feature of the build.
 ///
 /// The transcript is a single-owner object and is not `Clone`: two
 /// transcribers running from one mid-protocol copy would derive identical
 /// challenge streams, which is challenge reuse. Finish a run through
-/// [`seal`](Self::seal), whose [`SealedMultitranscript`] is the only
+/// [`seal`](Self::seal), whose [`SealedMultisponge`] is the only
 /// copyable form of transcript state.
 ///
 /// # Examples
 ///
 /// ```
 /// use multi_codec::Codec;
-/// use multi_transcript::Multitranscript;
+/// use multi_sponge::Multisponge;
 ///
 /// let domain = b"wacc-pop";
-/// let mut transcript = Multitranscript::new(domain);
+/// let mut transcript = Multisponge::new(domain);
 /// transcript.append_label(b"protocol", b"wacc-pop");
 /// let mut seed = [0u8; 32];
 /// transcript.challenge_bytes(b"mpcith-seed", &mut seed).unwrap();
@@ -164,18 +164,18 @@ fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> 
 /// assert_eq!(checkpoint.as_ref(), copied.as_ref());
 /// ```
 #[derive(Debug)]
-pub struct Multitranscript {
+pub struct Multisponge {
     sponge: Sponge,
 }
 
-impl Multitranscript {
+impl Multisponge {
     /// a transcript for the protocol domain
     ///
     /// The domain separates one protocol from another: proofs replay
     /// transcripts built over the same domain. An empty domain is valid.
     #[must_use]
     pub fn new(domain: &[u8]) -> Self {
-        let mut sponge = Sponge::new(TranscriptMode::ACTIVE.delim());
+        let mut sponge = Sponge::new(SpongeMode::ACTIVE.delim());
         let len = frame_len(domain.len());
         sponge.duplex(&[&len, domain], &mut []);
         Self { sponge }
@@ -247,8 +247,8 @@ impl Multitranscript {
     /// transcript derives at the same point of its history, so a finished
     /// proof can carry one sealed state as its checkable evidence.
     #[must_use]
-    pub const fn seal(self) -> SealedMultitranscript {
-        SealedMultitranscript {
+    pub const fn seal(self) -> SealedMultisponge {
+        SealedMultisponge {
             sponge: self.sponge,
         }
     }
@@ -264,16 +264,16 @@ impl Multitranscript {
 /// `Clone` is the copy of the finished state, and every clone reports the
 /// identical checkpoint.
 #[derive(Debug, Clone)]
-pub struct SealedMultitranscript {
+pub struct SealedMultisponge {
     /// the frozen sponge state at the seal point
     sponge: Sponge,
 }
 
-impl SealedMultitranscript {
+impl SealedMultisponge {
     /// squeeze the sealed state into a multihash checkpoint
     ///
     /// Reads the frozen state through the same 64-byte duplex drain as
-    /// [`Multitranscript::checkpoint`], without advancing it: repeated
+    /// [`Multisponge::checkpoint`], without advancing it: repeated
     /// calls of one object return one digest, and equal seals of one
     /// history return one digest.
     ///

@@ -12,8 +12,8 @@ use multi_proof::{
     AttrId, AttrView, Builder, DataView, Error, Multiproof, MultiproofError, ProofRole,
     ROLE_SITE_LOCAL_BASE, StatementView, ViewBuilder,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, Null, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 
 /// the canonical varuint value of an attribute, for the test views
@@ -227,7 +227,7 @@ fn decoded_site_local_proof(name: &str) -> Multiproof {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
         .with_algorithm_name(name)
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     let bytes: Vec<u8> = built.into();
@@ -241,7 +241,7 @@ fn test_site_local_builder_stamps_attributes() {
         .with_proof_role(ROLE_SITE_LOCAL_BASE)
         .with_role_name("site")
         .with_algorithm_name("my-protocol")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_eq!(built.codec(), Codec::Identity);
@@ -439,7 +439,7 @@ fn test_unregistered_codec_rejected() {
         .with_proof_role(0)
         .with_freshness(&[0x0Du8; 32])
         .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .err()
         .unwrap();
@@ -645,7 +645,7 @@ fn test_site_local_container_carries_the_position_attributes() {
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
         .with_algorithm_name("my-protocol")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .with_seq_no(position.seqno)
         .with_prev_cid(&position.prev_cid)
         .with_lipmaa_cid(&position.lipmaa_cid)

@@ -54,8 +54,8 @@ use crate::{
     Declaration, Error, Multiproof, ProofRole, UpdateContext, ViewBuilder, allowlist, freshness,
     signature, transcript, xeddsa,
 };
+use multi_sponge::Multisponge;
 use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
-use multi_transcript::Multitranscript;
 use multi_util::{CodecInfo, Varbytes, Varuint};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -333,10 +333,10 @@ fn verify_statement(
 ///
 /// Reports the statement-rule errors of the base transcript constructor,
 /// the point-validation errors of the family's lift, and the transparent
-/// multitranscript error of a failed squeeze.
+/// multisponge error of a failed squeeze.
 pub fn sign_message_challenge(
     mp: &Multiproof,
-    transcript: &mut Multitranscript,
+    transcript: &mut Multisponge,
 ) -> Result<[u8; 32], Error> {
     if xeddsa::is_xeddsa_codec(mp.codec()) {
         xeddsa::absorb_specialization(transcript, mp)?;
@@ -575,8 +575,8 @@ mod tests {
     use multi_cid::Cid;
     use multi_codec::Codec;
     use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
+    use multi_sponge::SpongeMode;
     use multi_trait::Null as _;
-    use multi_transcript::TranscriptMode;
 
     #[test]
     fn test_guard_records_a_leaf_once() {
@@ -737,7 +737,7 @@ mod tests {
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position().derive_freshness().unwrap())
             .with_scheme_suite(suite)
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }
@@ -779,7 +779,7 @@ mod tests {
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let ms = sign_statement_challenge(&secret, &placeholder);
@@ -806,7 +806,7 @@ mod tests {
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let mut ms = sign_statement_challenge(&secret, &placeholder);
@@ -846,7 +846,7 @@ mod tests {
             .with_public_key(&Vec::from(public.clone()))
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
@@ -901,7 +901,7 @@ mod tests {
             .with_public_key(&Vec::from(public.clone()))
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
@@ -939,7 +939,7 @@ mod tests {
             .with_subject(b"verifier-test-subject")
             .with_freshness(&position.derive_freshness().unwrap())
             .with_scheme_suite("lamport-merkle-blake3-256-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         // no guard at all fails closed before key parsing and crypto

@@ -18,7 +18,7 @@ thiserror = { version = "2.0" }
 zeroize = "1"
 
 [dev-dependencies]
-multi-transcript = { path = "../multi-transcript", version = "0.2" }
+multi-sponge = { path = "../multi-sponge", version = "0.3" }
 # reference key-generation cross-checks (FIPS 203) and suite-test fixtures
 ml-kem = "0.3"
 multi-key = "3.0"

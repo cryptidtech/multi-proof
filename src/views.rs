@@ -28,7 +28,7 @@
 //!     .with_subject(b"subject identity")
 //!     .with_context(b"/published/path")
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
 //!     .try_build()?;
 //!
 //! let attrs = ViewBuilder::new(&mp).attr().build()?;

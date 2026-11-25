@@ -49,7 +49,7 @@ use crate::{
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
-use multi_transcript::TranscriptMode;
+use multi_sponge::SpongeMode;
 use multi_util::CodecInfo;
 
 /// the label the prover derives the signing challenge under, the same
@@ -180,7 +180,7 @@ pub struct SiteLocalInputs<'a> {
 ///
 /// Reports every statement error of the two builds — the mandatory
 /// attribute rules of the statement's role, the attribute-value rules, and
-/// the active transcript-mode binding — the transparent multitranscript
+/// the active transcript-mode binding — the transparent multisponge
 /// error of a failed challenge derivation, and the factory's own error.
 ///
 /// # Examples
@@ -268,7 +268,7 @@ fn site_local_builder(statement: &SiteLocalInputs<'_>) -> Builder {
     if let Some(freshness) = statement.freshness {
         builder = builder.with_freshness(&freshness);
     }
-    builder.with_transcript_mode(TranscriptMode::ACTIVE)
+    builder.with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// the shared prover flow of the two entry points
@@ -351,7 +351,7 @@ fn create_pop(
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(TranscriptMode::ACTIVE);
+        .with_transcript_mode(SpongeMode::ACTIVE);
     builder = match statement {
         // the key-publication role publishes in an application context
         Some(context) => builder.with_context(context),
@@ -390,7 +390,7 @@ fn create_pop(
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(TranscriptMode::ACTIVE);
+        .with_transcript_mode(SpongeMode::ACTIVE);
     builder = match statement {
         Some(context) => builder.with_context(context),
         None => builder.with_key_purpose(0),

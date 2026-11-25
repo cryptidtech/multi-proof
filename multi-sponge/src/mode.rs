@@ -13,14 +13,14 @@ use crate::sponge::{DELIM_KECCAK, DELIM_SHAKE};
 /// the `fips` feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
-pub enum TranscriptMode {
+pub enum SpongeMode {
     /// Keccak-f1600 duplex, the default mode
     Keccak = 0,
     /// FIPS 202 SHAKE256 duplex, the active mode under the `fips` feature
     Shake256 = 1,
 }
 
-impl TranscriptMode {
+impl SpongeMode {
     /// the transcript mode this build of the crate runs
     ///
     /// [`Self::Keccak`] without the `fips` feature, [`Self::Shake256`] with
@@ -55,7 +55,7 @@ impl TranscriptMode {
     }
 }
 
-impl TryFrom<u8> for TranscriptMode {
+impl TryFrom<u8> for SpongeMode {
     type Error = Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
@@ -69,27 +69,24 @@ impl TryFrom<u8> for TranscriptMode {
 
 #[cfg(test)]
 mod tests {
-    use super::TranscriptMode;
+    use super::SpongeMode;
     use crate::Error;
 
     #[test]
     fn test_mode_values() {
-        assert_eq!(TranscriptMode::Keccak.as_u8(), 0);
-        assert_eq!(TranscriptMode::Shake256.as_u8(), 1);
+        assert_eq!(SpongeMode::Keccak.as_u8(), 0);
+        assert_eq!(SpongeMode::Shake256.as_u8(), 1);
     }
 
     #[test]
     fn test_mode_round_trip() {
-        assert_eq!(TranscriptMode::try_from(0).unwrap(), TranscriptMode::Keccak);
-        assert_eq!(
-            TranscriptMode::try_from(1).unwrap(),
-            TranscriptMode::Shake256
-        );
+        assert_eq!(SpongeMode::try_from(0).unwrap(), SpongeMode::Keccak);
+        assert_eq!(SpongeMode::try_from(1).unwrap(), SpongeMode::Shake256);
     }
 
     #[test]
     fn test_mode_unknown_value() {
-        let err = TranscriptMode::try_from(2).unwrap_err();
+        let err = SpongeMode::try_from(2).unwrap_err();
         assert!(matches!(err, Error::UnknownMode(2)));
         assert_eq!(err.kind(), "UnknownMode");
     }
@@ -97,8 +94,8 @@ mod tests {
     #[test]
     fn test_active_mode_matches_feature() {
         #[cfg(feature = "fips")]
-        assert_eq!(TranscriptMode::ACTIVE, TranscriptMode::Shake256);
+        assert_eq!(SpongeMode::ACTIVE, SpongeMode::Shake256);
         #[cfg(not(feature = "fips"))]
-        assert_eq!(TranscriptMode::ACTIVE, TranscriptMode::Keccak);
+        assert_eq!(SpongeMode::ACTIVE, SpongeMode::Keccak);
     }
 }

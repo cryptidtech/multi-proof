@@ -7,9 +7,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: the `multi-transcript` member crate renamed to `multi-sponge`
+  (version 0.3.0 continues the 0.2.0 lineage). The types `Multitranscript`,
+  `SealedMultitranscript`, and `TranscriptMode` renamed to `Multisponge`,
+  `SealedMultisponge`, and `SpongeMode`, and the identifiers named after them
+  followed (`SpongeMode` attribute id, `SpongeModeMismatch` error variant);
+  wire ids are unchanged.
+
 ### CI
 
-- The macOS build job covering aarch64-apple-darwin and x86_64-apple-darwin on the self-hosted macOS runner pool.
+- The macOS build job covering aarch64-apple-darwin and x86_64-apple-darwin on
+  the self-hosted macOS runner pool.
 
 ## [0.3.0] - 2026-10-26
 

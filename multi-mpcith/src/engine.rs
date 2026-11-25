@@ -55,7 +55,7 @@ pub struct InstanceRun {
 /// generated over the same binding inputs; there is no default that
 /// could silently weaken the binding. The FS seed is expected to come
 /// from the proof suite's transcript, for example
-/// `Multitranscript::challenge_bytes(b"mpcith-seed", 32)`.
+/// `Multisponge::challenge_bytes(b"mpcith-seed", 32)`.
 pub struct Kkw18 {
     params: KkwParams,
     dims: Dims,

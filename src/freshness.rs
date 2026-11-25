@@ -204,8 +204,8 @@ mod tests {
     use super::*;
     use crate::Builder;
     use multi_codec::Codec;
+    use multi_sponge::SpongeMode;
     use multi_trait::Null;
-    use multi_transcript::TranscriptMode;
 
     /// a fixed context with two real CIDs, two null CIDs, a subject, and
     /// the host-owned version-2 inputs
@@ -248,7 +248,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&ctx().derive_freshness().unwrap())
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap()
     }

@@ -10,8 +10,8 @@ use multi_proof::{
     AttrId, Builder, Error, Multiproof, MultiproofError, PROOF_CODECS, ProofKind, ProofRole,
     ROLE_SITE_LOCAL_BASE, SIGIL, ViewBuilder,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto as _, Null as _, TryDecodeFrom as _};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 
 /// the entry sequence number of the position-attribute fixtures
@@ -47,7 +47,7 @@ fn full_statement(codec: Codec) -> Multiproof {
                 .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
                 .suite,
         )
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -64,7 +64,7 @@ fn authorization_statement(codec: Codec) -> Multiproof {
                 .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
                 .suite,
         )
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap()
 }
@@ -77,7 +77,7 @@ fn site_local_statement(codec: Codec) -> Multiproof {
         .with_proof_data(&[0x5Au8; 32])
         .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
         .with_role_name("site")
-        .with_transcript_mode(TranscriptMode::ACTIVE);
+        .with_transcript_mode(SpongeMode::ACTIVE);
     let builder = match codec {
         Codec::Identity => builder.with_algorithm_name("site-protocol"),
         _ => builder.with_scheme_suite(
@@ -302,10 +302,10 @@ fn test_statement_view_set_attribute_named_errors() {
 
     // an unknown transcript mode surfaces as the named sibling error
     let err = statement
-        .set_attribute(AttrId::TranscriptMode, &[0x02])
+        .set_attribute(AttrId::SpongeMode, &[0x02])
         .unwrap_err();
     assert!(
-        matches!(err, Error::Multitranscript(_)),
+        matches!(err, Error::Multisponge(_)),
         "unexpected error: {err:?}"
     );
 
@@ -363,7 +363,7 @@ fn test_mutated_container_equals_builder_construction() {
         .with_context(b"/new/path")
         .with_freshness(&[0x0C; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     assert_eq!(mutated, built);
@@ -460,7 +460,7 @@ fn position_statement() -> Multiproof {
         .with_context(&b"/published/path"[..])
         .with_freshness(&[0x0C; 32])
         .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .with_seq_no(SEQ_NO)
         .with_prev_cid(&fixed_cid(b"views previous entry"))
         .with_lipmaa_cid(&multi_cid::Cid::null())
@@ -488,7 +488,7 @@ fn test_kind_attribute_serves_both_evidence_kinds() {
         assert_eq!(kind.role().id(), kind.id(), "the kind rides its role's id");
         assert!(!kind.role().is_site_local());
 
-        let bytes: Vec<u8> = mp.clone().into();
+        let bytes: Vec<u8> = mp.into();
         let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
         assert_eq!(decoded.kind().unwrap(), kind);
     }

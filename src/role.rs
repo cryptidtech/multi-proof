@@ -2,8 +2,8 @@
 use crate::{AttrId, Error, error::MultiproofError, multiproof::Multiproof};
 use multi_cid::Cid;
 use multi_codec::Codec;
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varuint};
 use std::fmt;
 
@@ -26,7 +26,7 @@ pub const SCHEME_SUITE_MAX: usize = 64;
 ///
 /// The `proof-role` attribute carries the varuint of [`ProofRole::id`].
 ///
-/// Like the sibling `AttrId` and `TranscriptMode` enums, this enum is a
+/// Like the sibling `AttrId` and `SpongeMode` enums, this enum is a
 /// fixed protocol table and ships exhaustively matchable, not
 /// `#[non_exhaustive]`: the ids are protocol constants, new ids take a
 /// versioned spec and release change, and [`ProofRole::SiteLocal`] is the
@@ -392,23 +392,23 @@ pub fn validate_statement(mp: &Multiproof) -> Result<(), Error> {
     // every statement binds a transcript mode; the mode byte is the
     // canonical varuint encoding of a known sponge mode, an unknown or
     // non-canonical encoding surfaces as the named attribute error or the
-    // transparent multitranscript error, and a known mode other than the
+    // transparent multisponge error, and a known mode other than the
     // active mode of this build rejects as a mode mismatch, since every
     // derived challenge diverges between the two modes
-    match attributes.get(&AttrId::TranscriptMode) {
+    match attributes.get(&AttrId::SpongeMode) {
         Some(value) => {
             let mode =
-                canonical_varuint::<u8>(value, AttrId::TranscriptMode, "not a canonical varuint")?;
-            let mode = TranscriptMode::try_from(mode.to_inner())?;
-            if mode != TranscriptMode::ACTIVE {
-                return Err(MultiproofError::TranscriptModeMismatch {
+                canonical_varuint::<u8>(value, AttrId::SpongeMode, "not a canonical varuint")?;
+            let mode = SpongeMode::try_from(mode.to_inner())?;
+            if mode != SpongeMode::ACTIVE {
+                return Err(MultiproofError::SpongeModeMismatch {
                     claimed: mode.as_u8(),
-                    active: TranscriptMode::ACTIVE.as_u8(),
+                    active: SpongeMode::ACTIVE.as_u8(),
                 }
                 .into());
             }
         }
-        None => return Err(MultiproofError::MissingAttribute(AttrId::TranscriptMode).into()),
+        None => return Err(MultiproofError::MissingAttribute(AttrId::SpongeMode).into()),
     }
 
     Ok(())

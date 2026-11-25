@@ -22,7 +22,7 @@
 //!     .with_proof_role(0)
 //!     .with_freshness(&[0u8; 32])
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
 //!     .try_build()
 //!     .unwrap();
 //!
@@ -49,7 +49,7 @@
 //!     .with_proof_role(ROLE_SITE_LOCAL_BASE)
 //!     .with_role_name("example")
 //!     .with_algorithm_name("example-protocol")
-//!     .with_transcript_mode(multi_transcript::TranscriptMode::ACTIVE)
+//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
 //!     .try_build()
 //!     .unwrap();
 //!

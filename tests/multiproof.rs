@@ -7,8 +7,8 @@ use multi_proof::{
     AttrId, Builder, Error, Multiproof, MultiproofError, PROVER_SCRIPT_SIGIL, PositionContext,
     ProofKind, ProofRole, ProverScript, SIGIL, VERIFIER_SCRIPT_SIGIL, VerifierScript, statement,
 };
+use multi_sponge::SpongeMode;
 use multi_trait::{EncodeInto, Null, TryDecodeFrom};
-use multi_transcript::TranscriptMode;
 use multi_util::{CodecInfo, Varbytes, Varuint};
 
 /// the raw wire id of a site-local role used by these tests
@@ -41,7 +41,7 @@ fn authorization(codec: Codec, comment: &str) -> Builder {
                 .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
                 .suite,
         )
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete key-publication statement builder for `codec`: the X25519
@@ -61,7 +61,7 @@ fn key_publication(codec: Codec, comment: &str) -> Builder {
                 .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
                 .suite,
         )
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete statement padded with `junk`: the same padded byte string the
@@ -118,7 +118,7 @@ fn test_xeddsa_msig_wire_roundtrip() {
         .with_context(&b"path"[..])
         .with_freshness(&[0u8; 32])
         .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
 
@@ -141,7 +141,7 @@ fn test_identity_codec_wire_roundtrip() {
         .with_algorithm_name("site-proof-v1")
         .with_proof_role(SITE_LOCAL_ID + 7)
         .with_role_name("signer")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
 
@@ -267,7 +267,7 @@ fn test_role_not_allowed_rejects_at_build() {
         .with_proof_role(0)
         .with_freshness(&[0u8; 32])
         .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(TranscriptMode::ACTIVE)
+        .with_transcript_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap_err();
 

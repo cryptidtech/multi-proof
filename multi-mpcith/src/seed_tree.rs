@@ -345,7 +345,7 @@ mod tests {
         for leaves in [1usize, 2, 3, 5, 16, 17, 250] {
             let seeds = expand_leaves(TEST_DOMAIN, &root, leaves).expect("expansion derives");
             assert_eq!(seeds.len(), leaves);
-            let mut distinct = seeds.clone();
+            let mut distinct = seeds;
             distinct.sort_unstable();
             distinct.dedup();
             assert_eq!(

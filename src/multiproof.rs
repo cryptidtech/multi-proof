@@ -344,8 +344,8 @@ impl fmt::Debug for Multiproof {
 mod tests {
     use super::*;
     use crate::Builder;
+    use multi_sponge::SpongeMode;
     use multi_trait::EncodeInto;
-    use multi_transcript::TranscriptMode;
 
     #[test]
     fn test_default_is_null() {
@@ -389,7 +389,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[1u8; 32])
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         let bytes: Vec<u8> = built.clone().into();
@@ -507,7 +507,7 @@ mod tests {
             .with_proof_role(0)
             .with_freshness(&[2u8; 32])
             .with_algorithm_name("test")
-            .with_transcript_mode(TranscriptMode::ACTIVE)
+            .with_transcript_mode(SpongeMode::ACTIVE)
             .with_seq_no(42)
             .with_prev_cid(&prev_cid)
             .with_lipmaa_cid(&lipmaa_cid)
@@ -581,7 +581,7 @@ mod tests {
             (0x0A, b"test".to_vec()),
         ];
         attrs.extend_from_slice(extra);
-        attrs.push((0x0B, Vec::from(Varuint(TranscriptMode::ACTIVE.as_u8()))));
+        attrs.push((0x0B, Vec::from(Varuint(SpongeMode::ACTIVE.as_u8()))));
         wire(&attrs)
     }
 

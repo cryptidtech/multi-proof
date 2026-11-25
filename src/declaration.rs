@@ -2,7 +2,7 @@
 
 //! The declaration of a multi-check verification script
 //!
-//! A verifier script runs evidence checks beside the legacy checks of its
+//! A verifier script runs evidence checks beside the checks of its
 //! run. The declaration of the script is the ordered coverage contract that
 //! names the evidence slots the script accepts, and each slot names the
 //! evidence kinds and the codec classes the slot admits. The declaration can

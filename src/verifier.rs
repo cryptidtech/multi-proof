@@ -18,7 +18,7 @@
 //! challenge from the statement transcript and hand the statement to its
 //! proof family for the proof rules.
 //!
-//! The two entry points are the legacy role-paired convenience surface: they
+//! The two entry points are the role-paired convenience surface: they
 //! take the position values alone. The uniform pipeline entry
 //! [`verify_evidence`] is the one mechanism that verifies both kinds: it
 //! takes the proposed-update-event `UpdateContext`, self-identifies the

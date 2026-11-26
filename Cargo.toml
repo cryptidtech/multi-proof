@@ -23,7 +23,7 @@ exclude = [
 ]
 
 [workspace]
-members = ["multi-sponge", "multi-mpcith"]
+members = ["multi-sponge", "multi-mpcith", "multi-transcript"]
 exclude = ["components"]
 
 [features]

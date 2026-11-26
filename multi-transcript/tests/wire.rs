@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Wire roundtrip and rejection matrix of the program container.
+
+use multi_transcript::{
+    Instruction, MAX_CHALLENGE_LEN, MAX_ID_LEN, MAX_INSTRUCTIONS, MAX_LABEL_LEN, MAX_VALUE_LEN,
+    PROVER_PROGRAM_SIGIL, Program, ProgramRole, VERIFIER_PROGRAM_SIGIL, check_value_len,
+};
+
+/// a minimal unsigned-varint encoding for hand-crafted wire bytes
+fn varuint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+    out
+}
+
+/// a minimal varbytes framing for hand-crafted wire bytes
+fn varbytes(field: &[u8]) -> Vec<u8> {
+    let mut out = varuint(field.len() as u64);
+    out.extend_from_slice(field);
+    out
+}
+
+/// one wire instruction: the tag and the varbytes argument blob
+fn wire_instruction(tag: u64, args: &[u8]) -> Vec<u8> {
+    let mut out = varuint(tag);
+    out.extend(varbytes(args));
+    out
+}
+
+/// a verifier program carrying every verifier-side instruction
+fn full_verifier_instructions() -> Vec<Instruction> {
+    vec![
+        Instruction::Open {
+            seal_id: b"seal".to_vec(),
+        },
+        Instruction::Absorb {
+            data_id: b"statement".to_vec(),
+        },
+        Instruction::Challenge {
+            label: b"sign-message".to_vec(),
+            out_len: 32,
+        },
+        Instruction::CheckSignature {
+            key_id: b"key".to_vec(),
+            label: b"sign-message".to_vec(),
+        },
+        Instruction::CheckEvidence {
+            slot_id: b"slot".to_vec(),
+        },
+        Instruction::VerifyFamily {
+            family_id: 1,
+            material_ids: b"material".to_vec(),
+        },
+        Instruction::CheckFreshness,
+        Instruction::CheckPath,
+        Instruction::CheckKey,
+    ]
+}
+
+/// a prover program carrying every prover-side instruction plus `absorb`
+fn full_prover_instructions() -> Vec<Instruction> {
+    vec![
+        Instruction::Absorb {
+            data_id: b"statement".to_vec(),
+        },
+        Instruction::Push {
+            data_id: b"value".to_vec(),
+        },
+        Instruction::Seal,
+    ]
+}
+
+#[test]
+fn verifier_program_roundtrips() {
+    let program = Program::new(ProgramRole::Verifier, full_verifier_instructions()).expect("valid");
+    let bytes = program.encode();
+    assert_eq!(Program::decode(&bytes).expect("roundtrip"), program);
+    assert_eq!(Program::decode(&bytes).expect("roundtrip").encode(), bytes);
+}
+
+#[test]
+fn prover_program_roundtrips() {
+    let program = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
+    let bytes = program.encode();
+    assert_eq!(Program::decode(&bytes).expect("roundtrip"), program);
+}
+
+#[test]
+fn empty_program_roundtrips() {
+    let program = Program::new(ProgramRole::Verifier, Vec::new()).expect("valid");
+    let bytes = program.encode();
+    assert_eq!(Program::decode(&bytes).expect("roundtrip"), program);
+}
+
+#[test]
+fn canonical_wire_prefixes() {
+    // the verifier sigil is the four octets `91 80 c1 06`, the verifier
+    // role encodes `0x00`, and one argument-less instruction is tag,
+    // length: the canonical default program's shape
+    let program =
+        Program::new(ProgramRole::Verifier, vec![Instruction::CheckFreshness]).expect("valid");
+    assert_eq!(
+        program.encode(),
+        vec![0x91, 0x80, 0xc1, 0x06, 0x00, 0x01, 0x04, 0x00]
+    );
+    // the prover sigil is the four octets `90 80 c1 06` with role `0x01`
+    let program = Program::new(ProgramRole::Prover, vec![Instruction::Seal]).expect("valid");
+    assert_eq!(
+        program.encode(),
+        vec![0x90, 0x80, 0xc1, 0x06, 0x01, 0x01, 0x02, 0x00]
+    );
+}
+
+#[test]
+fn program_digest_follows_the_wire() {
+    let program = Program::new(ProgramRole::Verifier, full_verifier_instructions()).expect("valid");
+    assert_eq!(program.digest().len(), 32);
+    let other = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
+    assert_ne!(program.digest(), other.digest());
+}
+
+#[test]
+fn unknown_sigils_reject() {
+    for sigil in [0u64, 0xd0_1330, 0xd0_1331, 0xd0_4000, 0xd0_4002, 0xd0_4012] {
+        let mut bytes = varuint(sigil);
+        bytes.extend(varuint(0));
+        bytes.extend(varuint(0));
+        let error = Program::decode(&bytes).expect_err("a foreign sigil rejects");
+        assert_eq!(error.kind(), "UnknownSigil");
+    }
+}
+
+#[test]
+fn sigil_role_disagreement_rejects() {
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(1));
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("a role against its sigil rejects");
+    assert_eq!(error.kind(), "SigilRoleMismatch");
+
+    let mut bytes = varuint(PROVER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("a role against its sigil rejects");
+    assert_eq!(error.kind(), "SigilRoleMismatch");
+}
+
+#[test]
+fn non_canonical_varuints_reject() {
+    // the role `1` overlong-encoded as two octets
+    let mut bytes = varuint(PROVER_PROGRAM_SIGIL);
+    bytes.extend([0x81, 0x00]);
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("a padded varuint rejects");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+}
+
+#[test]
+fn too_many_instructions_reject() {
+    // overfull at the cap check, before any instruction parses
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(MAX_INSTRUCTIONS as u64 + 1));
+    let error = Program::decode(&bytes).expect_err("an overfull count rejects");
+    assert_eq!(error.kind(), "TooManyInstructions");
+
+    let overfull = Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::CheckKey; MAX_INSTRUCTIONS + 1],
+    );
+    assert_eq!(
+        overfull.expect_err("above the cap").kind(),
+        "TooManyInstructions"
+    );
+}
+
+#[test]
+fn truncation_rejects() {
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.push(0x04); // an argument-less tag, then the input ends
+    let error = Program::decode(&bytes).expect_err("a cut-off blob rejects");
+    assert_eq!(error.kind(), "Truncated");
+
+    let error = Program::decode(&varuint(VERIFIER_PROGRAM_SIGIL)).expect_err("no framing");
+    assert_eq!(error.kind(), "Truncated");
+
+    // a claimed blob length that overruns the input
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.push(0x00); // absorb
+    bytes.extend(varbytes(&[0x42, 0x42]));
+    bytes.pop(); // the blob claims two octets, one remains
+    let error = Program::decode(&bytes).expect_err("an overrun blob rejects");
+    assert_eq!(error.kind(), "Truncated");
+}
+
+#[test]
+fn trailing_octets_reject() {
+    let program = Program::new(ProgramRole::Prover, vec![Instruction::Seal]).expect("valid");
+    let mut bytes = program.encode();
+    bytes.push(0x00);
+    let error = Program::decode(&bytes).expect_err("trailing octets reject");
+    assert_eq!(error.kind(), "TrailingBytes");
+}
+
+#[test]
+fn unknown_tags_reject() {
+    for tag in [11u64, 255, 9_876] {
+        let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+        bytes.extend(varuint(0));
+        bytes.extend(varuint(1));
+        bytes.extend(wire_instruction(tag, &[]));
+        let error = Program::decode(&bytes).expect_err("an unknown tag rejects");
+        assert_eq!(error.kind(), "UnknownInstruction");
+    }
+    // a defined tag on the wrong side rejects at decode, the same way an
+    // unknown tag does
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(varuint(2)); // seal, on the wrong side
+    bytes.push(0x00);
+    let error = Program::decode(&bytes).expect_err("a wrong-side tag rejects");
+    assert_eq!(error.kind(), "SideMismatch");
+}
+
+#[test]
+fn side_rules_reject_cross_side_instructions() {
+    // a verifier program must not carry seal or push
+    let error = Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Push {
+            data_id: b"value".to_vec(),
+        }],
+    )
+    .expect_err("push is prover-side");
+    assert_eq!(error.kind(), "SideMismatch");
+
+    // a prover program must not carry challenge or any check
+    for instruction in [
+        Instruction::Challenge {
+            label: b"sign-message".to_vec(),
+            out_len: 32,
+        },
+        Instruction::CheckFreshness,
+        Instruction::CheckSignature {
+            key_id: b"key".to_vec(),
+            label: b"sign-message".to_vec(),
+        },
+        Instruction::VerifyFamily {
+            family_id: 1,
+            material_ids: b"material".to_vec(),
+        },
+    ] {
+        let error =
+            Program::new(ProgramRole::Prover, vec![instruction]).expect_err("verifier only");
+        assert_eq!(error.kind(), "SideMismatch");
+    }
+
+    // the same rule on the wire, where the sigil names the side
+    let mut bytes = varuint(PROVER_PROGRAM_SIGIL);
+    bytes.extend(varuint(1));
+    bytes.extend(varuint(1));
+    let mut args = varbytes(b"sign-message");
+    args.extend(varuint(32));
+    bytes.extend(wire_instruction(1, &args));
+    let error = Program::decode(&bytes).expect_err("a verifier instruction on the prover side");
+    assert_eq!(error.kind(), "SideMismatch");
+
+    // `absorb` is the one instruction both sides carry
+    let both = Instruction::Absorb {
+        data_id: b"statement".to_vec(),
+    };
+    Program::new(ProgramRole::Verifier, vec![both.clone()]).expect("absorb on the verifier side");
+    Program::new(ProgramRole::Prover, vec![both]).expect("absorb on the prover side");
+}
+
+#[test]
+fn identifier_caps_reject() {
+    let over = vec![0u8; MAX_ID_LEN + 1];
+    let under = vec![0u8; MAX_ID_LEN];
+    let verifier_side = |instruction| {
+        Program::new(ProgramRole::Verifier, vec![instruction]).expect_err("over the cap")
+    };
+    for error in [
+        verifier_side(Instruction::Absorb {
+            data_id: over.clone(),
+        }),
+        // `push` caps the same way from the prover side
+        Program::new(
+            ProgramRole::Prover,
+            vec![Instruction::Push {
+                data_id: over.clone(),
+            }],
+        )
+        .expect_err("over the cap"),
+        verifier_side(Instruction::Open {
+            seal_id: over.clone(),
+        }),
+        verifier_side(Instruction::CheckEvidence {
+            slot_id: over.clone(),
+        }),
+        verifier_side(Instruction::CheckSignature {
+            key_id: over,
+            label: b"label".to_vec(),
+        }),
+    ] {
+        assert_eq!(
+            error.kind(),
+            "IdTooLarge",
+            "every id field caps the same way"
+        );
+    }
+    Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Absorb { data_id: under }],
+    )
+    .expect("the cap itself fits");
+}
+
+#[test]
+fn label_caps_reject() {
+    let over = vec![0u8; MAX_LABEL_LEN + 1];
+    for instruction in [
+        Instruction::Challenge {
+            label: over.clone(),
+            out_len: 32,
+        },
+        Instruction::CheckSignature {
+            key_id: b"key".to_vec(),
+            label: over,
+        },
+    ] {
+        let error =
+            Program::new(ProgramRole::Verifier, vec![instruction]).expect_err("over the cap");
+        assert_eq!(error.kind(), "LabelTooLarge");
+    }
+}
+
+#[test]
+fn squeeze_cap_rejects() {
+    let error = Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Challenge {
+            label: b"sign-message".to_vec(),
+            out_len: MAX_CHALLENGE_LEN + 1,
+        }],
+    )
+    .expect_err("an over-cap squeeze rejects");
+    assert_eq!(error.kind(), "ChallengeTooLarge");
+    Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Challenge {
+            label: b"sign-message".to_vec(),
+            out_len: MAX_CHALLENGE_LEN,
+        }],
+    )
+    .expect("the cap itself fits");
+}
+
+#[test]
+fn malformed_argument_framing_rejects() {
+    // an argument blob carrying octets beyond the stated fields
+    let mut args = varbytes(b"statement");
+    args.extend(varbytes(b"extra"));
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(0, &args));
+    let error = Program::decode(&bytes).expect_err("extra argument octets reject");
+    assert_eq!(error.kind(), "MalformedArguments");
+
+    // an argument-less instruction with a non-empty blob    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(4, &[0x00]));
+    let error = Program::decode(&bytes)
+        .expect_err("an argument-less instruction with a non-empty blob rejects");
+    assert_eq!(error.kind(), "MalformedArguments");
+}
+
+#[test]
+fn malformed_field_framing_rejects() {
+    // challenge without its out-length field
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(1, &varbytes(b"sign-message")));
+    let error = Program::decode(&bytes).expect_err("a missing argument field rejects");
+    assert_eq!(error.kind(), "MalformedArguments");
+
+    // verify-family without its material ids
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(9, &varuint(1)));
+    let error = Program::decode(&bytes).expect_err("a missing argument field rejects");
+    assert_eq!(error.kind(), "MalformedArguments");
+}
+
+#[test]
+fn value_cap_helper_bounds_run_values() {
+    check_value_len(MAX_VALUE_LEN).expect("the cap itself fits");
+    let error = check_value_len(MAX_VALUE_LEN + 1).expect_err("above the cap");
+    assert_eq!(error.kind(), "ValueTooLarge");
+}
+
+#[test]
+fn decode_path_caps_reject() {
+    // a 257-octet data id on the wire rejects
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(0, &varbytes(&[0u8; MAX_ID_LEN + 1])));
+    let error = Program::decode(&bytes).expect_err("an over-cap id rejects at decode");
+    assert_eq!(error.kind(), "IdTooLarge");
+
+    // a 129-octet label on the wire
+    let mut args = varbytes(&[0u8; MAX_LABEL_LEN + 1]);
+    args.extend(varuint(32));
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(1, &args));
+    let error = Program::decode(&bytes).expect_err("an over-cap label rejects at decode");
+    assert_eq!(error.kind(), "LabelTooLarge");
+
+    // a 1025-octet out-length on the wire
+    let mut args = varbytes(b"label");
+    args.extend(varuint(MAX_CHALLENGE_LEN as u64 + 1));
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(1, &args));
+    let error = Program::decode(&bytes).expect_err("an over-cap squeeze rejects at decode");
+    assert_eq!(error.kind(), "ChallengeTooLarge");
+}
+
+#[test]
+fn non_canonical_varuints_reject_at_every_position() {
+    // an overlong sigil: a trailing zero group after the verifier sigil
+    let mut bytes = vec![0x91, 0x80, 0xc1, 0x86, 0x00];
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("a padded sigil rejects");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+
+    // an overlong instruction count: the count one padded to two octets
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend([0x81, 0x00]);
+    let error = Program::decode(&bytes).expect_err("a padded count rejects");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+
+    // an overlong tag
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend([0x81, 0x00]);
+    bytes.push(0x00);
+    let error = Program::decode(&bytes).expect_err("a padded tag rejects");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+
+    // an overlong argument-blob length behind the tag
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.push(0x00);
+    bytes.extend([0x81, 0x00]);
+    bytes.push(0x42);
+    let error = Program::decode(&bytes).expect_err("a padded blob length rejects");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+
+    // a trailing-continuation varuint that ends the input
+    let bytes = vec![0x91, 0x80, 0xc1, 0x86];
+    let error = Program::decode(&bytes).expect_err("a cut-off varuint rejects");
+    assert_eq!(error.kind(), "Truncated");
+}
+
+#[test]
+fn canonical_ranks_above_argument_framing() {
+    // a non-minimal varuint inside an argument blob surfaces as the
+    // canonical error, not the argument-framing error
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(0, &[0x81, 0x00, 0x42]));
+    let error = Program::decode(&bytes).expect_err("a padded length inside a blob");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+
+    // the same inside the verify-family family id
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(1));
+    bytes.extend(wire_instruction(9, &[0x81, 0x00, 0x00]));
+    let error = Program::decode(&bytes).expect_err("a padded family id");
+    assert_eq!(error.kind(), "NonCanonicalVarint");
+}
+
+#[test]
+fn decode_path_side_rules_reject() {
+    // a prover program must not carry open, check-path, check-key, or
+    // check-evidence on the wire
+    let cases = [
+        (3u64, varbytes(b"seal")),
+        (5u64, Vec::new()),
+        (6u64, Vec::new()),
+        (8u64, varbytes(b"slot")),
+    ];
+    for (tag, args) in cases {
+        let mut bytes = varuint(PROVER_PROGRAM_SIGIL);
+        bytes.extend(varuint(1));
+        bytes.extend(varuint(1));
+        bytes.extend(wire_instruction(tag, &args));
+        let error = Program::decode(&bytes).expect_err("a verifier instruction on the prover side");
+        assert_eq!(error.kind(), "SideMismatch");
+    }
+}
+
+#[test]
+fn prover_roundtrip_is_byte_exact() {
+    let program = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
+    let bytes = program.encode();
+    let decoded = Program::decode(&bytes).expect("roundtrip");
+    assert_eq!(decoded.encode(), bytes);
+}
+
+#[test]
+fn cap_boundaries_accept() {
+    Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Challenge {
+            label: vec![0u8; MAX_LABEL_LEN],
+            out_len: 32,
+        }],
+    )
+    .expect("the label cap itself fits");
+}
+
+#[test]
+fn mid_container_truncation_rejects() {
+    // the count claims two instructions; the input carries one
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(2));
+    bytes.extend(wire_instruction(0, &varbytes(b"x")));
+    let error = Program::decode(&bytes).expect_err("a count above the carried instructions");
+    assert_eq!(error.kind(), "Truncated");
+}
+
+#[test]
+fn roles_resolve_from_wire_ids() {
+    assert_eq!(ProgramRole::from_id(0), Some(ProgramRole::Verifier));
+    assert_eq!(ProgramRole::from_id(1), Some(ProgramRole::Prover));
+    assert_eq!(ProgramRole::from_id(2), None);
+}

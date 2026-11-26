@@ -1,0 +1,44 @@
+[package]
+name = "multi-transcript"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
+description = "Multiproof program container data"
+repository = "https://github.com/cryptidtech/multi-transcript.git"
+readme = "../README.md"
+license = "Apache-2.0"
+keywords = ["multiformats", "program", "zero-knowledge", "post-quantum", "crypto"]
+categories = ["cryptography", "encoding"]
+
+[features]
+# The blake3-256 program digest. The digest rule is a build-time choice: the
+# `fips` feature replaces it with SHA2-256 and drops the blake3 dependency.
+default = ["dep:blake3"]
+# The SHA2-256 program digest replaces the blake3 default. A descriptor
+# pinned in one configuration rejects in the other, so a policy built in
+# one configuration verifies only in that configuration.
+fips = ["dep:sha2"]
+[dependencies]
+multi-trait = "1.1"
+# The canonical minimality errors of the shared varuint decoder surface as
+# typed variants; the same version multi-trait depends on, so the graph
+# gains no new compilation unit.
+unsigned-varint = "0.8"
+blake3 = { version = "1.8", optional = true }
+sha2 = { version = "0.11", optional = true }
+thiserror = { version = "2.0" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+multiple_crate_versions = { level = "allow", priority = 1 }
+
+# The blake3 dependency serves the digest under the default configuration
+# and is cfg'd out under `fips`; the dependency lint cannot see the cfg.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unsafe_code = "deny"

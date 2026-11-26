@@ -37,6 +37,11 @@
 //!   [`ScriptContext::kem_pop_codecs`], and
 //!   [`ScriptContext::scheme_suite_registry`]: the scheme-suite registry's
 //!   read surface.
+//! - The program-run pair [`ScriptContext::run_prover_program`] and
+//!   [`ScriptContext::run_verifier_program`] over the [`SuppliedValues`]
+//!   deposits, the [`ProverOutcome`] a prover run returns, and the
+//!   recorded squeeze [`ScriptContext::recorded_squeeze`] exposes: the
+//!   two-stage handoff of the program container's runs.
 //!
 //! ## The record guard
 //!
@@ -219,8 +224,12 @@
 
 use crate::declaration::Declaration;
 use crate::freshness;
+use crate::program::ChallengeSpec;
+use crate::registry::{OneTimeProperty, suite_for_proof_codec};
 use crate::role::Purpose;
 use crate::transcript::{DOMAIN, STEP_LABELS};
+use crate::update::UpdateContext;
+use crate::verifier::SignStateGuard;
 use crate::xeddsa::{SPECIALIZATION_LABELS, specialization_steps};
 use crate::{AttrId, Error, Multiproof, verifier};
 use multi_codec::Codec;
@@ -228,7 +237,11 @@ use multi_hash::{Builder as HashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
 use multi_sponge::Multisponge;
-use multi_util::CodecInfo;
+use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
+use multi_transcript::{
+    Instruction, MAX_ID_LEN, MAX_INSTRUCTIONS, MAX_VALUE_LEN, Program, ProgramRole,
+};
+use multi_util::{CodecInfo, Varbytes, Varuint};
 use std::collections::BTreeMap;
 use std::mem;
 
@@ -293,6 +306,51 @@ const HOST_REASON_UNDECLARED: &str = "the evidence matches no declared slot";
 
 /// the script reason of a declared slot whose entry carries no blob
 const HOST_REASON_EMPTY_SLOT: &str = "the declared evidence slot carries no blob";
+
+/// the script reason of a namespace whose bound run shape disagrees with
+/// the operation: a namespace under a program run serves no script
+/// operation, and a namespace under the named operations serves no program
+/// run
+const HOST_REASON_RUN_SHAPE: &str = "the namespace carries another run shape than the operation";
+
+/// the script reason of a data id the executor resolves to no value over
+/// the five value classes
+const HOST_REASON_NO_DATA: &str = "the executor resolves no value for the data id";
+
+/// the script reason of a verifier run whose re-derived absorb history does
+/// not pair with the sealed run state it opened: the absorb-equality
+/// enforcement of the two-stage handoff
+const HOST_REASON_ABSORB: &str =
+    "the run's absorb sequence does not pair with the sealed run state";
+
+/// the script reason of a prover program that carries no seal
+const HOST_REASON_NO_SEAL: &str = "the prover run seals no run state";
+
+/// the script reason of a run whose seal id names a state no prover run
+/// sealed
+const HOST_REASON_NO_SEAL_ID: &str = "no prover run sealed a run state under the seal id";
+
+/// the script reason of instructions after a program's seal
+const HOST_REASON_AFTER_SEAL: &str = "the sealed state carries no more instructions";
+
+/// the script reason of a program whose role disagrees with the run
+const HOST_REASON_SIDE: &str = "the program runs on the other side of the handoff";
+
+/// the script reason of a challenge spec or squeeze outside the caps
+const HOST_REASON_CHALLENGE_CAP: &str = "the challenge exceeds its host bound";
+
+/// the script reason of a pushed-value state outside its cap
+const HOST_REASON_PUSH_CAP: &str = "the pushed values exceed the run state's cap";
+
+/// the script reason of a check whose run carries no evidence container
+const HOST_REASON_NO_EVIDENCE: &str = "the run carries no evidence container";
+
+/// the script reason of a family id the evidence does not carry
+const HOST_REASON_FAMILY: &str = "the evidence carries another proof family";
+
+/// the script reason of material ids that do not bind the evidence's key
+/// material
+const HOST_REASON_MATERIAL: &str = "the family material does not bind the evidence's key material";
 
 /// the check result of a script-visible proof operation
 ///
@@ -359,11 +417,38 @@ enum TranscriptSlot {
     Sealed,
 }
 
+/// the run shape a namespace carries once it runs
+///
+/// A namespace under the named script operations carries the script shape,
+/// and a namespace under a program run carries the program shape. The two
+/// shapes serve disjoint operation sets: mixing shapes on one namespace
+/// fails closed, so a program run never interleaves the script surface's
+/// canonical re-trace and a script run never executes program instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunShape {
+    /// the named script operations run on the namespace
+    Script,
+    /// program runs execute on the namespace
+    Program,
+}
+
+/// one id-keyed value deposit of a run state
+///
+/// A deposit is one `(data id, value)` pair: the prover run pushes it with
+/// the `push` instruction under the id, and the verifier run resolves the
+/// same id against the deposits the opened sealed run state carried.
+type Deposit = (Vec<u8>, Vec<u8>);
+
 /// the paired-run state the named transcript operations maintain
 ///
 /// One run binds one namespace: the seal of the namespace pairs the
-/// prover's finish with the lock script's handoff, and the challenge slot
-/// carries the namespace's last squeeze for the `check-sig` cross-check.
+/// prover's finish with the lock script's handoff, and the challenge slots
+/// carry the namespace's last squeeze and its label for the `check-sig`
+/// cross-check and the program's `check-signature` pairing. The deposit
+/// lists carry the run state's pushed values: the prover run's `push`
+/// instructions fill [`ScriptRun::pushed`], the seal leaves with them, the
+/// open parses them into [`ScriptRun::deposited`], and the verifier run's
+/// data-id resolution reads them through the deposited class.
 struct ScriptRun {
     /// the namespace name the run's first transcript operation bound
     bound: Option<String>,
@@ -373,6 +458,14 @@ struct ScriptRun {
     seal: Option<Vec<u8>>,
     /// the last challenge the bound namespace derived
     challenge: Option<Vec<u8>>,
+    /// the label the last recorded squeeze derives under
+    challenge_label: Option<Vec<u8>>,
+    /// the run shape the namespace carries once an operation executes
+    shape: Option<RunShape>,
+    /// the values the prover run pushed, in push order
+    pushed: Vec<Deposit>,
+    /// the values the opened sealed run state deposited
+    deposited: Vec<Deposit>,
 }
 
 impl ScriptRun {
@@ -383,8 +476,141 @@ impl ScriptRun {
             state: TranscriptSlot::Sealed,
             seal: None,
             challenge: None,
+            challenge_label: None,
+            shape: None,
+            pushed: Vec::new(),
+            deposited: Vec::new(),
         }
     }
+
+    /// whether the namespace serves an operation of a run shape
+    ///
+    /// A script operation never runs once a program shape bound, and a
+    /// program run never runs once a script shape bound; an unshaped
+    /// namespace adopts the operation's shape.
+    fn shape_admits(&mut self, shape: RunShape) -> bool {
+        match self.shape {
+            None => {
+                self.shape = Some(shape);
+                true
+            }
+            Some(bound) => bound == shape,
+        }
+    }
+}
+
+/// the outcome of a prover program run
+///
+/// The sealed run state pairs with the run's namespace — the verifier run
+/// opens it under the namespace name as its seal id — and the challenge
+/// carries the bytes the run's challenge specification squeezed, the bytes
+/// the prover signs. A run whose program carries no challenge
+/// specification seals without a squeeze, and the challenge is `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProverOutcome {
+    /// the sealed run state the run recorded under its namespace
+    pub sealed: Vec<u8>,
+    /// the challenge bytes the run's challenge specification squeezed
+    pub challenge: Option<Vec<u8>>,
+}
+
+/// the caller's supplied byte material the executor resolves data ids
+/// against
+///
+/// The run context's fifth resolution class: byte material such as content
+/// hashes the run's caller supplies, keyed by the opaque data id the
+/// program carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SuppliedValues {
+    /// the supplied values, keyed by data id
+    values: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl SuppliedValues {
+    /// the empty supplied values
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// supply one value under one data id
+    pub fn insert(&mut self, id: Vec<u8>, value: Vec<u8>) {
+        self.values.insert(id, value);
+    }
+
+    /// the supplied value of one data id
+    #[must_use]
+    pub fn get(&self, id: &[u8]) -> Option<&[u8]> {
+        self.values.get(id).map(Vec::as_slice)
+    }
+}
+
+/// the trailing pushed-value frame of a sealed run state
+///
+/// The seal blob stays the checkpoint the named seal always carried, and
+/// the pushed values ride a trailing frame of varbytes-framed `(data id,
+/// value)` pairs behind it: a run state that pushed nothing frames
+/// nothing, which keeps the blob byte-identical with the named seal blob.
+fn frame_pushed(pushes: &[Deposit]) -> Vec<u8> {
+    let mut frame = Vec::new();
+    for (id, value) in pushes {
+        frame.extend_from_slice(&Varbytes::new(id.clone()).encode_into());
+        frame.extend_from_slice(&Varbytes::new(value.clone()).encode_into());
+    }
+    frame
+}
+
+/// the pushed values of one sealed run state's trailing frame
+///
+/// The frame parser fails closed: a varbytes pair that does not decode, an
+/// id above the data id cap, a value above the pushed-value cap, and a
+/// pair count above the instruction cap all reject the frame. The host
+/// opens only seals it framed itself, so a paired frame never fails the
+/// parse; the bound keeps the parse exact all the same.
+fn parse_pushed_frame(bytes: &[u8]) -> Result<Vec<Deposit>, ()> {
+    let mut pushes = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        if pushes.len() >= MAX_INSTRUCTIONS {
+            return Err(());
+        }
+        let (id, tail) = Varbytes::try_decode_from(rest).map_err(|_| ())?;
+        let (value, tail) = Varbytes::try_decode_from(tail).map_err(|_| ())?;
+        if id.len() > MAX_ID_LEN || value.len() > MAX_VALUE_LEN {
+            return Err(());
+        }
+        pushes.push((id.to_inner(), value.to_inner()));
+        rest = tail;
+    }
+    Ok(pushes)
+}
+
+/// the update record's position fields the executor resolves over
+///
+/// The id of a position field is the record field's name as UTF-8 octets:
+/// the link fields carry the canonical multihash encodings the record
+/// surface compares, the count and version fields carry the canonical
+/// varuint encodings, and the byte fields carry their record values. A
+/// name no record field carries serves no position resolution.
+fn resolve_position_field(position: &UpdateContext, id: &[u8]) -> Option<Vec<u8>> {
+    let name = std::str::from_utf8(id).ok()?;
+    let value = match name {
+        "subject" => position.subject.clone(),
+        "seqno" => Vec::from(Varuint(position.seqno)),
+        "prev-link" => Vec::from(&position.prev_link),
+        "lipmaa-link" => Vec::from(&position.lipmaa_link),
+        "log-genesis-link" => Vec::from(&position.log_genesis_link),
+        "entry-version" => Vec::from(Varuint(position.entry_version)),
+        "protocol-version" => Vec::from(Varuint(position.protocol_version)),
+        "published-key" => position.published_key.clone(),
+        "published-path" => position.published_path.as_bytes().to_vec(),
+        "log-vlad" => position.log_vlad.clone(),
+        "update-content" => position.update_content.clone(),
+        _ => return None,
+    };
+    Some(value)
 }
 
 /// the expected next step label of a trace position
@@ -567,6 +793,21 @@ impl ScriptContext {
         self.failure.take()
     }
 
+    /// the bound run's recorded squeeze
+    ///
+    /// The label and the bytes of the bound namespace's last squeeze: a
+    /// verifier run records every challenge instruction's squeeze there,
+    /// and a caller that runs a verifier program reads the recorded
+    /// challenge out after the run to hand it to the pipeline's family
+    /// verification.
+    #[must_use]
+    pub fn recorded_squeeze(&self) -> Option<(&[u8], &[u8])> {
+        Some((
+            self.run.challenge_label.as_deref()?,
+            self.run.challenge.as_deref()?,
+        ))
+    }
+
     /// record a non-check failure reason
     fn fail(&mut self, reason: String) -> bool {
         self.failure = Some(reason);
@@ -597,10 +838,7 @@ impl ScriptContext {
     /// composed values names the first differing field's reason, and the
     /// calling operation rejects before any check runs. A rejected guard
     /// consumes no check.
-    fn record_guard_mismatch(
-        &self,
-        position: &crate::update::UpdateContext,
-    ) -> Option<&'static str> {
+    fn record_guard_mismatch(&self, position: &UpdateContext) -> Option<&'static str> {
         if position.log_vlad != self.log_vlad {
             return Some(HOST_REASON_RECORD_VLAD);
         }
@@ -895,6 +1133,25 @@ impl ScriptContext {
             next: 0,
         };
         self.run.challenge = None;
+        self.run.challenge_label = None;
+        self.run.pushed.clear();
+        self.run.deposited.clear();
+    }
+
+    /// whether the namespace serves the named script operations
+    ///
+    /// The name-binding check runs first, then the run-shape check: a
+    /// namespace under a program run rejects the named operations, and an
+    /// unshaped namespace adopts the script shape. `false` carries the
+    /// failure reason the operation reports.
+    fn script_ops_admit(&mut self, name: &str) -> Result<(), String> {
+        if self.run.bound.as_deref() != Some(name) {
+            return Err(HOST_REASON_NOT_BOUND.to_string());
+        }
+        if !self.run.shape_admits(RunShape::Script) {
+            return Err(HOST_REASON_RUN_SHAPE.to_string());
+        }
+        Ok(())
     }
 
     /// absorb one labeled step into the run's transcript namespace
@@ -912,8 +1169,8 @@ impl ScriptContext {
         if label.len() > LABEL_CAP || data.len() > SCRIPT_ABSORB_CAP {
             return VerifyResult::Invalid("the script absorb exceeds its host bound".to_string());
         }
-        if self.run.bound.as_deref() != Some(name) {
-            return VerifyResult::Invalid(HOST_REASON_NOT_BOUND.to_string());
+        if let Err(reason) = self.script_ops_admit(name) {
+            return VerifyResult::Invalid(reason);
         }
         let TranscriptSlot::Live { transcript, next } = &mut self.run.state else {
             return VerifyResult::Invalid("the sealed state does not absorb".to_string());
@@ -949,7 +1206,7 @@ impl ScriptContext {
         if label.len() > LABEL_CAP || out_len == 0 || out_len > SCRIPT_CHALLENGE_CAP {
             return Vec::new();
         }
-        if self.run.bound.as_deref() != Some(name) {
+        if self.script_ops_admit(name).is_err() {
             return Vec::new();
         }
         let TranscriptSlot::Live { transcript, .. } = &mut self.run.state else {
@@ -960,6 +1217,7 @@ impl ScriptContext {
             return Vec::new();
         }
         self.run.challenge = Some(out.clone());
+        self.run.challenge_label = Some(label.to_vec());
         out
     }
 
@@ -976,7 +1234,7 @@ impl ScriptContext {
     /// and the lock script opens.
     #[must_use]
     pub fn transcript_seal(&mut self, name: &str) -> Vec<u8> {
-        if self.run.bound.as_deref() != Some(name) {
+        if self.script_ops_admit(name).is_err() {
             return Vec::new();
         }
         // replacing the slot with the sealed state consumes the live
@@ -991,9 +1249,15 @@ impl ScriptContext {
         let Ok(checkpoint) = sealed.checkpoint(Codec::Blake3) else {
             return Vec::new();
         };
-        let blob = Vec::from(checkpoint);
+        let mut blob = Vec::from(checkpoint);
+        // the seal leaves with the pushed values: a run state that pushed
+        // nothing frames nothing behind the checkpoint, so the seal blob
+        // stays the exact bytes the named seal always carried
+        blob.extend_from_slice(&frame_pushed(&self.run.pushed));
+        self.run.pushed.clear();
         self.run.seal = Some(blob.clone());
         self.run.challenge = None;
+        self.run.challenge_label = None;
         blob
     }
 
@@ -1011,13 +1275,20 @@ impl ScriptContext {
     /// Carries a short ASCII reason: no bound namespace, or a sealed blob
     /// that does not pair with the namespace's recorded seal.
     pub fn transcript_open(&mut self, name: &str, sealed: &[u8]) -> Result<(), String> {
-        if self.run.bound.as_deref() != Some(name) {
-            return Err(HOST_REASON_NOT_BOUND.to_string());
-        }
+        self.script_ops_admit(name)?;
         match self.run.seal.as_deref() {
             Some(recorded) if recorded == sealed => {
+                // the recorded seal's trailing frame is the pushed values
+                // the deposit carried; the host frames every seal itself, so
+                // the frame of a paired seal never fails to parse
+                let (_, rest) = Multihash::try_decode_from(sealed)
+                    .map_err(|_| HOST_REASON_UNPAIRED.to_string())?;
+                let pushes =
+                    parse_pushed_frame(rest).map_err(|()| HOST_REASON_UNPAIRED.to_string())?;
                 self.run.seal = None;
                 self.run.challenge = None;
+                self.run.challenge_label = None;
+                self.run.deposited = pushes;
                 self.run.state = TranscriptSlot::Live {
                     transcript: Box::new(Multisponge::new(DOMAIN)),
                     next: 0,
@@ -1056,11 +1327,7 @@ impl ScriptContext {
     /// host-supplied position: the same gate the native verifier's entry
     /// runs before any binding step. The binding checks are the operations
     /// that follow, and no single verify call includes them.
-    pub fn evidence_validate(
-        &self,
-        evidence: &[u8],
-        position: &crate::update::UpdateContext,
-    ) -> VerifyResult {
+    pub fn evidence_validate(&self, evidence: &[u8], position: &UpdateContext) -> VerifyResult {
         if let Some(reason) = self.record_guard_mismatch(position) {
             return VerifyResult::Invalid(reason.to_string());
         }
@@ -1113,7 +1380,7 @@ impl ScriptContext {
     pub fn evidence_check_freshness(
         &self,
         evidence: &[u8],
-        position: &crate::update::UpdateContext,
+        position: &UpdateContext,
     ) -> VerifyResult {
         if let Some(reason) = self.record_guard_mismatch(position) {
             return VerifyResult::Invalid(reason.to_string());
@@ -1134,11 +1401,7 @@ impl ScriptContext {
     /// record's subject, every carried position attribute against its
     /// record value, and the context attribute against the key path when
     /// the evidence carries it.
-    pub fn evidence_check_path(
-        &self,
-        evidence: &[u8],
-        position: &crate::update::UpdateContext,
-    ) -> VerifyResult {
+    pub fn evidence_check_path(&self, evidence: &[u8], position: &UpdateContext) -> VerifyResult {
         if let Some(reason) = self.record_guard_mismatch(position) {
             return VerifyResult::Invalid(reason.to_string());
         }
@@ -1156,11 +1419,7 @@ impl ScriptContext {
     /// record's pending entry publishes: the authorization kind passes
     /// without a published-key binding, and the proof-of-possession kind
     /// must carry the published key and its codec.
-    pub fn evidence_check_key(
-        &self,
-        evidence: &[u8],
-        position: &crate::update::UpdateContext,
-    ) -> VerifyResult {
+    pub fn evidence_check_key(&self, evidence: &[u8], position: &UpdateContext) -> VerifyResult {
         if let Some(reason) = self.record_guard_mismatch(position) {
             return VerifyResult::Invalid(reason.to_string());
         }
@@ -1184,7 +1443,7 @@ impl ScriptContext {
     pub fn check_sig(
         &self,
         evidence: &[u8],
-        position: &crate::update::UpdateContext,
+        position: &UpdateContext,
         challenge: &[u8],
     ) -> VerifyResult {
         if let Some(reason) = self.record_guard_mismatch(position) {
@@ -1237,11 +1496,7 @@ impl ScriptContext {
     /// call order that produces the count is fixed content the host need
     /// not re-derive: the host holds no cursor over the declaration, and
     /// the count is the only state the runs' checks leave.
-    pub fn check_evidence(
-        &mut self,
-        evidence: &[u8],
-        position: &crate::update::UpdateContext,
-    ) -> VerifyResult {
+    pub fn check_evidence(&mut self, evidence: &[u8], position: &UpdateContext) -> VerifyResult {
         // the record guard runs before any check: a script-supplied record
         // whose host-owned values differ rejects and consumes no check
         if let Some(reason) = self.record_guard_mismatch(position) {
@@ -1279,20 +1534,697 @@ impl ScriptContext {
         // `sign-message` derivation produces with the run namespace state:
         // the same pairing rule `check_sig` enforces for a caller-derived
         // challenge, re-derived here from the decoded container
-        let paired = match crate::transcript::statement_transcript(&multiproof) {
-            Ok(mut state) => match verifier::sign_message_challenge(&multiproof, &mut state) {
+        if self.challenge_pairs(&multiproof) {
+            self.evidence_check_succeed()
+        } else {
+            self.evidence_check_fail(HOST_REASON_CHALLENGE.to_string())
+        }
+    }
+
+    /// whether the run namespace's recorded squeeze pairs with the
+    /// evidence's own `sign-message` derivation
+    ///
+    /// The verdict rule the declared-slot evidence check serves: the
+    /// challenge the evidence's own derivation produces over the canonical
+    /// statement history must equal the namespace's last recorded squeeze,
+    /// so a namespace state the evidence's signed challenge does not pair
+    /// rejects. A derivation failure is a pairing failure: the evidence
+    /// carries no challenge that can pair.
+    fn challenge_pairs(&self, multiproof: &Multiproof) -> bool {
+        match crate::transcript::statement_transcript(multiproof) {
+            Ok(mut state) => match verifier::sign_message_challenge(multiproof, &mut state) {
                 Ok(challenge) => self.run.challenge.as_deref() == Some(challenge.as_slice()),
                 Err(_) => false,
             },
             // a derivation failure is a pairing failure: the evidence
             // carries no challenge that can pair
             Err(_) => false,
-        };
-        if paired {
-            self.evidence_check_succeed()
-        } else {
-            self.evidence_check_fail(HOST_REASON_CHALLENGE.to_string())
         }
+    }
+
+    /// bind a namespace for a program run
+    ///
+    /// The binding rule of the named operations with one difference: a
+    /// re-bind of the already bound name keeps the run state the namespace
+    /// carries, because the verifier run of a two-stage handoff opens the
+    /// seal the prover run of the same namespace recorded. The kept state
+    /// includes the deposited values of the older run's handoff, so a
+    /// later stage resolves the deposits the earlier stage pushed. A fresh
+    /// bind opens a live transcript over the domain and clears the pushed and
+    /// deposited values of any older run. The shape of the namespace adopts
+    /// the program shape on the first operation, and a namespace under the
+    /// script shape rejects.
+    fn bind_program_namespace(&mut self, name: &str) -> Result<(), String> {
+        if name.len() > TRANSCRIPT_NAME_CAP {
+            return Err(format!(
+                "the namespace name exceeds its cap of {TRANSCRIPT_NAME_CAP}"
+            ));
+        }
+        match self.run.bound.as_deref() {
+            None => {
+                self.run.bound = Some(name.to_string());
+                self.run.pushed.clear();
+                self.run.deposited.clear();
+                self.run.challenge = None;
+                self.run.challenge_label = None;
+                self.run.state = TranscriptSlot::Live {
+                    transcript: Box::new(Multisponge::new(DOMAIN)),
+                    next: 0,
+                };
+            }
+            Some(bound) if bound == name => {}
+            Some(_) => return Err(HOST_REASON_NOT_BOUND.to_string()),
+        }
+        if !self.run.shape_admits(RunShape::Program) {
+            return Err(HOST_REASON_RUN_SHAPE.to_string());
+        }
+        Ok(())
+    }
+
+    /// resolve one data id over the run context's resolution classes, in
+    /// fail-closed class order
+    ///
+    /// The resolution classes of the statement protocol, in class order:
+    /// the canonical statement classes first — the attribute values, the
+    /// derivation constants, the proof-codec and role octets, the canonical
+    /// attribute remainder, the statement framing, and the XEdDSA
+    /// specialization steps, all served over the evidence container alone —
+    /// then the update record's position fields, the key-value paths under
+    /// the branch prefix, the caller's supplied bytes, and the deposited
+    /// run values the opened sealed run state carried. An id no class
+    /// serves rejects the absorb.
+    ///
+    /// The canonical class serves no caller material: an id it does not
+    /// serve falls through to the caller classes, and the checkpoint
+    /// pairing of the two-stage handoff pins the executed sequence against
+    /// the sealed one regardless of the class the values came from.
+    fn resolve_data_id(
+        &self,
+        id: &[u8],
+        evidence: Option<&Multiproof>,
+        position: Option<&UpdateContext>,
+        supplied: &SuppliedValues,
+    ) -> Result<Vec<u8>, String> {
+        // the canonical statement classes over the evidence container; a
+        // resolution error is the canonical class serving no value, which
+        // falls through to the caller classes
+        if let Some(multiproof) = evidence
+            && let Ok(value) = crate::program::resolve(multiproof, id)
+        {
+            return Ok(value);
+        }
+        // the update record's position fields
+        if let Some(value) = position.and_then(|position| resolve_position_field(position, id)) {
+            return Ok(value);
+        }
+        // the key-value paths under the branch prefix
+        if let Ok(key) = std::str::from_utf8(id) {
+            let prefixed = format!("{}{key}", self.context_path);
+            for pairs in [&self.current, &self.proposed] {
+                if let Some(value) = pairs.get(&prefixed) {
+                    return Ok(value.payload().to_vec());
+                }
+            }
+        }
+        // the caller's supplied bytes
+        if let Some(value) = supplied.get(id) {
+            return Ok(value.to_vec());
+        }
+        // the deposited run values, first deposit wins
+        if let Some((_, value)) = self.run.deposited.iter().find(|(pushed, _)| pushed == id) {
+            return Ok(value.clone());
+        }
+        Err(HOST_REASON_NO_DATA.to_string())
+    }
+
+    /// run a prover program against the run's resolvers
+    ///
+    /// The run absorbs under its program order — no canonical order gate,
+    /// the program is the order — deposits the pushed values under their
+    /// ids, and seals. The challenge specification's squeeze records before
+    /// the seal, so the seal's checkpoint commits the squeezed state: the
+    /// squeezed bytes are the challenge the prover signs, and they leave
+    /// with the outcome. The seal ends the absorbable run state; an
+    /// instruction after the seal, and a program that carries no seal,
+    /// reject. The sealed blob pairs with the bound namespace, and the
+    /// verifier run opens it under the namespace name as its seal id; the
+    /// pushed values ride a trailing frame behind the seal's checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Carries a short ASCII reason: a namespace or shape the run cannot
+    /// bind, a program of the other role, a data id the executor resolves
+    /// to no value, a value or squeeze outside its host bound, instructions
+    /// after the seal, and a program that seals no run state.
+    pub fn run_prover_program(
+        &mut self,
+        name: &str,
+        program: &Program,
+        evidence: Option<&Multiproof>,
+        position: Option<&UpdateContext>,
+        supplied: &SuppliedValues,
+        challenge: Option<&ChallengeSpec>,
+    ) -> Result<ProverOutcome, String> {
+        if program.role() != ProgramRole::Prover {
+            return Err(HOST_REASON_SIDE.to_string());
+        }
+        self.bind_program_namespace(name)?;
+        let mut sealed: Option<Vec<u8>> = None;
+        let mut squeezed: Option<Vec<u8>> = None;
+        for instruction in program.instructions() {
+            if sealed.is_some() {
+                return Err(HOST_REASON_AFTER_SEAL.to_string());
+            }
+            match instruction {
+                Instruction::Absorb { data_id } => {
+                    let value = self.resolve_data_id(data_id, evidence, position, supplied)?;
+                    self.absorb_run_value(data_id, &value)?;
+                }
+                Instruction::Push { data_id } => {
+                    let value = self.resolve_data_id(data_id, evidence, position, supplied)?;
+                    if value.len() > SCRIPT_ABSORB_CAP {
+                        return Err("the script absorb exceeds its host bound".to_string());
+                    }
+                    if self.run.pushed.len() >= MAX_INSTRUCTIONS {
+                        return Err(HOST_REASON_PUSH_CAP.to_string());
+                    }
+                    self.run.pushed.push((data_id.clone(), value));
+                }
+                Instruction::Seal => {
+                    if let Some(spec) = challenge {
+                        squeezed = Some(self.squeeze_run_challenge(&spec.label, spec.out_len)?);
+                    }
+                    sealed = Some(self.seal_run_state()?);
+                }
+                // every verifier-side instruction is prover-forbidden
+                _ => return Err(HOST_REASON_SIDE.to_string()),
+            }
+        }
+        let Some(sealed) = sealed else {
+            return Err(HOST_REASON_NO_SEAL.to_string());
+        };
+        Ok(ProverOutcome {
+            sealed,
+            challenge: squeezed,
+        })
+    }
+
+    /// absorb one resolved value under one label over the live transcript
+    ///
+    /// The value cap of the absorb instruction applies, save for the two
+    /// canonical framings the container cap rules exempt, and the live
+    /// slot bound checks before the append. The program run carries no
+    /// canonical order gate: the program is the order, and the checkpoint
+    /// pairing of the two-stage handoff pins the sequence.
+    fn absorb_run_value(&mut self, label: &[u8], value: &[u8]) -> Result<(), String> {
+        let framing = crate::program::RUN_VALUE_CAP_EXEMPT.contains(&label);
+        if value.len() > SCRIPT_ABSORB_CAP && !framing {
+            return Err("the script absorb exceeds its host bound".to_string());
+        }
+        let TranscriptSlot::Live { transcript, .. } = &mut self.run.state else {
+            return Err("the sealed state does not absorb".to_string());
+        };
+        transcript.append_label(label, value);
+        Ok(())
+    }
+
+    /// squeeze one challenge over the live transcript and record it
+    ///
+    /// The label and squeeze caps of the challenge operation apply, and the
+    /// squeeze records as the namespace's last one, so the run's signature
+    /// checks pair against it.
+    fn squeeze_run_challenge(&mut self, label: &[u8], out_len: usize) -> Result<Vec<u8>, String> {
+        if label.len() > LABEL_CAP || out_len == 0 || out_len > SCRIPT_CHALLENGE_CAP as usize {
+            return Err(HOST_REASON_CHALLENGE_CAP.to_string());
+        }
+        let TranscriptSlot::Live { transcript, .. } = &mut self.run.state else {
+            return Err("the sealed state does not squeeze".to_string());
+        };
+        let mut out = vec![0u8; out_len];
+        // The sponge's own output cap sits above the host's out-length
+        // cap, so this branch is unreachable at the host bounds; it stays
+        // as the mapped defense for a cap change on either side.
+        if transcript.challenge_bytes(label, &mut out).is_err() {
+            return Err(HOST_REASON_CHALLENGE_CAP.to_string());
+        }
+        self.run.challenge = Some(out.clone());
+        self.run.challenge_label = Some(label.to_vec());
+        Ok(out)
+    }
+
+    /// seal the live run state and record the blob under the namespace
+    ///
+    /// The sealed checkpoint commits the absorbed state, and the pushed
+    /// values ride the trailing frame behind it, so the blob a run state
+    /// that pushed nothing carries is the exact bytes the named seal always
+    /// carried. The record leaves under the namespace for the paired open.
+    fn seal_run_state(&mut self) -> Result<Vec<u8>, String> {
+        let replaced = mem::replace(&mut self.run.state, TranscriptSlot::Sealed);
+        let TranscriptSlot::Live { transcript, .. } = replaced else {
+            return Err("the sealed state does not seal".to_string());
+        };
+        let Ok(checkpoint) = transcript.seal().checkpoint(Codec::Blake3) else {
+            return Err("the seal checkpoint does not build".to_string());
+        };
+        let mut blob = Vec::from(checkpoint);
+        blob.extend_from_slice(&frame_pushed(&self.run.pushed));
+        self.run.pushed.clear();
+        self.run.seal = Some(blob.clone());
+        self.run.challenge = None;
+        self.run.challenge_label = None;
+        Ok(blob)
+    }
+
+    /// run a verifier program against the run's resolvers
+    ///
+    /// The run opens the sealed run state under its seal id — the bound
+    /// namespace name, the id the paired prover run sealed under — before
+    /// it absorbs its own list, absorbs under its program order, squeezes
+    /// the challenges it names, and executes the check instructions. The
+    /// checks apply the record guard first and the run keeps executing
+    /// after a failed check; a failed check consumes one from the run's
+    /// check count where the declared-slot rule consumes, and the run's
+    /// first check failure is its rejection reason, which the success
+    /// return carries nothing of.
+    ///
+    /// After its last instruction the run pairs its re-derived absorb
+    /// history against the sealed run state it opened: the run computes the
+    /// blake3 checkpoint of its own sponge state and demands equality with
+    /// the checkpoint the prover run sealed, which is the absorb-equality
+    /// enforcement of the two-stage handoff. A run that absorbed a sequence
+    /// the prover run did not absorb — a prover-chosen sequence, caller
+    /// material that diverges from the evidence — derives a checkpoint no
+    /// sealed state pairs, and rejects.
+    ///
+    /// # Errors
+    ///
+    /// Carries a short ASCII reason: a namespace or shape the run cannot
+    /// bind, a program of the other role, a seal id no prover state sealed,
+    /// a data id the executor resolves to no value, a squeeze outside its
+    /// host bound, any failing check's reason, and the absorb-equality
+    /// rejection.
+    pub fn run_verifier_program(
+        &mut self,
+        name: &str,
+        program: &Program,
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+        supplied: &SuppliedValues,
+        guard: Option<&mut SignStateGuard>,
+    ) -> Result<(), String> {
+        if program.role() != ProgramRole::Verifier {
+            return Err(HOST_REASON_SIDE.to_string());
+        }
+        self.bind_program_namespace(name)?;
+        let mut guard = guard;
+        let mut opened: Option<Vec<u8>> = None;
+        let mut failed: Option<String> = None;
+        for instruction in program.instructions() {
+            match instruction {
+                Instruction::Open { seal_id } => {
+                    // the seal id names the bound namespace the paired
+                    // prover run sealed under; an unsealed id fails closed
+                    if seal_id.as_slice() != name.as_bytes() || self.run.seal.is_none() {
+                        return Err(HOST_REASON_NO_SEAL_ID.to_string());
+                    }
+                    opened = Some(self.open_run_state()?);
+                }
+                Instruction::Absorb { data_id } => {
+                    let value =
+                        self.resolve_data_id(data_id, evidence, Some(position), supplied)?;
+                    self.absorb_run_value(data_id, &value)?;
+                }
+                Instruction::Challenge { label, out_len } => {
+                    self.squeeze_run_challenge(label, *out_len)?;
+                }
+                Instruction::CheckFreshness => {
+                    if let Err(reason) = self.run_check_freshness(evidence, position) {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                Instruction::CheckPath => {
+                    if let Err(reason) = self.run_check_path(evidence, position) {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                Instruction::CheckKey => {
+                    if let Err(reason) = self.run_check_key(evidence, position) {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                Instruction::CheckSignature { key_id, label } => {
+                    if let Err(reason) = self.run_check_signature(
+                        key_id, label, evidence, position, supplied, &mut guard,
+                    ) {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                Instruction::CheckEvidence { slot_id } => {
+                    if let Err(reason) =
+                        self.run_check_evidence(slot_id, evidence, position, &mut guard)
+                    {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                Instruction::VerifyFamily {
+                    family_id,
+                    material_ids,
+                } => {
+                    if let Err(reason) = self.run_verify_family(
+                        *family_id,
+                        material_ids,
+                        evidence,
+                        position,
+                        supplied,
+                        &mut guard,
+                    ) {
+                        failed.get_or_insert(reason);
+                    }
+                }
+                // every prover-side instruction is verifier-forbidden
+                _ => return Err(HOST_REASON_SIDE.to_string()),
+            }
+        }
+        // the opened run pairs its re-derived history against the opened
+        // sealed state: one absorb history derives one checkpoint, so an
+        // executed sequence the prover run did not absorb rejects here
+        if let Some(expected) = opened {
+            let TranscriptSlot::Live { transcript, .. } = &mut self.run.state else {
+                return Err(HOST_REASON_ABSORB.to_string());
+            };
+            let Ok(live) = transcript.checkpoint(Codec::Blake3) else {
+                return Err(HOST_REASON_ABSORB.to_string());
+            };
+            if Vec::from(&live) != expected {
+                return Err(HOST_REASON_ABSORB.to_string());
+            }
+        }
+        match failed {
+            None => Ok(()),
+            Some(reason) => Err(reason),
+        }
+    }
+
+    /// open the recorded seal of the namespace and return its checkpoint
+    ///
+    /// The recorded seal's trailing frame is the pushed values the deposit
+    /// carried: the open parses the frame into the deposited values, resets
+    /// the namespace to a fresh live transcript over the domain, and leaves
+    /// the checkpoint bytes for the run's absorb-equality pairing. The host
+    /// opens only seals it framed itself, so a paired seal's frame never
+    /// fails to parse; the parse fails closed all the same.
+    fn open_run_state(&mut self) -> Result<Vec<u8>, String> {
+        let Some(recorded) = self.run.seal.take() else {
+            return Err(HOST_REASON_NO_SEAL_ID.to_string());
+        };
+        let (_, rest) = Multihash::try_decode_from(recorded.as_slice())
+            .map_err(|_| HOST_REASON_UNPAIRED.to_string())?;
+        let pushes = parse_pushed_frame(rest).map_err(|()| HOST_REASON_UNPAIRED.to_string())?;
+        let checkpoint = recorded[..recorded.len() - rest.len()].to_vec();
+        self.run.deposited = pushes;
+        self.run.challenge = None;
+        self.run.challenge_label = None;
+        self.run.state = TranscriptSlot::Live {
+            transcript: Box::new(Multisponge::new(DOMAIN)),
+            next: 0,
+        };
+        Ok(checkpoint)
+    }
+
+    /// the freshness check of a program run
+    ///
+    /// The check pairs with [`ScriptContext::evidence_check_freshness`] over
+    /// the already decoded container: the record guard runs first, and a
+    /// run that carries no evidence container, or one whose freshness
+    /// attribute diverges from the position-derived digest, fails.
+    fn run_check_freshness(
+        &self,
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            return Err(HOST_REASON_NO_EVIDENCE.to_string());
+        };
+        match VerifyResult::of(freshness::check_freshness(multiproof, &position.position())) {
+            VerifyResult::Valid => Ok(()),
+            VerifyResult::Invalid(reason) => Err(reason),
+        }
+    }
+
+    /// the path-binding check of a program run
+    ///
+    /// The check pairs with [`ScriptContext::evidence_check_path`] over the
+    /// already decoded container: the record guard runs first, and a run
+    /// that carries no evidence container whose claims the position's key
+    /// path binds fails.
+    fn run_check_path(
+        &self,
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            return Err(HOST_REASON_NO_EVIDENCE.to_string());
+        };
+        match VerifyResult::of(crate::update::check_path(multiproof, position)) {
+            VerifyResult::Valid => Ok(()),
+            VerifyResult::Invalid(reason) => Err(reason),
+        }
+    }
+
+    /// the key-binding check of a program run
+    ///
+    /// The check pairs with [`ScriptContext::evidence_check_key`] over the
+    /// already decoded container: the record guard runs first, and a run
+    /// that carries no evidence container whose claims the position's
+    /// published key binds fails.
+    fn run_check_key(
+        &self,
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            return Err(HOST_REASON_NO_EVIDENCE.to_string());
+        };
+        match VerifyResult::of(crate::update::check_key(multiproof, position)) {
+            VerifyResult::Valid => Ok(()),
+            VerifyResult::Invalid(reason) => Err(reason),
+        }
+    }
+
+    /// the signature check of a program run
+    ///
+    /// The check pairs with [`ScriptContext::check_sig`] and resolves its
+    /// key over the run context instead of the key-value paths: the record
+    /// guard runs first, the named label must name the run's last recorded
+    /// squeeze and the squeeze must be a 32-byte challenge — the pairing
+    /// rule `check_sig` keeps — and the key the named key id resolves to
+    /// must bind the evidence's canonical public-key attribute. The family
+    /// proof then verifies over the paired challenge.
+    fn run_check_signature(
+        &self,
+        key_id: &[u8],
+        label: &[u8],
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+        supplied: &SuppliedValues,
+        guard: &mut Option<&mut SignStateGuard>,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        let Some(challenge) = self.run.challenge.clone() else {
+            return Err(HOST_REASON_CHALLENGE.to_string());
+        };
+        if self.run.challenge_label.as_deref() != Some(label) || challenge.len() != 32 {
+            return Err(HOST_REASON_CHALLENGE.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            return Err(HOST_REASON_NO_EVIDENCE.to_string());
+        };
+        let key = self.resolve_data_id(key_id, Some(multiproof), Some(position), supplied)?;
+        if multiproof
+            .attributes
+            .get(&AttrId::PublicKey)
+            .map(Vec::as_slice)
+            != Some(key.as_slice())
+        {
+            return Err(HOST_REASON_MATERIAL.to_string());
+        }
+        let mut native = [0u8; 32];
+        native.copy_from_slice(&challenge);
+        match VerifyResult::of(verifier::verify_proof(
+            multiproof,
+            &native,
+            guard.as_deref_mut(),
+        )) {
+            VerifyResult::Valid => Ok(()),
+            VerifyResult::Invalid(reason) => Err(reason),
+        }
+    }
+
+    /// the declared-slot evidence check of a program run
+    ///
+    /// The check pairs with [`ScriptContext::check_evidence`] over the
+    /// already decoded container, with the slot id addressing one slot of
+    /// the run's declaration by its declaration-order index in canonical
+    /// varuint form where the script surface carries the feed order. The
+    /// fail-closed semantics keep their shape:
+    ///
+    /// - a declaration that declares none makes the check undeclared;
+    /// - a run that carries no evidence container is the declared slot
+    ///   whose entry carries no blob: a failed check, which consumes one
+    ///   from the run's check count;
+    /// - a slot id that does not decode as one canonical varuint index, and
+    ///   an index past the declared slots, are undeclared and consume no
+    ///   count, and so is an addressed slot that admits no codec class the
+    ///   evidence's proof codec resolves to;
+    /// - an admitted slot rides the native pipeline under the run's guard,
+    ///   and the verdict rule pairs the challenge the evidence's own
+    ///   derivation produces with the run's recorded squeeze. A pipeline
+    ///   failure and a pairing failure are both a false verdict, which
+    ///   consumes one from the count; a backed verdict consumes nothing.
+    fn run_check_evidence(
+        &mut self,
+        slot_id: &[u8],
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+        guard: &mut Option<&mut SignStateGuard>,
+    ) -> Result<(), String> {
+        // the record guard runs before any check: a rejected guard consumes
+        // no check
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        // no declared slots make the check undeclared; the declared slot
+        // whose entry carries no blob is a failed check, and it consumes one
+        if self.declaration.is_empty() {
+            return Err(HOST_REASON_UNDECLARED.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            let verdict = self.evidence_check_fail(HOST_REASON_EMPTY_SLOT.to_string());
+            return match verdict {
+                VerifyResult::Valid => Ok(()),
+                VerifyResult::Invalid(reason) => Err(reason),
+            };
+        };
+        // the slot id addresses a declaration slot by its canonical varuint
+        // index; another form, and an index past the slots, are undeclared
+        let index = match Varuint::<usize>::try_decode_from(slot_id) {
+            Ok((index, [])) => *index,
+            _ => return Err(HOST_REASON_UNDECLARED.to_string()),
+        };
+        let slots = self.declaration.slots();
+        if index >= slots.len() {
+            return Err(HOST_REASON_UNDECLARED.to_string());
+        }
+        // the addressed slot must admit the run's evidence over the same
+        // classification the first-admitting match applies
+        let admitted = suite_for_proof_codec(multiproof.codec()).is_some_and(|row| {
+            slots[index].admits(
+                multiproof.purpose().id(),
+                row.class,
+                row.one_time == OneTimeProperty::OneTime,
+            )
+        });
+        if !admitted {
+            return Err(HOST_REASON_UNDECLARED.to_string());
+        }
+        // the pipeline under the run's guard, then the verdict rule's
+        // pairing of the recorded squeeze against the evidence derivation
+        if let Err(error) = verifier::verify_evidence(multiproof, position, guard.as_deref_mut()) {
+            let verdict = self.evidence_check_fail(error.to_string());
+            return match verdict {
+                VerifyResult::Valid => Ok(()),
+                VerifyResult::Invalid(reason) => Err(reason),
+            };
+        }
+        if self.challenge_pairs(multiproof) {
+            match self.evidence_check_succeed() {
+                VerifyResult::Valid => Ok(()),
+                VerifyResult::Invalid(reason) => Err(reason),
+            }
+        } else {
+            let verdict = self.evidence_check_fail(HOST_REASON_CHALLENGE.to_string());
+            match verdict {
+                VerifyResult::Valid => Ok(()),
+                VerifyResult::Invalid(reason) => Err(reason),
+            }
+        }
+    }
+
+    /// the family verification of a program run
+    ///
+    /// The family id names the proof family the evidence container must
+    /// carry, and a material ids field other than the empty must resolve to
+    /// the evidence's canonical key material. The family proof verifies
+    /// over the run's recorded squeeze, whose pairing rule the signature
+    /// check keeps: a recorded 32-byte squeeze under the check's rules. A
+    /// family whose rule engine the build carries verifies, and a family
+    /// without an active engine reports the family rule error the native
+    /// dispatch carries.
+    fn run_verify_family(
+        &self,
+        family_id: u64,
+        material_ids: &[u8],
+        evidence: Option<&Multiproof>,
+        position: &UpdateContext,
+        supplied: &SuppliedValues,
+        guard: &mut Option<&mut SignStateGuard>,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.record_guard_mismatch(position) {
+            return Err(reason.to_string());
+        }
+        let Some(multiproof) = evidence else {
+            return Err(HOST_REASON_NO_EVIDENCE.to_string());
+        };
+        if family_id != multiproof.family().id() {
+            return Err(HOST_REASON_FAMILY.to_string());
+        }
+        if !material_ids.is_empty() {
+            let material =
+                self.resolve_data_id(material_ids, Some(multiproof), Some(position), supplied)?;
+            if multiproof
+                .attributes
+                .get(&AttrId::PublicKey)
+                .map(Vec::as_slice)
+                != Some(material.as_slice())
+            {
+                return Err(HOST_REASON_MATERIAL.to_string());
+            }
+        }
+        // the family proof verifies over the run's recorded squeeze
+        let Some(challenge) = self.run.challenge.clone() else {
+            return Err(HOST_REASON_CHALLENGE.to_string());
+        };
+        if challenge.len() != 32 {
+            return Err(HOST_REASON_CHALLENGE.to_string());
+        }
+        let mut native = [0u8; 32];
+        native.copy_from_slice(&challenge);
+        match VerifyResult::of(verifier::verify_proof(
+            multiproof,
+            &native,
+            guard.as_deref_mut(),
+        )) {
+            VerifyResult::Valid => Ok(()),
+            VerifyResult::Invalid(reason) => Err(reason),
+        }
+    }
+
+    /// the number of check operations the run consumed from the check
+    /// count, the declared check position the winner rules compare
+    #[must_use]
+    pub fn failed_checks(&self) -> usize {
+        self.checks
     }
 
     // -- the registry operations ------------------------------------------
@@ -1347,7 +2279,7 @@ impl ScriptContext {
 /// the statement gate the script surface runs before the binding steps: the
 /// freshness gate the uniform pipeline's own verification entries run, over
 /// an evidence the script surface decodes itself
-fn gate(evidence: &[u8], position: &crate::update::UpdateContext) -> Result<(), Error> {
+fn gate(evidence: &[u8], position: &UpdateContext) -> Result<(), Error> {
     let multiproof = Multiproof::try_from(evidence)?;
     verifier::freshness_gate(&multiproof, &position.position())
 }
@@ -1536,6 +2468,35 @@ mod tests {
             "ml-dsa-65-v1",
             update.published_path.as_bytes(),
             &position(),
+        )
+        .unwrap();
+        (Vec::from(pop.proof), update)
+    }
+
+    /// a fresh key-publication evidence with one oversized content
+    /// attribute and its update record
+    fn publication_with_content(content: &[u8]) -> (Vec<u8>, crate::update::UpdateContext) {
+        let (secret, public) = ml_dsa_65_keypair();
+        let update = crate::update::UpdateContext {
+            subject: b"host-subject".to_vec(),
+            seqno: 42,
+            prev_link: null_link(),
+            lipmaa_link: null_link(),
+            log_genesis_link: null_link(),
+            entry_version: 1,
+            protocol_version: 1,
+            published_key: Vec::from(public.clone()),
+            published_path: "unit/published-path".to_string(),
+            log_vlad: HOST_LOG_VLAD.to_vec(),
+            update_content: content.to_vec(),
+        };
+        let mut position = position();
+        position.update_content = update.update_content.clone();
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
         )
         .unwrap();
         (Vec::from(pop.proof), update)
@@ -2445,5 +3406,641 @@ mod tests {
             host.evidence_decode(&Vec::from(statement)),
             Ok(Purpose::SiteLocal(crate::SITE_LOCAL_BASE))
         );
+    }
+
+    /// one absorb id list over the canonical default program
+    fn canonical_absorb_ids() -> Vec<Vec<u8>> {
+        crate::program::absorb_ids(&crate::program::default_program())
+    }
+
+    /// the absorb instructions over one id list
+    fn absorbs_over(ids: &[Vec<u8>]) -> Vec<Instruction> {
+        ids.iter()
+            .map(|id| Instruction::Absorb {
+                data_id: id.clone(),
+            })
+            .collect()
+    }
+
+    /// the sign-message challenge specification of the canonical derivation
+    fn sign_message_spec() -> crate::program::ChallengeSpec {
+        crate::program::ChallengeSpec {
+            label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
+            out_len: 32,
+        }
+    }
+
+    /// the record position the role and seal rejection tests run over
+    fn empty_update() -> crate::update::UpdateContext {
+        crate::update::UpdateContext {
+            subject: Vec::new(),
+            seqno: 0,
+            prev_link: null_link(),
+            lipmaa_link: null_link(),
+            log_genesis_link: null_link(),
+            entry_version: 0,
+            protocol_version: 0,
+            published_key: Vec::new(),
+            published_path: String::new(),
+            log_vlad: HOST_LOG_VLAD.to_vec(),
+            update_content: HOST_UPDATE_CONTENT.to_vec(),
+        }
+    }
+
+    /// a host whose namespace carries a sealed prover run over the
+    /// canonical list under the sign-message squeeze
+    ///
+    /// The paired verifier programs of the family tests reopen the sealed
+    /// state: the prover run squeezes the same challenge the verifier
+    /// programs squeeze, so the absorb histories pair and the checks' own
+    /// reasons stay reachable.
+    fn sealed_host() -> ScriptContext {
+        let mut host = host();
+        let (evidence, _) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+        let mut instructions = absorbs_over(&canonical_absorb_ids());
+        instructions.push(Instruction::Seal);
+        let prover = Program::new(ProgramRole::Prover, instructions).unwrap();
+        host.run_prover_program(
+            "stage",
+            &prover,
+            Some(&multiproof),
+            None,
+            &SuppliedValues::new(),
+            Some(&sign_message_spec()),
+        )
+        .unwrap();
+        host
+    }
+
+    #[test]
+    fn test_program_run_round_trips_the_statement_history() {
+        let mut host = host();
+        let (evidence, update) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+        let derived =
+            crate::program::derive_prover_program(&crate::program::default_program()).unwrap();
+
+        // the prover run absorbs the canonical list, squeezes the copied
+        // challenge specification, and seals the run state
+        let outcome = host
+            .run_prover_program(
+                "stage",
+                &derived.program,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                derived.challenge.as_ref(),
+            )
+            .unwrap();
+
+        // the prover challenge is the canonical sign-message challenge the
+        // pipeline derives over the statement history
+        let expected = {
+            let mut state = crate::transcript::statement_transcript(&multiproof).unwrap();
+            verifier::sign_message_challenge(&multiproof, &mut state).unwrap()
+        };
+        assert_eq!(outcome.challenge.as_deref(), Some(expected.as_slice()));
+
+        // the paired verifier run opens the sealed state under the
+        // namespace name, re-traces the absorb list, squeezes its own
+        // challenge, and pairs the absorb history
+        let mut verifier_steps = vec![Instruction::Open {
+            seal_id: b"stage".to_vec(),
+        }];
+        verifier_steps.extend(crate::program::default_program().instructions().to_vec());
+        let verifier = Program::new(ProgramRole::Verifier, verifier_steps).unwrap();
+        host.run_verifier_program(
+            "stage",
+            &verifier,
+            Some(&multiproof),
+            &update,
+            &SuppliedValues::new(),
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_the_run_absorb_cap_exempts_the_canonical_framings() {
+        // the proof-free framings of the container under verification are
+        // made of the 16 MiB-bounded attribute values and the decoded
+        // container: the two canonical framings escape the run's 1 MiB
+        // value cap, so a statement whose content attribute exceeds the
+        // cap still runs, and an opaque id's resolved value still rejects
+        let big = vec![0x66u8; SCRIPT_ABSORB_CAP + 1];
+        let (evidence, _update) = publication_with_content(&big);
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // the prover run absorbs the canonical list — the `attributes`
+        // framing is now above the cap — and squeezes the copied
+        // sign-message challenge specification
+        let derived =
+            crate::program::derive_prover_program(&crate::program::default_program()).unwrap();
+        let mut host_context = host();
+        host_context
+            .run_prover_program(
+                "stage",
+                &derived.program,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                derived.challenge.as_ref(),
+            )
+            .expect("the canonical framings escape the value cap");
+
+        // an opaque id's resolved value above the cap still rejects: the
+        // exemption names the canonical framings and nothing else
+        let mut supplied = SuppliedValues::new();
+        supplied.insert(b"stage/oversized".to_vec(), big);
+        let program = Program::new(
+            ProgramRole::Prover,
+            vec![Instruction::Absorb {
+                data_id: b"stage/oversized".to_vec(),
+            }],
+        )
+        .unwrap();
+        let rejected =
+            host_context.run_prover_program("stage2", &program, None, None, &supplied, None);
+        assert!(rejected.is_err(), "the opaque id's value stays capped");
+    }
+
+    #[test]
+    fn test_program_run_pairs_pushed_deposits() {
+        let mut host = host();
+        let (evidence, update) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // the prover program absorbs the canonical list under the
+        // sign-message squeeze, pushes the evidence's key material under
+        // one caller-carried id, and seals: the push touches no sponge
+        // state, so the sealed checkpoint stays over the canonical history
+        let mut instructions = absorbs_over(&canonical_absorb_ids());
+        instructions.push(Instruction::Push {
+            data_id: b"caller-note".to_vec(),
+        });
+        instructions.push(Instruction::Seal);
+        let prover = Program::new(ProgramRole::Prover, instructions).unwrap();
+        let mut supplied = SuppliedValues::new();
+        supplied.insert(
+            b"caller-note".to_vec(),
+            multiproof
+                .attributes
+                .get(&AttrId::PublicKey)
+                .unwrap()
+                .clone(),
+        );
+        host.run_prover_program(
+            "stage",
+            &prover,
+            Some(&multiproof),
+            None,
+            &supplied,
+            Some(&sign_message_spec()),
+        )
+        .unwrap();
+
+        // the paired verifier program opens the seal, re-traces the
+        // canonical list with no caller-supplied values, and checks the
+        // signature under the pushed id: the key id resolves from the
+        // deposited run values and binds the evidence's canonical key
+        // material
+        let mut instructions = vec![Instruction::Open {
+            seal_id: b"stage".to_vec(),
+        }];
+        instructions.extend(absorbs_over(&canonical_absorb_ids()));
+        instructions.push(Instruction::Challenge {
+            label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
+            out_len: 32,
+        });
+        instructions.push(Instruction::CheckSignature {
+            key_id: b"caller-note".to_vec(),
+            label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
+        });
+        let verifier = Program::new(ProgramRole::Verifier, instructions).unwrap();
+        host.run_verifier_program(
+            "stage",
+            &verifier,
+            Some(&multiproof),
+            &update,
+            &SuppliedValues::new(),
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_program_run_rejects_a_divergent_absorb_history() {
+        let mut host = host();
+        let (evidence, update) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // the prover run absorbs one extra caller-carried value past the
+        // canonical list
+        let mut instructions = absorbs_over(&canonical_absorb_ids());
+        instructions.push(Instruction::Absorb {
+            data_id: b"caller-note".to_vec(),
+        });
+        instructions.push(Instruction::Seal);
+        let prover = Program::new(ProgramRole::Prover, instructions).unwrap();
+        let mut supplied = SuppliedValues::new();
+        supplied.insert(b"caller-note".to_vec(), b"extra".to_vec());
+        host.run_prover_program(
+            "stage",
+            &prover,
+            Some(&multiproof),
+            None,
+            &supplied,
+            Some(&sign_message_spec()),
+        )
+        .unwrap();
+
+        // the verifier run opens the sealed state and re-traces the
+        // canonical list alone: one absorb sequence the prover run did not
+        // absorb derives a checkpoint no sealed state pairs
+        let mut verifier_steps = vec![Instruction::Open {
+            seal_id: b"stage".to_vec(),
+        }];
+        verifier_steps.extend(crate::program::default_program().instructions().to_vec());
+        let verifier = Program::new(ProgramRole::Verifier, verifier_steps).unwrap();
+        let error = host
+            .run_verifier_program(
+                "stage",
+                &verifier,
+                Some(&multiproof),
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_ABSORB);
+    }
+
+    #[test]
+    fn test_program_run_guards_the_sides_and_the_seal() {
+        let mut host = host();
+        let (evidence, _) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // a verifier program runs no prover run, and the derived prover
+        // program runs no verifier run
+        let error = host
+            .run_prover_program(
+                "stage",
+                &crate::program::default_program(),
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_SIDE);
+        let derived =
+            crate::program::derive_prover_program(&crate::program::default_program()).unwrap();
+        let error = host
+            .run_verifier_program(
+                "stage",
+                &derived.program,
+                Some(&multiproof),
+                &empty_update(),
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_SIDE);
+
+        // a prover program that carries no seal seals no run state
+        let bare =
+            Program::new(ProgramRole::Prover, absorbs_over(&canonical_absorb_ids())).unwrap();
+        let error = host
+            .run_prover_program(
+                "stage",
+                &bare,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_NO_SEAL);
+
+        // instructions after the seal reject
+        let mut instructions = absorbs_over(&canonical_absorb_ids());
+        instructions.push(Instruction::Seal);
+        instructions.push(Instruction::Absorb {
+            data_id: b"protocol".to_vec(),
+        });
+        let late = Program::new(ProgramRole::Prover, instructions).unwrap();
+        let error = host
+            .run_prover_program(
+                "stage",
+                &late,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_AFTER_SEAL);
+
+        // an open under a namespace the run sealed nothing under fails
+        // closed: a fresh host binds the name, and the unsealed open rejects
+        let open = Program::new(
+            ProgramRole::Verifier,
+            vec![Instruction::Open {
+                seal_id: b"fresh".to_vec(),
+            }],
+        )
+        .unwrap();
+        let mut fresh_host = self::host();
+        let error = fresh_host
+            .run_verifier_program(
+                "fresh",
+                &open,
+                Some(&multiproof),
+                &empty_update(),
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_NO_SEAL_ID);
+
+        // an open under a mismatched seal id fails closed
+        let mismatched = Program::new(
+            ProgramRole::Verifier,
+            vec![Instruction::Open {
+                seal_id: b"other".to_vec(),
+            }],
+        )
+        .unwrap();
+        let error = sealed_host()
+            .run_verifier_program(
+                "stage",
+                &mismatched,
+                Some(&multiproof),
+                &empty_update(),
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_NO_SEAL_ID);
+    }
+
+    #[test]
+    fn test_program_run_guard_the_namespace_shapes() {
+        let mut host = host();
+        let (evidence, _) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // a namespace under the script shape serves no program run: the
+        // script operation binds the shape
+        host.transcript_init("mixed");
+        let _ = host.transcript_append("mixed", b"note", b"value");
+        let derived =
+            crate::program::derive_prover_program(&crate::program::default_program()).unwrap();
+        let error = host
+            .run_prover_program(
+                "mixed",
+                &derived.program,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_RUN_SHAPE);
+
+        // a namespace under the program shape serves no script operation
+        let bare =
+            Program::new(ProgramRole::Prover, absorbs_over(&canonical_absorb_ids())).unwrap();
+        let mut clear_host = self::host();
+        let error = clear_host
+            .run_prover_program(
+                "clear",
+                &bare,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_NO_SEAL);
+        let result = clear_host.transcript_append("clear", b"note", b"value");
+        assert_eq!(
+            result,
+            VerifyResult::Invalid(HOST_REASON_RUN_SHAPE.to_string())
+        );
+    }
+
+    #[test]
+    fn test_program_run_rejects_an_unresolved_data_id() {
+        let mut host = host();
+        let (evidence, _) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // an absorb id no resolution class serves rejects the run
+        let mut instructions = absorbs_over(&canonical_absorb_ids());
+        instructions.push(Instruction::Absorb {
+            data_id: b"unresolved".to_vec(),
+        });
+        instructions.push(Instruction::Seal);
+        let prover = Program::new(ProgramRole::Prover, instructions).unwrap();
+        let error = host
+            .run_prover_program(
+                "stage",
+                &prover,
+                Some(&multiproof),
+                None,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_NO_DATA);
+    }
+
+    #[test]
+    fn test_program_check_evidence_keeps_the_declared_semantics() {
+        // an admitted check under the run's recorded squeeze backs the
+        // verdict and consumes no check: the program re-traces the canon
+        {
+            let mut host = host();
+            let (evidence, update) = publication();
+            let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+            let mut instructions = absorbs_over(&canonical_absorb_ids());
+            instructions.push(Instruction::Challenge {
+                label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
+                out_len: 32,
+            });
+            instructions.push(Instruction::CheckEvidence {
+                slot_id: Vec::from(Varuint(0u64)),
+            });
+            let program = Program::new(ProgramRole::Verifier, instructions).unwrap();
+            host.run_verifier_program(
+                "stage",
+                &program,
+                Some(&multiproof),
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(host.failed_checks(), 0);
+        }
+
+        // the declared slot whose entry carries no blob is a failed check,
+        // and it consumes one
+        {
+            let mut host = host();
+            let (_, update) = publication();
+            let program = Program::new(
+                ProgramRole::Verifier,
+                vec![Instruction::CheckEvidence {
+                    slot_id: Vec::from(Varuint(0u64)),
+                }],
+            )
+            .unwrap();
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &program,
+                    None,
+                    &update,
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error, HOST_REASON_EMPTY_SLOT);
+            assert_eq!(host.failed_checks(), 1);
+        }
+
+        // a declaration that declares none makes the check undeclared, and
+        // an id that does not decode as a slot index stays undeclared; both
+        // consume no count
+        let mut undeclared = ScriptContext::new(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            "unit/".to_string(),
+            HOST_LOG_VLAD.to_vec(),
+            HOST_UPDATE_CONTENT.to_vec(),
+            Declaration::default(),
+        );
+        let (_, update) = publication();
+        let program = Program::new(
+            ProgramRole::Verifier,
+            vec![
+                Instruction::CheckEvidence {
+                    slot_id: Vec::from(Varuint(0u64)),
+                },
+                Instruction::CheckEvidence {
+                    slot_id: b"not-a-number".to_vec(),
+                },
+            ],
+        )
+        .unwrap();
+        let error = undeclared
+            .run_verifier_program(
+                "stage",
+                &program,
+                None,
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_UNDECLARED);
+        assert_eq!(undeclared.failed_checks(), 0);
+
+        // an index past the declared slots is undeclared and consumes no
+        // count
+        {
+            let mut host = host();
+            let (evidence, update) = publication();
+            let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+            let program = Program::new(
+                ProgramRole::Verifier,
+                vec![Instruction::CheckEvidence {
+                    slot_id: Vec::from(Varuint(7u64)),
+                }],
+            )
+            .unwrap();
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &program,
+                    Some(&multiproof),
+                    &update,
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error, HOST_REASON_UNDECLARED);
+            assert_eq!(host.failed_checks(), 0);
+        }
+    }
+
+    #[test]
+    fn test_program_verify_family_binds_the_material() {
+        let (evidence, update) = publication();
+        let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
+
+        // the family program opens the sealed state, re-traces the canon,
+        // squeezes the challenge, and verifies the family over it
+        let family_program = |family_id: u64, material_ids: Vec<u8>| {
+            let mut instructions = vec![Instruction::Open {
+                seal_id: b"stage".to_vec(),
+            }];
+            instructions.extend(absorbs_over(&canonical_absorb_ids()));
+            instructions.push(Instruction::Challenge {
+                label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
+                out_len: 32,
+            });
+            instructions.push(Instruction::VerifyFamily {
+                family_id,
+                material_ids,
+            });
+            Program::new(ProgramRole::Verifier, instructions).unwrap()
+        };
+
+        // the run's family verification over the recorded squeeze binds the
+        // evidence's family id and its canonical key material
+        let program = family_program(multiproof.family().id(), b"public-key".to_vec());
+        sealed_host()
+            .run_verifier_program(
+                "stage",
+                &program,
+                Some(&multiproof),
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap();
+
+        // a family id the evidence does not carry rejects
+        let program = family_program(multiproof.family().id() + 1, b"public-key".to_vec());
+        let error = sealed_host()
+            .run_verifier_program(
+                "stage",
+                &program,
+                Some(&multiproof),
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_FAMILY);
+
+        // material ids that resolve onto no canonical key material reject
+        let program = family_program(multiproof.family().id(), b"key-algorithm".to_vec());
+        let error = sealed_host()
+            .run_verifier_program(
+                "stage",
+                &program,
+                Some(&multiproof),
+                &update,
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_MATERIAL);
     }
 }

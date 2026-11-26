@@ -339,7 +339,7 @@ pub fn null_link() -> Multihash {
     let (link, rest) = <Multihash as TryDecodeFrom>::try_decode_from(&[0x00u8, 0x00])
         .expect("the default multihash encoding is always decodable");
     // the decode is exact: the two octets carry nothing beyond the links
-    debug_assert_eq!(rest, []);
+    debug_assert_eq!(rest, [] as [u8; 0]);
     link
 }
 

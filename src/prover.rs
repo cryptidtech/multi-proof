@@ -51,9 +51,7 @@ use multi_sig::Multisig;
 use multi_sponge::SpongeMode;
 use multi_util::CodecInfo;
 
-/// the label the prover derives the signing challenge under, the same
-/// protocol label the verifier derives over the same transcript object
-const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
+use crate::program::SIGN_MESSAGE_LABEL;
 
 /// the result of a prover run
 ///

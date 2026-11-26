@@ -95,6 +95,49 @@ fn challenge(ts: &mut Multisponge, label: &[u8]) -> [u8; 32] {
     out
 }
 
+/// the canonical default program carries the transcript's step order, the
+/// derivation copies it unchanged into the prover run, and the `XEdDSA`
+/// suite variant appends exactly the family's two specialization steps
+#[test]
+fn test_default_program_carries_the_step_order() {
+    // the program's absorb data ids are the canonical labels, in order
+    let program = multi_proof::default_program();
+    let ids = multi_proof::absorb_ids(&program);
+    assert_eq!(ids.len(), STEP_LABELS.len());
+    for (id, label) in ids.iter().zip(STEP_LABELS.iter()) {
+        assert_eq!(id.as_slice(), *label);
+    }
+    // every canonical id resolves without caller material
+    for id in STEP_LABELS {
+        assert!(multi_proof::is_derivation_resolved(id));
+    }
+    // the XEdDSA suite variant appends the specialization steps behind the
+    // base list and before the challenge squeeze
+    let suite = multi_proof::xeddsa_program();
+    let suite_ids = multi_proof::absorb_ids(&suite);
+    assert_eq!(suite_ids.len(), STEP_LABELS.len() + 2);
+    assert_eq!(
+        suite_ids[STEP_LABELS.len()].as_slice(),
+        b"montgomery-public-key"
+    );
+    assert_eq!(
+        suite_ids[STEP_LABELS.len() + 1].as_slice(),
+        b"edwards-public-key"
+    );
+    // the two-stage derivation: the absorb list copies unchanged, the
+    // challenge specification copies unchanged, and the seal follows
+    let derived = multi_proof::derive_prover_program(&program).unwrap();
+    assert_eq!(multi_proof::absorb_ids(&derived.program), ids);
+    assert_eq!(
+        derived.challenge,
+        Some(multi_proof::ChallengeSpec {
+            label: multi_proof::SIGN_MESSAGE_LABEL.to_vec(),
+            out_len: multi_proof::SIGN_MESSAGE_LEN,
+        })
+    );
+    assert_eq!(derived.checklist, [] as [Vec<u8>; 0]);
+}
+
 #[test]
 fn test_deterministic_identical_challenges() {
     // two independent verifications of the same bytes derive identical

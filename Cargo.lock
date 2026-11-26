@@ -1912,6 +1912,7 @@ dependencies = [
  "multi-sig",
  "multi-sponge",
  "multi-trait",
+ "multi-transcript",
  "multi-util",
  "proptest",
  "rand",

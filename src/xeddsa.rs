@@ -64,19 +64,15 @@ use crate::error::MultiproofError;
 use crate::freshness::PositionContext;
 use crate::prover::CreatedPop;
 use crate::role::{Family, Purpose, Role};
-use crate::{AttrId, Builder, Error, Multiproof, transcript, views};
+use crate::{AttrId, Builder, Error, Multiproof, views};
 use curve25519_dalek::{edwards::EdwardsPoint, montgomery::MontgomeryPoint};
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
-use multi_sponge::{Multisponge, SpongeMode};
+use multi_sponge::SpongeMode;
 use multi_trait::TryDecodeFrom;
 use multi_util::CodecInfo as _;
 use std::cmp::Ordering;
-
-/// the label the family derives the signing challenge under, the same
-/// protocol label the verifier derives over the same transcript object
-const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 
 /// the Montgomery prime `p = 2^255 - 19`, little-endian; a `u` coordinate at
 /// or above this value is a non-canonical encoding the point rules reject
@@ -219,11 +215,12 @@ pub(crate) const SPECIALIZATION_LABELS: [&[u8]; 2] =
 
 /// the labeled absorb steps of the family's transcript specialization
 ///
-/// Returns the `(label, data)` pairs [`absorb_specialization`] absorbs: the
-/// Montgomery point bytes of the statement's public key and their canonical
-/// Edwards lift, in that order. The pair list is what the host's
-/// `evidence-step-values` operation reports behind the base steps for
-/// XEdDSA-family statements.
+/// Returns the `(label, data)` pairs the suite program's specialization
+/// steps absorb: the Montgomery point bytes of the statement's public key
+/// and their canonical Edwards lift, in that order. [`crate::program`]
+/// resolves the specialization steps' ids to these pairs, so the absorb
+/// history of the suite program binds the statement's key in both its
+/// Montgomery and Edwards forms.
 ///
 /// # Errors
 ///
@@ -242,45 +239,24 @@ pub(crate) fn specialization_steps(
     ])
 }
 
-/// absorb the family's transcript-specialization steps into a transcript
-///
-/// Absorbs `montgomery-public-key` and `edwards-public-key`, in that order,
-/// over the lifted point of the statement's public key. Call it directly
-/// after [`transcript::statement_transcript`]'s fourteen base steps and
-/// before any challenge derivation. The lift runs under the full
-/// point-validation matrix, so an invalid key rejects before the absorb
-/// history grows.
-///
-/// # Errors
-///
-/// Reports the statement-rule errors of the base transcript constructor and
-/// the point-validation errors of [`canonical_lift`].
-pub(crate) fn absorb_specialization(
-    transcript: &mut Multisponge,
-    mp: &Multiproof,
-) -> Result<(), Error> {
-    for (label, data) in specialization_steps(mp)? {
-        transcript.append_label(label, &data);
-    }
-    Ok(())
-}
-
 /// derive the `sign-message` challenge of an XEdDSA statement
 ///
-/// The challenge the prover signs and the verifier verifies: the base
-/// statement transcript, the two family specializations, and the 32-byte
-/// challenge squeeze. Prover and verifier call this one function, so both
-/// sides replay one absorb history over one transcript object. The proof
-/// payload never enters the history — the transcript binds the proof-free
-/// statement — so a placeholder statement and the final statement derive
-/// one identical challenge.
+/// The challenge the prover signs and the verifier verifies: the suite
+/// program's absorb history — the fourteen base steps plus the family's
+/// two key-point specialization steps — and the 32-byte challenge squeeze
+/// over it. The specialization steps ride the suite program like every
+/// other absorb step, so prover and verifier replay one absorb history
+/// over one transcript object. The proof payload never enters the
+/// history — the transcript binds the proof-free statement — so a
+/// placeholder statement and the final statement derive one identical
+/// challenge.
 ///
 /// # Errors
 ///
 /// Reports [`MultiproofError::UnsupportedProofCodec`] for a statement whose
-/// proof-system codec is not `xeddsa-msig`, the statement-rule errors of the
-/// base transcript constructor, the point-validation errors of the lift, and
-/// the transparent multisponge error of a failed squeeze.
+/// proof-system codec is not `xeddsa-msig`, the statement-rule errors of
+/// the suite program's validation, the point-validation errors of the lift,
+/// and the transparent multisponge error of a failed squeeze.
 ///
 /// # Examples
 ///
@@ -318,11 +294,7 @@ pub fn sign_message(mp: &Multiproof) -> Result<[u8; 32], Error> {
     if !is_xeddsa_codec(mp.codec()) {
         return Err(MultiproofError::UnsupportedProofCodec(mp.codec()).into());
     }
-    let mut transcript = transcript::statement_transcript(mp)?;
-    absorb_specialization(&mut transcript, mp)?;
-    let mut challenge = [0u8; 32];
-    transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
-    Ok(challenge)
+    crate::program::statement_challenge(mp)
 }
 
 /// verify the XEdDSA-family proof of a statement
@@ -521,6 +493,7 @@ mod tests {
     use super::*;
     use crate::role::null_link;
     use curve25519_dalek::constants;
+    use multi_sponge::Multisponge;
 
     #[test]
     fn test_is_xeddsa_codec() {
@@ -686,9 +659,9 @@ mod tests {
     }
 
     #[test]
-    fn test_specialization_steps_pair_with_the_absorb() {
+    fn test_specialization_steps_pair_with_the_suite_program() {
         // the (label, data) pairs of the family specialization replay into
-        // the identical transcript state absorb_specialization builds
+        // the identical transcript state the suite program's steps build
         let secret = multi_key::Builder::new(Codec::X25519Priv)
             .with_key_bytes(&[0x42u8; 32])
             .try_build()
@@ -733,10 +706,24 @@ mod tests {
         }
 
         let mut direct = Multisponge::new(b"wacc-pop");
-        crate::transcript::absorb(&mp, &mut direct);
-        absorb_specialization(&mut direct, &mp).unwrap();
+        for (label, data) in crate::transcript::statement_steps(&mp) {
+            direct.append_label(label, &data);
+        }
+        // the suite program's specialization ids resolve to the same pairs
+        // the family reports, and the absorb order is the program order
+        for instruction in crate::program::xeddsa_program().instructions() {
+            if let multi_transcript::Instruction::Absorb { data_id } = instruction {
+                if crate::program::STEP_LABELS.contains(&data_id.as_slice()) {
+                    continue;
+                }
+                let value = crate::program::resolve(&mp, data_id).unwrap();
+                direct.append_label(data_id, &value);
+            }
+        }
         let mut replay = Multisponge::new(b"wacc-pop");
-        crate::transcript::absorb(&mp, &mut replay);
+        for (label, data) in crate::transcript::statement_steps(&mp) {
+            replay.append_label(label, &data);
+        }
         for (label, data) in &steps {
             replay.append_label(label, data);
         }

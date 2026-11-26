@@ -106,10 +106,11 @@
 //!     MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
 //!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError,
 //!     OneTimeProperty, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL,
-//!     PositionContext, PrefixPolicy, ProverScript, Purpose, ROLE_NAME_MAX,
+//!     ProverOutcome, PositionContext, PrefixPolicy, ProverScript, ProgramPolicy, Purpose,
+//!     ROLE_NAME_MAX,
 //!     Role, SCHEME_SUITE_MAX, SchemeClass, ScriptArtifact, ScriptContext, ScriptDescriptor,
 //!     ScriptKind, ScriptRole, ScriptSelector, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE,
-//!     SiteLocalInputs, SignStateGuard, Slot, StatementKind, StatementView,
+//!     SiteLocalInputs, SignStateGuard, SuppliedValues, Slot, StatementKind, StatementView,
 //!     TranscriptStep, Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL,
 //!     VerifierScript, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
 //!     authorize_log_event, authorize_purpose, canonical_script, check_key, check_path,
@@ -118,7 +119,7 @@
 //!     is_kem_pop_codec, is_pq_signature_codec, null_link, select_winner, sign_message_challenge,
 //!     suite_for_key_codec, suite_for_name, suite_for_proof_codec, update_position,
 //!     verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
-//!     verify_proof,
+//!     verify_proof, verify,
 //! };
 //!
 //! fn assert_kind<K: ViewKind>(_: K) {}
@@ -352,6 +353,10 @@ pub mod xeddsa;
 /// Canonical statement framings absorbed by the protocol transcript
 pub mod statement;
 
+/// The canonical default program, the XEdDSA suite variant, and the
+/// two-stage program derivation
+pub mod program;
+
 /// The statement protocol transcript over `Multisponge`
 pub mod transcript;
 
@@ -377,9 +382,14 @@ pub use role::{Family, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX, SITE_LOCA
 /// the statement protocol verifier entry points, the stateful-key guard,
 /// and the ordered declaration run
 pub use verifier::{
-    DeclarationRun, SIGN_MESSAGE_LABEL, SignStateGuard, sign_message_challenge,
-    verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
-    verify_proof,
+    DeclarationRun, SignStateGuard, sign_message_challenge, verify, verify_authorization_pop,
+    verify_declaration, verify_evidence, verify_key_publication_pop, verify_proof,
+};
+
+/// the canonical default program and the two-stage derivation surface
+pub use program::{
+    ChallengeSpec, DerivedRun, SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN, absorb_ids, default_program,
+    derive, derive_prover_program, is_derivation_resolved, xeddsa_program,
 };
 
 /// the proposed-update-event input surface and the binding checks every
@@ -387,11 +397,14 @@ pub use verifier::{
 pub use update::{UpdateContext, check_key, check_path};
 
 /// the key-path script policy selection surface
-pub use policy::{PrefixPolicy, ScriptDescriptor, ScriptSelector};
+pub use policy::{PrefixPolicy, ProgramPolicy, ScriptDescriptor, ScriptSelector};
 
 /// the script-context host backend: the native operations of the four
 /// script worlds, their check results, and their record conversion
-pub use host::{KvpPairs, KvpValue, ScriptContext, TranscriptStep, VerifyResult, update_position};
+pub use host::{
+    KvpPairs, KvpValue, ProverOutcome, ScriptContext, SuppliedValues, TranscriptStep, VerifyResult,
+    update_position,
+};
 
 /// The statement protocol prover entry points and the prover result
 pub use prover::{

@@ -491,7 +491,7 @@ mod tests {
             ]
         );
         let (decoded, rest) = Multiproof::try_decode_from(&bytes).unwrap();
-        assert_eq!(rest, []);
+        assert_eq!(rest, [] as [u8; 0]);
         assert!(decoded.is_null());
     }
 
@@ -500,7 +500,7 @@ mod tests {
         let mp = sample();
         let bytes = Vec::from(mp.clone());
         let (decoded, rest) = Multiproof::try_decode_from(&bytes).unwrap();
-        assert_eq!(rest, []);
+        assert_eq!(rest, [] as [u8; 0]);
         assert_eq!(decoded, mp);
         assert_eq!(decoded.role(), Role::Prover);
         assert_eq!(decoded.family(), Family::SignedChallenge);

@@ -36,6 +36,9 @@ pub enum Error {
     /// multihash error
     #[error(transparent)]
     Multihash(#[from] multi_hash::Error),
+    /// multi-transcript program container error
+    #[error(transparent)]
+    MultiTranscript(#[from] multi_transcript::Error),
     /// utf8 error
     #[error(transparent)]
     Utf8(#[from] std::string::FromUtf8Error),
@@ -55,6 +58,7 @@ impl Error {
             Self::Multisig(_) => "Multisig",
             Self::Multisponge(_) => "Multisponge",
             Self::Multihash(_) => "Multihash",
+            Self::MultiTranscript(_) => "MultiTranscript",
             Self::Utf8(_) => "Utf8",
         }
     }

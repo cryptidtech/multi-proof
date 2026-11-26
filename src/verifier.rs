@@ -14,11 +14,11 @@
 //! the six classic codecs pass either purpose only under the `compat`
 //! feature.
 //!
-//! Both entry points run the full statement rules first — the transcript
-//! constructor validates every rule, the registry pairing, the per-suite
-//! cap, and the active sponge mode — then derive the `sign-message`
-//! challenge from the statement transcript and hand the statement to its
-//! proof family for the proof rules.
+//! Both entry points run the full statement rules first — the suite
+//! program execution validates every rule, the registry pairing, the
+//! per-suite cap, and the active sponge mode — then squeeze the
+//! `sign-message` challenge over the executed absorb history and hand the
+//! statement to its proof family for the proof rules.
 //!
 //! The two entry points are the purpose-keyed convenience surface: they
 //! take the position values alone. The uniform pipeline entry
@@ -54,18 +54,19 @@
 use crate::error::MultiproofError;
 use crate::role::Purpose;
 use crate::{
-    Declaration, Error, Multiproof, UpdateContext, allowlist, freshness, signature, transcript,
-    xeddsa,
+    Declaration, Error, Family, Multiproof, UpdateContext, allowlist, freshness, host, policy,
+    program, signature, xeddsa,
 };
 use multi_sponge::Multisponge;
 use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
+use multi_transcript::{Instruction, Program};
 use multi_util::{CodecInfo, Varbytes, Varuint};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// the label the verifier derives the verification challenge under.
-/// Prover and verifier derive over the same transcript object, so both
-/// sides agree on this label by the protocol definition.
-pub const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
+/// the label the verifier derives the verification challenge under, the
+/// challenge label of the canonical default program
+pub use crate::program::SIGN_MESSAGE_LABEL;
+use crate::program::SIGN_MESSAGE_LEN;
 
 /// verify a statement's key-publication proof-of-possession
 ///
@@ -144,9 +145,9 @@ pub fn verify_authorization_pop(
 ///    event's claims;
 /// 5. the key binding check ([`crate::update::check_key`]) against the
 ///    published key;
-/// 6. the signature check: the `sign-message` challenge derives over the
-///    evidence transcript (specialized where the family defines its steps)
-///    and the proof payload verifies over it.
+/// 6. the signature check: the `sign-message` challenge derives through
+///    the suite program's execution over the evidence sponge and the proof
+///    payload verifies over it.
 ///
 /// The seventh step of the pipeline, the policy check, is the runtime's
 /// script selection ([`crate::policy::ScriptSelector`]): a verification run
@@ -176,10 +177,163 @@ pub fn verify_evidence(
     crate::update::check_key(mp, update)?;
 
     // the signature check binds the proof payload to the challenge the
-    // evidence transcript derives
-    let mut transcript = transcript::statement_transcript(mp)?;
-    let challenge = sign_message_challenge(mp, &mut transcript)?;
+    // suite program derives over the evidence's absorb history
+    let challenge = program::statement_challenge(mp)?;
     verify_proof(mp, &challenge, guard)
+}
+
+/// verify an evidence container of either role through the uniform pipeline
+///
+/// The policy-driven entry of the uniform pipeline: `policy` resolves the
+/// pinned verifier program the event's key path drives, `evidence` is the
+/// evidence container, and `context` is the proposed update event's
+/// record. The canonical sequence runs in the order the checks bind:
+///
+/// 1. the purpose resolution and the container's statement rules (the
+///    decode and attribute-validation steps of the pipeline; the container
+///    arrives decoded, and its decode already re-ran the rules);
+/// 2. the codec allowlist consult of the resolved purpose;
+/// 3. the freshness check against the pending entry's position values;
+/// 4. the path binding check ([`crate::update::check_path`]) against the
+///    event's claims;
+/// 5. the key binding check ([`crate::update::check_key`]) against the
+///    published key;
+/// 6. the program run: the policy consult resolves the pinned verifier
+///    program for the event's key path and the pin check compares its
+///    digest before execution; the program run derives the `sign-message`
+///    challenge over the evidence sponge. A pinned program that carries a
+///    declared-slot check instruction rejects before its run — those
+///    checks ride the declared-slot surface of the governing declaration
+///    — and a consult that selects nothing derives the challenge through
+///    the canonical default program instead;
+/// 7. the family verification: the proof payload verifies under its
+///    family's rules for the recorded challenge;
+/// 8. the one-time guard recording through the stateful-key bookkeeping.
+///
+/// The policy consult selects by key-path prefix: the entry whose prefix
+/// is the longest match of the event's key path selects, an earlier entry
+/// wins an equal-length tie, and a key path no entry prefixes selects the
+/// canonical default program. A program the run rejects — a wrong role, a
+/// data id its resolvers serve to no value, a declared-slot check
+/// instruction, or a squeeze outside the canonical `sign-message`
+/// specification — rejects the verification fail closed.
+///
+/// # Errors
+///
+/// Reports the purpose consult's named error for a codec the build does
+/// not authorize for the resolved purpose, the freshness-check error for
+/// a position the freshness attribute does not match, the binding-check
+/// errors of [`crate::update::check_path`] and
+/// [`crate::update::check_key`], the pin-check error of a descriptor
+/// whose digest does not match its program bytes, the run-rejection error
+/// of a program run the executor rejects, and every statement and
+/// proof-family error of the statement rules and the signature family
+/// rules.
+pub fn verify(
+    policy: &policy::ProgramPolicy,
+    evidence: &Multiproof,
+    context: &UpdateContext,
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    // the header purpose and the statement rules, then the purpose's codec
+    // allowlist consult
+    evidence.validate_statement()?;
+    allowlist::authorize_purpose(evidence.purpose(), evidence.codec())?;
+
+    // the freshness check against the pending entry's position values
+    freshness::check_freshness(evidence, &context.position())?;
+
+    // the binding checks bind the evidence's claims to the event
+    crate::update::check_path(evidence, context)?;
+    crate::update::check_key(evidence, context)?;
+
+    // the program run: the policy consult resolves the pinned program for
+    // the event's key path, and a consult that selects nothing derives the
+    // challenge through the canonical default program
+    let challenge = match policy.select(&context.published_path) {
+        None => program::statement_challenge(evidence)?,
+        Some(descriptor) => {
+            descriptor.check()?;
+            policy_run_challenge(&descriptor.program, evidence, context)?
+        }
+    };
+
+    // the family verification and the one-time guard recording
+    verify_proof(evidence, &challenge, guard)
+}
+
+/// run the pinned verifier program of a policy consult and return its
+/// recorded `sign-message` squeeze
+///
+/// The run executes against one dedicated run context the executor binds:
+/// the program's absorb steps resolve over the evidence container and the
+/// update record, and its challenge steps record their squeezes. A pinned
+/// program that carries a declared-slot check instruction —
+/// `check-signature`, `check-evidence`, or `verify-family` — rejects
+/// before the run: those instructions verify proof-family material, and
+/// this run carries no governing declaration, so their verdict semantics
+/// ride the declared-slot surface alone. The run's recorded squeeze
+/// carries the challenge the family verification binds the proof payload
+/// against: the label must be the `sign-message` label and the squeeze
+/// must carry its canonical 32 octets, so a program that squeezes
+/// anything else into the pipeline's challenge slot rejects.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::InvalidProofPayload`] when the program
+/// carries a declared-slot check instruction, when the run rejects, or
+/// when the run records no canonical `sign-message` squeeze.
+fn policy_run_challenge(
+    program: &Program,
+    evidence: &Multiproof,
+    context: &UpdateContext,
+) -> Result<[u8; 32], Error> {
+    for instruction in program.instructions() {
+        match instruction {
+            Instruction::CheckSignature { .. }
+            | Instruction::CheckEvidence { .. }
+            | Instruction::VerifyFamily { .. } => {
+                return Err(MultiproofError::InvalidProofPayload(
+                    "the policy program carries proof-family checks",
+                )
+                .into());
+            }
+            _ => {}
+        }
+    }
+    let mut run_context = host::ScriptContext::new(
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "pipeline/".to_string(),
+        context.log_vlad.clone(),
+        context.update_content.clone(),
+        Declaration::default(),
+    );
+    run_context
+        .run_verifier_program(
+            "pipeline",
+            program,
+            Some(evidence),
+            context,
+            &host::SuppliedValues::new(),
+            None,
+        )
+        .map_err(|_| MultiproofError::InvalidProofPayload("the policy program's run rejects"))?;
+    let (label, bytes) =
+        run_context
+            .recorded_squeeze()
+            .ok_or(MultiproofError::InvalidProofPayload(
+                "the policy program squeezes no sign-message challenge",
+            ))?;
+    if label != SIGN_MESSAGE_LABEL || bytes.len() != SIGN_MESSAGE_LEN {
+        return Err(MultiproofError::InvalidProofPayload(
+            "the policy program squeezes no sign-message challenge",
+        )
+        .into());
+    }
+    let mut challenge = [0u8; SIGN_MESSAGE_LEN];
+    challenge.copy_from_slice(bytes);
+    Ok(challenge)
 }
 
 /// the ordered declaration run's outcome
@@ -311,39 +465,60 @@ fn verify_statement(
     // the freshness attribute binds the statement to the caller's position
     freshness::check_freshness(mp, position)?;
 
-    // the transcript validates the whole statement and absorbs the fourteen
-    // protocol steps over the proof-free statement
-    let mut transcript = transcript::statement_transcript(mp)?;
-
-    // the `sign-message` challenge derives over that absorb history,
-    // specialized where the statement's proof family defines its steps
-    let challenge = sign_message_challenge(mp, &mut transcript)?;
+    // the `sign-message` challenge derives over the suite program's absorb
+    // history: the statement rules validate inside the execution, and the
+    // specialization steps of the family ride the suite program like every
+    // other absorb step
+    let challenge = program::statement_challenge(mp)?;
 
     // the proof rules bind the statement's proof payload to that challenge
     verify_proof(mp, &challenge, guard)
 }
 
-/// the `sign-message` challenge of a statement
+/// the `sign-message` challenge of a statement over a prepared transcript
 ///
-/// The base transcript absorbs the fourteen protocol steps; the XEdDSA
-/// family absorbs its two key-point specialization steps after them, so the
-/// transcript binds the statement's key in both its Montgomery and Edwards
-/// forms. Each derivation replays the absorb history of
-/// [`transcript::statement_transcript`]'s result, which binds the
-/// proof-free statement. The challenge step of the uniform pipeline derives
-/// every challenge through this one function over one transcript object.
+/// The caller's transcript carries the base absorb history of the
+/// statement — the fourteen labeled steps of
+/// [`crate::transcript::statement_steps`]. The suite program's remaining
+/// absorb steps — the absorb instructions outside the base fourteen, the
+/// XEdDSA suite's two key-point specialization steps — absorb on top of
+/// it, and the `sign-message` squeeze replays over the completed history.
+/// The specialization steps ride the suite program like every other step,
+/// so one suite rule covers the base and the specialized suites alike,
+/// and a re-derivation over that one function replays the identity
+/// challenge between prover and verifier.
 ///
 /// # Errors
 ///
-/// Reports the statement-rule errors of the base transcript constructor,
-/// the point-validation errors of the family's lift, and the transparent
-/// multisponge error of a failed squeeze.
+/// Reports the point-validation errors of the family's suite steps and
+/// the transparent multisponge error of a failed squeeze.
 pub fn sign_message_challenge(
     mp: &Multiproof,
     transcript: &mut Multisponge,
 ) -> Result<[u8; 32], Error> {
-    if xeddsa::is_xeddsa_codec(mp.codec()) {
-        xeddsa::absorb_specialization(transcript, mp)?;
+    for instruction in program::statement_program(mp).instructions() {
+        match instruction {
+            Instruction::Absorb { data_id } => {
+                // the caller's transcript already carries the base steps:
+                // the suite's extra steps replay on top of them
+                if program::STEP_LABELS.contains(&data_id.as_slice()) {
+                    continue;
+                }
+                let value = program::resolve(mp, data_id)?;
+                transcript.append_label(data_id, &value);
+            }
+            // the squeeze ends the replay: the canonical program carries
+            // it last, and the caller squeezes over the completed history
+            Instruction::Challenge { .. } => break,
+            // the canonical statement sponge carries no stage or check
+            // steps, and the suite programs never do
+            _ => {
+                return Err(MultiproofError::InvalidProofPayload(
+                    "the statement program carries only absorb and challenge steps",
+                )
+                .into());
+            }
+        }
     }
     let mut challenge = [0u8; 32];
     transcript.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
@@ -353,27 +528,41 @@ pub fn sign_message_challenge(
 /// the signature check step of the uniform pipeline
 ///
 /// The proof payload verifies for a caller-derived challenge under the
-/// statement's proof family: the XEdDSA family verifies its own strict
-/// rule set, and the signature families verify a multi-sig payload over the
-/// challenge bytes. A stateful signing key requires the caller's
-/// [`SignStateGuard`] as the statement rules require it, and a stateless
-/// key verifies with or without one.
+/// statement's proof family: the dispatch resolves the family from the
+/// container header, so the family payload's rules stay with the family
+/// whose payload carries them. The signed-challenge family verifies the
+/// XEdDSA codecs under their own strict rule set and the signature codecs
+/// as a multi-sig payload over the challenge bytes. The built-in dispatch
+/// takes the signed-challenge family only: a container of the mpcith
+/// family or of a site-local family rejects with
+/// [`MultiproofError::UnsupportedProofCodec`].
+/// A stateful signing key requires the caller's [`SignStateGuard`] as the
+/// statement rules require it, and a stateless key verifies with or
+/// without one.
 ///
 /// # Errors
 ///
 /// Reports [`MultiproofError::UnsupportedProofCodec`] for a codec outside
-/// both protocol families, [`MultiproofError::StatefulKeyUnguarded`] for a
-/// stateful signature presented without its guard, and the multi-key,
-/// multi-sig, and statement errors the family verification rules report.
+/// a built-in family's rules, [`MultiproofError::StatefulKeyUnguarded`]
+/// for a stateful signature presented without its guard, and the
+/// multi-key, multi-sig, and statement errors the family verification
+/// rules report.
 pub fn verify_proof(
     mp: &Multiproof,
     challenge: &[u8; 32],
     guard: Option<&mut SignStateGuard>,
 ) -> Result<(), Error> {
-    if xeddsa::is_xeddsa_codec(mp.codec()) {
-        xeddsa::verify(mp, challenge)
-    } else {
-        signature::verify(mp, challenge, guard)
+    match mp.family() {
+        Family::SignedChallenge => {
+            if xeddsa::is_xeddsa_codec(mp.codec()) {
+                xeddsa::verify(mp, challenge)
+            } else {
+                signature::verify(mp, challenge, guard)
+            }
+        }
+        Family::Mpcith | Family::SiteLocal(_) => {
+            Err(MultiproofError::UnsupportedProofCodec(mp.codec()).into())
+        }
     }
 }
 
@@ -722,8 +911,8 @@ mod tests {
     /// The family payload is the wire bytes of `ms`; every other attribute
     /// is fixed, with the statement's proof-system codec and scheme suite
     /// naming the signing class of the key. The statement validates at
-    /// build, which is the same validation the verifier re-runs through the
-    /// transcript constructor.
+    /// build, which is the same validation the verifier re-runs through
+    /// the suite program execution.
     fn key_publication_statement(
         public: &Multikey,
         ms: &multi_sig::Multisig,
@@ -756,11 +945,7 @@ mod tests {
     /// signature. The placeholder only fills the mandatory attribute slot;
     /// the transcript binds the proof-free statement.
     fn sign_statement_challenge(secret: &Multikey, statement: &Multiproof) -> multi_sig::Multisig {
-        let mut transcript = transcript::statement_transcript(statement).unwrap();
-        let mut challenge = [0u8; 32];
-        transcript
-            .challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)
-            .unwrap();
+        let challenge = program::statement_challenge(statement).unwrap();
         MultikeyViewBuilder::new(secret)
             .sign()
             .build()
@@ -1232,5 +1417,211 @@ mod tests {
         // pattern validates and the reusable evidence rides no slot
         pattern.validate_root_pattern().unwrap();
         assert_eq!(pattern.matched_evidence_slot(&pop.proof), None);
+    }
+
+    #[test]
+    fn test_verify_runs_the_policy_or_the_canonical_program() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+
+        // an empty policy consult selects nothing, so the challenge
+        // derives through the canonical default program and the entry's
+        // verdict matches the native pipeline's on the same evidence
+        verify(&policy::ProgramPolicy::new(), &pop.proof, &update, None).unwrap();
+
+        // a policy that pins the canonical default program runs the same
+        // absorb-and-squeeze through the executor: the recorded squeeze
+        // binds the proof payload as the family verification verifies it
+        let policy = policy::ProgramPolicy::new().with_prefix(update.published_path.clone(), {
+            multi_transcript::ProgramDescriptor::new(crate::program::default_program())
+        });
+        verify(&policy, &pop.proof, &update, None).unwrap();
+        let mut guard = SignStateGuard::new();
+        verify(&policy, &pop.proof, &update, Some(&mut guard)).unwrap();
+    }
+
+    #[test]
+    fn test_verify_fails_the_pin_and_the_divergent_program() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+
+        // a descriptor whose digest does not match its program bytes fails
+        // the pin check before any run executes
+        let mut tampered =
+            multi_transcript::ProgramDescriptor::new(crate::program::default_program());
+        tampered.digest[0] ^= 0x01;
+        let policy =
+            policy::ProgramPolicy::new().with_prefix(update.published_path.clone(), tampered);
+        let err = verify(&policy, &pop.proof, &update, None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::MultiTranscript(multi_transcript::Error::DigestMismatch)
+        ));
+
+        // a pinned program whose absorb list drops one canonical step
+        // derives a challenge the statement's signature does not carry, so
+        // the run executes but the family verification rejects
+        let mut instructions: Vec<multi_transcript::Instruction> =
+            crate::program::default_program()
+                .instructions()
+                .iter()
+                .take(13)
+                .cloned()
+                .collect();
+        instructions.push(multi_transcript::Instruction::Challenge {
+            label: SIGN_MESSAGE_LABEL.to_vec(),
+            out_len: SIGN_MESSAGE_LEN,
+        });
+        let divergent =
+            multi_transcript::Program::new(multi_transcript::ProgramRole::Verifier, instructions)
+                .unwrap();
+        let policy = policy::ProgramPolicy::new().with_prefix(update.published_path.clone(), {
+            multi_transcript::ProgramDescriptor::new(divergent)
+        });
+        let err = verify(&policy, &pop.proof, &update, None).unwrap_err();
+        assert!(
+            !matches!(err, Error::MultiTranscript(_))
+                && !matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::InvalidProofPayload(_))
+                ),
+            "the divergent program's rejection surfaces at the family check: {err:?}"
+        );
+
+        // an absorb id the run's resolvers serve to no value rejects the
+        // run fail closed
+        let mut instructions: Vec<multi_transcript::Instruction> =
+            crate::program::default_program().instructions().to_vec();
+        instructions.push(multi_transcript::Instruction::Absorb {
+            data_id: b"pipeline/missing".to_vec(),
+        });
+        instructions.push(multi_transcript::Instruction::Challenge {
+            label: SIGN_MESSAGE_LABEL.to_vec(),
+            out_len: SIGN_MESSAGE_LEN,
+        });
+        let unresolvable =
+            multi_transcript::Program::new(multi_transcript::ProgramRole::Verifier, instructions)
+                .unwrap();
+        let policy = policy::ProgramPolicy::new().with_prefix(update.published_path.clone(), {
+            multi_transcript::ProgramDescriptor::new(unresolvable)
+        });
+        let err = verify(&policy, &pop.proof, &update, None).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
+                "the policy program's run rejects",
+            ))
+        ));
+    }
+
+    #[test]
+    fn test_verify_rejects_a_policy_program_with_proof_family_checks() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+
+        // a pinned program that carries a declared-slot check instruction
+        // rejects before its run: the check instructions verify
+        // proof-family material, and this run carries no governing
+        // declaration, so their verdict semantics ride the declared-slot
+        // surface alone
+        let checks = [
+            multi_transcript::Instruction::CheckSignature {
+                key_id: b"pipeline/key".to_vec(),
+                label: SIGN_MESSAGE_LABEL.to_vec(),
+            },
+            multi_transcript::Instruction::CheckEvidence {
+                slot_id: b"pipeline/slot".to_vec(),
+            },
+            multi_transcript::Instruction::VerifyFamily {
+                family_id: 0,
+                material_ids: b"pipeline/material".to_vec(),
+            },
+        ];
+        for check in checks {
+            let mut instructions = crate::program::default_program().instructions().to_vec();
+            instructions.push(check.clone());
+            let program = multi_transcript::Program::new(
+                multi_transcript::ProgramRole::Verifier,
+                instructions,
+            )
+            .unwrap();
+            let policy = policy::ProgramPolicy::new().with_prefix(
+                update.published_path.clone(),
+                multi_transcript::ProgramDescriptor::new(program),
+            );
+            let err = verify(&policy, &pop.proof, &update, None).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::InvalidProofPayload(
+                        "the policy program carries proof-family checks",
+                    ))
+                ),
+                "the check rejects before the run: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_verify_rejects_a_policy_program_with_an_open() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let position = position();
+        let update = update_context(&position, &public);
+        let pop = crate::create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &position,
+        )
+        .unwrap();
+
+        // a pinned program that opens a seal rejects closed here: the run
+        // context carries no recorded seal, and the two-stage handoff's
+        // open belongs to the log runtime's unlock-then-lock flow
+        let mut instructions = crate::program::default_program().instructions().to_vec();
+        instructions.push(multi_transcript::Instruction::Open {
+            seal_id: b"pipeline/stage".to_vec(),
+        });
+        let program =
+            multi_transcript::Program::new(multi_transcript::ProgramRole::Verifier, instructions)
+                .unwrap();
+        let policy = policy::ProgramPolicy::new().with_prefix(
+            update.published_path.clone(),
+            multi_transcript::ProgramDescriptor::new(program),
+        );
+        let err = verify(&policy, &pop.proof, &update, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::InvalidProofPayload(
+                    "the policy program's run rejects",
+                ))
+            ),
+            "the open rejects without a recorded seal: {err:?}"
+        );
     }
 }

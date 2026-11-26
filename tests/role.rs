@@ -5,8 +5,7 @@
 
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, Builder, CANONICAL_SCRIPTS, Error, Family, Multiproof, MultiproofError, Purpose, Role,
-    SITE_LOCAL_BASE, ScriptKind, ScriptRole, canonical_script,
+    AttrId, Builder, Error, Family, Multiproof, MultiproofError, Purpose, Role, SITE_LOCAL_BASE,
 };
 use multi_sponge::SpongeMode;
 use multi_util::Varuint;
@@ -492,37 +491,14 @@ fn test_role_name_value_rules() {
 // -- the evidence kinds map onto the purpose table and the script dispatch
 
 /// The two evidence kinds ride the two built-in purposes: the
-/// authorization kind pairs with the log-event purpose and the
-/// proof-of-possession kind with the key-publication purpose, whose
-/// purpose-table ids the kind ids mirror. The canonical script dispatch is
-/// total over the role-kind pairs, with the four artifacts pairwise
-/// distinct.
+/// The two evidence purposes keep their protocol ids: the authorization
+/// evidence kind serves the log-event purpose and the proof-of-possession
+/// evidence kind serves the key-publication purpose.
 #[test]
-fn test_evidence_kinds_map_to_script_roles() {
+fn test_the_evidence_purposes_keep_their_protocol_ids() {
     // the purpose ids the two evidence kinds serve
     assert_eq!(Purpose::LogEventAuthorization.id(), 0);
     assert_eq!(Purpose::KeyPublicationAuthorization.id(), 1);
-
-    for kind in [ScriptKind::Authorization, ScriptKind::ProofOfPossession] {
-        // the script dispatch answers both script roles for every kind,
-        // and the dispatch result is the table's own artifact
-        for script_role in [ScriptRole::Prover, ScriptRole::Verifier] {
-            let artifact = canonical_script(script_role, kind);
-            assert_eq!(artifact.kind, kind);
-            assert_eq!(artifact.role, script_role);
-        }
-        let prover = canonical_script(ScriptRole::Prover, kind);
-        let verifier = canonical_script(ScriptRole::Verifier, kind);
-        assert_ne!(prover.digest(), verifier.digest());
-    }
-
-    // the four canonical artifacts are pairwise distinct
-    for (index, artifact) in CANONICAL_SCRIPTS.iter().enumerate() {
-        for other in &CANONICAL_SCRIPTS[index + 1..] {
-            assert_ne!(artifact.digest(), other.digest());
-            assert_ne!(artifact.bytes, other.bytes);
-        }
-    }
 }
 
 /// A complete protocol statement carries its purpose in the header field,

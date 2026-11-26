@@ -10,28 +10,15 @@ readme = "README.md"
 license = "Apache-2.0"
 keywords = ["multiformats", "multiproof", "proof-of-possession", "post-quantum"]
 categories = ["cryptography", "encoding"]
-# The committed script bytes live beside the guest packages at
-# components/<name>.wasm, because cargo skips sub-package directories (any
-# directory with a Cargo.toml file) when it lists a parent package. The
-# guests keep their own target directories; the exclude list keeps those
-# directories out of the packaged root-crate contents as well.
-exclude = [
-    "components/all-your-base/target",
-    "components/are-belong-to-us/target",
-    "components/for-great-justice/target",
-    "components/move-every-zig/target",
-]
 
 [workspace]
 members = ["multi-sponge", "multi-mpcith", "multi-transcript"]
-exclude = ["components"]
 
 [features]
 default = ["mpcith"]
-# SHA2-256 canonical script pin hashes and a SHAKE256 sponge duplex
-# instead of the blake3 and Keccak-f1600 defaults. Challenge and
-# checkpoint values differ between modes, so proofs verify only in the
-# mode they were built in.
+# SHA2-256 program digest pins and a SHAKE256 sponge duplex instead of the
+# blake3 and Keccak-f1600 defaults. Challenge and checkpoint values differ
+# between modes, so proofs verify only in the mode they were built in.
 fips = ["multi-sponge/fips", "multi-hash/fips", "multi-transcript/fips"]
 # Six classic signature codecs additionally authorized for both protocol
 # roles: authorization and key publication. Post-quantum remains the
@@ -58,29 +45,14 @@ multi-trait = { version = "1.1", default-features = false }
 multi-util = "2.0"
 thiserror = { version = "2.0" }
 
-# The canonical script component digests are computed over the committed
-# components/<name>.wasm files at build time. blake3 and sha2 resolve to
-# the same versions the crate's hashing layers use; the digest values are
-# independent of the version choice anyway.
-[build-dependencies]
-blake3 = "1.8"
-sha2 = "0.11"
-
 [dev-dependencies]
 curve25519-dalek = { version = "5.0", features = ["digest", "group"] }
 criterion = "0.8"
 proptest = "1.11"
 rand = "0.10"
+# the XEdDSA known-answer table recomputes the verification equation over
+# the committed scalar hashes with Sha512
 sha2 = "0.11"
-# the component harness instantiates the committed script components
-wasmtime = { version = "50.0", default-features = false, features = [
-    "component-model",
-    "cranelift",
-    "parallel-compilation",
-    "runtime",
-    "std",
-    "wat",
-] }
 
 [[test]]
 name = "transcript_kat"

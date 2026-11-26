@@ -20,8 +20,7 @@ A Rust implementation of the multiformats multiproof evidence container and the 
 - [Builder API](#builder-api)
 - [Creating and Verifying PoPs](#creating-and-verifying-pops)
 - [Site-Local Codecs](#site-local-codecs)
-- [The Script Components](#the-script-components)
-- [Script Selection by Key Path](#script-selection-by-key-path)
+- [Program Policy](#program-policy)
 - [Examples](#examples)
 - [Workspace](#workspace)
 - [Cargo Features](#cargo-features)
@@ -32,8 +31,8 @@ A Rust implementation of the multiformats multiproof evidence container and the 
 The implementation carries the three layers of the protocol:
 
 - **Protocol machinery** — this crate: the `Multiproof` evidence container, the attribute table and kind rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline with its binding checks, the statement transcript, and the prover and verifier APIs.
-- **Script policy** — the four wasm script components over public evidence. Each script drives the pipeline's host operations and holds no cryptography and no secret key: the policy decides what a site runs, not what the protocol does.
-- **Key-path selection** — the caller's policy surface that resolves which verifier script a key path's verification runs under. See [Script Selection by Key Path](#script-selection-by-key-path).
+- **Program policy** — the verifier programs a run may drive over the pipeline's host operations, pinned by program digest. Each program carries no cryptography and no secret key: the policy decides what a site runs, not what the protocol does.
+- **Key-path selection** — the caller's policy surface that resolves which pinned verifier program a key path's verification runs under. See [Program Policy](#program-policy).
 
 The active proof families are:
 
@@ -51,9 +50,9 @@ The complete registry table with caps and statuses is in [The Scheme-Suite Regis
 
 Multiproofs are the evidence objects a key publishing system attaches to publication entries. A `Multiproof` carries a proof-system codec, a comment, and an ordered attribute table. The attributes hold the statement facts: the proof payload, the evidence kind (the proof-role attribute), the published key, the subject, the position attributes, and the position-derived freshness digest.
 
-A provenance log uses a multiproof as part of the evidence set for a publication entry. The evidence proves possession of the published key at the committed position of the entry. The layering is fixed: verification is protocol machinery, and log scripts are policy. This crate owns the machinery. Sites express policy through the script components and the key-path selector, beside the proof roles and the allowlists.
+A provenance log uses a multiproof as part of the evidence set for a publication entry. The evidence proves possession of the published key at the committed position of the entry. The layering is fixed: verification is protocol machinery, and the program policy is policy. This crate owns the machinery. Sites express policy through the verifier programs they pin and the key-path prefix entries they delegate, beside the proof roles and the allowlists.
 
-The container carries public evidence only. No secret material enters a `Multiproof`, and no secret key crosses a script boundary.
+The container carries public evidence only. No secret material enters a `Multiproof`, and no secret key crosses a verification boundary.
 
 ## Wire Format
 
@@ -66,16 +65,7 @@ The wire production of a `Multiproof` is:
 
 The sigil `0xd04001` is the multicodec evidence container row of the 2.0.0 sigil allocation, re-exported as the constant `SIGIL`. The proof-system codec names the proof family that produced the proof payload. `<varuint>` and `<varbytes>` are the `Varuint` and `Varbytes` primitives of `multi-util`. Attributes sort by id in the encoding, so the bytes are a canonical form of the content. The decoder accepts at most `MAX_ATTRIBUTES` (256) attributes and at most `MAX_DECODED_SIZE` (16 MiB) in total.
 
-The crate also defines the two script containers, which wrap wasm component bytes behind their own sigils. They carry no length framing: the wrapped component extends to the end of the input.
-
-```text
-<prover-script>   ::= 0xd04000 <wasm component bytes>
-<verifier-script> ::= 0xd04002 <wasm component bytes>
-```
-
-The script containers validate the sigil and the framing only. The identity of the component they carry is the caller's pin check, not a property of the container. See [The Script Components](#the-script-components).
-
-The retired statement and relay container sigils no longer decode: both codes left the multicodec table in the 2.0.0 sigil allocation, and old wire data reports `MultiproofError::RemovedSigil(u64)`. A mismatched sigil reports the named error of the decoder that reads it: the evidence decoder reports `MissingSigil` for any other opening varint, and a script decoder reports `UnknownSigil(Codec)` when the sigil names another container kind.
+The retired container sigils no longer decode: the retired statement, relay, and script container codes left the multicodec table in the 2.0.0 sigil allocation, and old wire data reports `MultiproofError::RemovedSigil(u64)`. The evidence decoder reports `MissingSigil` for any other opening varint.
 
 ## Attribute IDs
 
@@ -106,7 +96,7 @@ The six attributes from `0x0C` on are the position attributes. They mirror the p
 
 ## Proof Roles
 
-A statement names the role its proof plays through the `proof-role` attribute. The attribute carries the varuint of the role id, and for the two protocol ids it is also the kind identifier: raw id 0 is the `ProofKind::Authorization` kind, and raw id 1 is the `ProofKind::ProofOfPossession` kind, the kind that rides as the key-publication role. `Multiproof::kind()` resolves the kind through the canonical varuint of the attribute value. A kind-consuming surface — the uniform pipeline and the script exports — dispatches on the kind and rejects every other proof-role value with `MultiproofError::UnknownKind(u64)`. A site-local role has statements and views, but no kind.
+A statement names the role its proof plays through the `proof-role` attribute. The attribute carries the varuint of the role id, and for the two protocol ids it is also the kind identifier: raw id 0 is the `ProofKind::Authorization` kind, and raw id 1 is the `ProofKind::ProofOfPossession` kind, the kind that rides as the key-publication role. `Multiproof::kind()` resolves the kind through the canonical varuint of the attribute value. A kind-consuming surface — the uniform pipeline and the program runs it drives — dispatches on the kind and rejects every other proof-role value with `MultiproofError::UnknownKind(u64)`. A site-local role has statements and views, but no kind.
 
 | Role | Wire id | Mandatory attributes | Notes |
 |------|---------|----------------------|-------|
@@ -266,7 +256,7 @@ The pipeline verifies both evidence kinds with one mechanism. The canonical sequ
 
 `check_key` binds the evidence's proof of possession to the published key. The authorization kind carries no published-key binding and passes. The proof-of-possession kind must carry a `public-key` attribute that equals the published key byte for byte (`KeyBindingMismatch`) and a `key-algorithm` attribute that names the published key's codec (`KeyAlgorithmMismatch`); the record itself must carry a parseable key codec (`InvalidPublishedKey`). A missing mandatory key attribute rejects with `MissingAttribute` like the other statement rules.
 
-The policy step of a scripted verification run sits outside the one-call entry: the runtime resolves the descriptor for the event's key path before the script instantiates, and the native entry is the mechanism that run drives. See [Script Selection by Key Path](#script-selection-by-key-path).
+The policy step of a policy-driven verification run sits outside the one-call entry: the runtime resolves the pinned verifier program for the event's key path through the program policy before the program runs, and the native entry is the mechanism the canonical default run drives. See [Program Policy](#program-policy).
 
 ### The Position Context
 
@@ -660,67 +650,50 @@ assert_eq!(view.subject().unwrap(), b"example-protocol");
 
 Several site-local protocols share the `Codec::Identity` codec. The protocol of a container is the `algorithm-name` attribute, not the codec. A factory reads that attribute from the passed-in `Multiproof` and branches on it. Built-in dispatch consults a factory only when it reports `UnsupportedProofCodec` for the container's codec, so a factory never overrides a built-in view. A repeat `with_local_codec` call for the same kind and codec replaces the earlier factory, and factory errors propagate unchanged.
 
-## The Script Components
+## Program Policy
 
-The four canonical script components are the committed artifacts of the script policy layer. Each component carries no cryptography of its own: it imports the host operations of `cryptid:wacc/host@2.0.0` and drives the pipeline's steps itself. The kind is in the export name, and each export rejects evidence of another kind:
+A verification run may drive a pinned verifier program beside the pipeline's native checks. The program is pinned content: `ProgramDescriptor` pairs the program with the digest its canonical bytes must hash to, and the descriptor's `check()` recomputes the digest and rejects a mismatch before the program runs. Which program runs for a key path is the caller's policy, over two surfaces in `src/policy.rs`:
 
-| Component | Role | Kind | Export |
-|-----------|------|------|--------|
-| `for-great-justice` | prover | authorization | `for-great-justice` |
-| `move-every-zig` | verifier | authorization | `move-every-zig` |
-| `all-your-base` | prover | proof-of-possession | `all-your-base` |
-| `are-belong-to-us` | verifier | proof-of-possession | `are-belong-to-us` |
+- `ProgramPolicy` holds the delegated entries, keyed by key-path prefix: `ProgramPolicy::new().with_prefix(prefix, descriptor)` adds an entry, the entry whose prefix is the longest match of the consulted key path selects, and an earlier entry wins an equal-length tie. A key path no entry prefixes selects nothing.
+- `PrefixPolicy` is the retained name of the same policy: a prefix policy is a `ProgramPolicy`, and the prefix rules carry over unchanged.
 
-The WIT package `cryptid:multiproof@2.0.0` in `wit/pop.wit` defines the four worlds — `multiproof-auth-prover`, `multiproof-auth-verifier`, `multiproof-pop-prover`, and `multiproof-pop-verifier`. Each world imports the one vendored host interface `cryptid:wacc/host@2.0.0` of `wit/deps/wacc.wit` and exports exactly one function, and the world of an export is the only surface a script component exposes. The native prover and verifier APIs stay out of the surface: secret keys never cross the script boundary. The host backend of the interface is the `ScriptContext` of the crate's `host` module, so a host drives every operation natively over the same pipeline steps the verifier runs.
-
-The guest sources live in `components/<name>/`, one Cargo project each outside the workspace membership, and build for the `wasm32-wasip2` target. The committed bytes at `components/<name>.wasm` are immutable content: a byte change takes a crate release and a pass of `make check`, which rebuilds every guest with `--locked` and byte-compares the rebuilt components against the committed bytes. The bytes sit outside the guest package directories, because cargo packages only the files of a parent package that live outside sub-package directories.
-
-The build script pins both digests of every committed artifact in the crate: `*_BLAKE3` (blake3-256) and `*_SHA2_256` (SHA2-256) under the `ALL_YOUR_BASE`, `FOR_GREAT_JUSTICE`, `MOVE_EVERY_ZIG`, and `ARE_BELONG_TO_US` prefixes. The constant `*_WASM` is the committed bytes, and the active pin `*_HASH` selects blake3 in the default build and SHA2-256 under the `fips` feature. Both companion constants remain available in every configuration. A verifying implementation computes the digest of the bytes it is about to instantiate and compares against the active pin before instantiation, so a component the verifier does not publish cannot enter its verification path. The committed SHA2-256 digests today: `all-your-base` 83ea26d9…, `for-great-justice` d86d6aa5…, `move-every-zig` ebd9dbcc…, `are-belong-to-us` 0b8b726a….
-
-The typed handles name the artifacts. `ScriptRole` is the prover or verifier role, and its `sigil()` names the container codec. `ScriptArtifact` pairs one committed artifact with its role, kind, bytes, and both pinned digests: `digest()` is the active pin of the feature selection, and `descriptor()` carries the bytes and the active pin as a `ScriptDescriptor`. The four constants `CANONICAL_AUTH_PROVER`, `CANONICAL_AUTH_VERIFIER`, `CANONICAL_POP_PROVER`, and `CANONICAL_POP_VERIFIER` name those handles directly, `CANONICAL_SCRIPTS` walks the whole set, and `canonical_script(role, kind)` is the total dispatch over the four role-kind pairs.
-
-The script containers `ProverScript` and `VerifierScript` wrap wasm component bytes as first-class codec values a log can store on key paths and a policy can reference. Their wire form is in [Wire Format](#wire-format). The containers validate the sigil and the framing only; the identity of the component they carry is the caller's pin check against the artifact's pin, and a container whose sigil names another container kind rejects with `UnknownSigil(Codec)`.
-
-## Script Selection by Key Path
-
-Which script runs for a key path is the caller's policy. The policy surface is small:
-
-- `ScriptDescriptor { component, digest }` is the pair of wasm component bytes and the digest the bytes must hash to before instantiation.
-- `ScriptSelector` is the policy point: `select(&self, key_path)` returns the descriptor of the script the key path's verification runs, or `None` when the policy selects nothing.
-- `PrefixPolicy` holds the delegated entries, keyed by key-path prefix: `PrefixPolicy::new().with_prefix(prefix, descriptor)` adds an entry, the entry whose prefix is the longest match of the consulted key path selects, and an earlier entry wins an equal-length tie. A key path no entry prefixes selects nothing.
-
-A verification run resolves the descriptor for the event's key path before any script instantiates. The intended wiring: a previous update event writes the delegated entries, keyed by key-path prefix, and the host consults the selector when it picks the verifier script for a key path; the key-value wiring of the log that stores the entries sits outside this crate. A consult that selects nothing falls back to the caller's default — typically the canonical pinned script artifacts, through `ScriptArtifact::descriptor()` — or the caller verifies through the native pipeline itself: the native path is the mechanism, not a policy failure.
+A policy-driven verification run resolves the descriptor for the event's key path, verifies the digest pin, and executes the program over the run API of `ScriptContext` in `src/host.rs` — the executor that supplies the evidence container, the key-value pairs, and the family material the program's steps read over the shared sponge. A consult that selects nothing derives the `sign-message` challenge through the canonical default program (`default_program`): the default entry is the mechanism, not a policy failure. Delegated policy entries come from the caller — a previous update event writes them, keyed by key-path prefix, and the key-value-prefix wiring of the log that stores the entries sits outside this crate.
 
 ```rust
-use multi_proof::{CANONICAL_POP_VERIFIER, PrefixPolicy};
+use multi_transcript::{Instruction, Program, ProgramRole};
+use multi_proof::{ProgramDescriptor, ProgramPolicy};
 
-// the fallback descriptor: the pinned canonical verifier artifact
-let default_descriptor = CANONICAL_POP_VERIFIER.descriptor();
+// a pinned verifier program descriptor
+let program = Program::new(
+    ProgramRole::Verifier,
+    vec![Instruction::Absorb {
+        data_id: b"example/step".to_vec(),
+    }],
+)
+.unwrap();
+let descriptor = ProgramDescriptor::new(program);
 
 // a delegated entry a previous update event wrote, keyed by prefix
-let policy = PrefixPolicy::new().with_prefix("example/", default_descriptor);
+let policy = ProgramPolicy::new().with_prefix("example/", descriptor);
 assert!(policy.select("example/published-key-path").is_some());
 assert!(policy.select("another/path").is_none());
 ```
 
 ## Examples
 
-Two runnable examples walk the crate end to end. Neither needs a wasm runtime.
+One runnable example walks the crate end to end.
 
 `cargo run --example update_pipeline` walks the uniform pipeline over one proposed update event. The example builds the event — a subject whose pending entry publishes an ML-DSA-65 key on a key path, with fixed example position values — and the event's evidence of both kinds through the native prover API. It then prints every step of the pipeline with its ok state or its failed error for each evidence: the decode, the statement validation, the freshness check, the path and key binding checks, and the signature check. The uniform one-call entry `verify_evidence`, which runs the same sequence over both kinds, closes the walk.
 
-`cargo run --example script_containers` loads the four committed artifacts through the typed handles, wraps each in its role's script container, decodes the container back from its wire form, and prints the artifact's role, kind, sigil, active-pin digest (blake3-256 by default, not one of the SHA2-256 values above), and wrapped byte count. No wasm runtime runs: a script container validates its sigil and framing only, and the artifact's identity is its pinned digest, which the build script computed over the committed bytes.
-
 ## Workspace
 
-The workspace covers three crates and four excluded guest packages:
+The workspace covers three crates:
 
 | Crate | Responsibility |
 |-------|----------------|
-| `multi-proof` | the `Multiproof` evidence container, the attribute table and kind rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the script containers and the pinned component constants, and the key-path selection policy. The framing and the policy machinery live here. |
+| `multi-proof` | the `Multiproof` evidence container, the attribute table and kind rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the program policy over pinned program digests, and the two-stage program-run executor. The framing and the policy machinery live here. |
 | `multi-sponge` | the `Multisponge` absorb-challenge transcript, the `SpongeMode` sponge modes, and the checkpoints. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
-| the script guests `all-your-base`, `for-great-justice`, `move-every-zig`, and `are-belong-to-us` | the four canonical script components at `components/<name>`, one Cargo project each. Excluded from workspace membership. Builds for `wasm32-wasip2`. |
 
 The transcript crate exposes `Multisponge::new(domain: &[u8])`, `append_label(&mut self, label, data)`, `challenge_bytes(&mut self, label, &mut out)`, and `checkpoint(&mut self, codec) -> Result<Multihash, Error>`. `SpongeMode::Keccak` is the mode id 0 and `SpongeMode::Shake256` the mode id 1. `SpongeMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
 
@@ -732,7 +705,7 @@ The engine crate binds every proof to the caller-supplied `fs_seed` and `stateme
 |---------|---------|-------------|
 | `serde` | yes | serde serialization. Human-readable formats use named fields, and binary formats use the canonical wire bytes. |
 | `mpcith` | yes | the MPC-in-the-head proof engine through `multi-mpcith`. |
-| `fips` | no | the SHA2-256 script pin hashes and the SHAKE256 transcript duplex replace the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values differ between modes, so a proof verifies only in the mode it was built in. |
+| `fips` | no | the SHA2-256 program digest pin and the SHAKE256 transcript duplex replace the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values differ between modes, so a proof verifies only in the mode it was built in. |
 | `compat` | no | the six classic signature codecs join the authorization and key-publication allowlists beside the post-quantum default set. Enabling the feature on any crate in the build authorizes the classic codecs build-wide (Cargo feature unification), so the switch is a deployment decision. |
 | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 

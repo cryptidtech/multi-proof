@@ -85,8 +85,8 @@ pub enum MultiproofError {
     #[error("unknown container sigil {0}")]
     UnknownSigil(Codec),
     /// the retired statement sigil `0xd01330`, the retired relay sigil
-    /// `0xd01331`, the retired prover script sigil `0xd04000`, or the
-    /// retired verifier script sigil `0xd04002`
+    /// `0xd01331`, the retired prover script sigil `0xd0_4000`, or the
+    /// retired verifier script sigil `0xd0_4002`
     ///
     /// The first two codes left the multicodec table in the 2.0.0 sigil
     /// allocation, and the script container codes joined them in the

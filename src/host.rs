@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The script-context host backend of `wit/deps/wacc.wit`.
+//! The run-context host backend of the paired verification runs.
 //!
-//! The four script worlds import `cryptid:wacc/host@2.0.0`, and each
-//! export runs against one [`ScriptContext`]: the module implements every
-//! host operation of the interface natively over the shared step functions
+//! Every run — the prover stage and the verifier stage of a paired
+//! verification — executes against one [`ScriptContext`]: the module
+//! implements every host operation natively over the shared step functions
 //! of `src/transcript.rs`, `src/xeddsa.rs`, and `src/verifier.rs`, so the
-//! wasmtime harness and every integrator drive one implementation surface.
-//! No script holds secret key material, and every operation that checks
+//! program runs and every integrator drive one implementation surface.
+//! No run holds secret key material, and every operation that checks
 //! fails closed.
 //!
 //! ## The operation groups
 //!
-//! - The eight vendored WACC operations [`ScriptContext::push`],
+//! - The eight key-value machine operations [`ScriptContext::push`],
 //!   [`ScriptContext::push_value`], [`ScriptContext::branch`],
 //!   [`ScriptContext::check_eq`], [`ScriptContext::check_preimage`],
 //!   [`ScriptContext::check_preimage_value`],
 //!   [`ScriptContext::check_signature`], and [`ScriptContext::log`]: the
-//!   stack-and-check key-value machine the WACC recipes compose, over the
-//!   caller's current and proposed pairs. Their names, parameters, and
-//!   results are the vendored ones; the state they read is the script
+//!   stack-and-check key-value machine the paired runs compose, over the
+//!   caller's current and proposed pairs. The state they read is the
 //!   context's.
 //! - The five named transcript operations [`ScriptContext::transcript_init`],
 //!   [`ScriptContext::transcript_append`],
@@ -31,8 +30,8 @@
 //! - The eight evidence operations [`ScriptContext::evidence_decode`] through
 //!   [`ScriptContext::check_evidence`]: the container, gate, and binding
 //!   steps of the uniform pipeline, one host operation per pipeline step,
-//!   and the declared-slot check that runs the pipeline under the calling
-//!   script's coverage contract.
+//!   and the declared-slot check that runs the pipeline under the caller's
+//!   declared coverage contract.
 //! - The three registry operations [`ScriptContext::pq_only_codecs`],
 //!   [`ScriptContext::kem_pop_codecs`], and
 //!   [`ScriptContext::scheme_suite_registry`]: the scheme-suite registry's
@@ -45,9 +44,9 @@
 //!
 //! ## The record guard
 //!
-//! The caller of a script export supplies every field of the
-//! `update-position` record before a run starts, and the script passes the
-//! record back to the position-taking operations unchanged. Two fields are
+//! The caller of a run supplies every field of the
+//! `update-position` record before the run starts, and the caller passes
+//! the record back to the position-taking operations unchanged. Two fields are
 //! host-owned: `log_vlad` and `update_content`, the pending entry's log
 //! VLAD canonical bytes and proposal content bytes the composing host
 //! derives per the Provenance Logs Specification. The context carries its
@@ -68,17 +67,17 @@
 //! ## The declared evidence slots
 //!
 //! [`ScriptContext::check_evidence`] verifies one evidence blob of the run
-//! against the calling script's declaration, the ordered coverage contract
+//! against the caller's declaration, the ordered coverage contract
 //! the site supplies to [`ScriptContext::new`]. The slot match is
 //! first-admitting in declaration order with no cursor: a blob rides the
 //! first slot that admits its kind and codec classification, whatever
-//! checks the script ran before it. For a script of the conformant
+//! checks the run carried out before it. For a run of the conformant
 //! governing call order — one `check-evidence` call per declared check, in
-//! declaration order, the script feeding an empty blob for each slot whose
+//! declaration order, the caller feeding an empty blob for each slot whose
 //! entry carries none — the run's consumed check count at the succeeded
 //! check is its declared position, which is the count the winner rules
-//! compare. Scripts are pinned artifacts, so the order their bytes follow
-//! is fixed content the host reads as composed.
+//! compare. The declaration fixes the conformant order, so the count is
+//! fixed content the host reads as composed.
 //!
 //! ## The transcript-name binding rule
 //!
@@ -91,19 +90,19 @@
 //! reason `the namespace is not bound to this run`, and a failed operation
 //! absorbs nothing.
 //!
-//! The paired prover (unlock) script and verifier (lock) script of one run
+//! The paired prover and verifier programs of one run
 //! therefore pass one namespace name. The handoff pairs the produced state:
 //! [`ScriptContext::transcript_seal`] records the sealed checkpoint of the
 //! namespace, and [`ScriptContext::transcript_open`] succeeds only for a
 //! sealed blob that equals the recorded checkpoint of the same namespace,
 //! consumes the record, and leaves the namespace at the fresh state where
-//! the lock script re-traces.
+//! the verifier program re-traces.
 //!
 //! The namespace records the last challenge it derived for the
 //! `check-sig` cross-check, and a seal or an open clears that record. The
-//! lock script's flow is therefore one squeeze, the `sign-message` one of
-//! the pipeline, before its `check-sig`: the cross-check pairs a challenge
-//! with the live namespace state only.
+//! verifier program's flow is therefore one squeeze, the `sign-message`
+//! one of the pipeline, before its `check-sig`: the cross-check pairs a
+//! challenge with the live namespace state only.
 //!
 //! ## The fail-closed bounds
 //!
@@ -119,17 +118,17 @@
 //!   mirror the WACC VM's own limits;
 //! - [`host::TRANSCRIPT_NAME_CAP`] bounds the namespace name.
 //!
-//! The bool-returning vendored operations reply to the script with the bool
+//! The bool-returning operations reply to the caller with the bool
 //! alone. [`ScriptContext::take_failure`] carries the reason of the most
-//! recent failure for the diagnostics a WACC runtime reads off its result
-//! stack; the check operations consume a check from [`host::CHECK_FAIL_CAP`]
+//! recent failure for the diagnostics the caller reads off the run;
+//! the check operations consume a check from [`host::CHECK_FAIL_CAP`]
 //! for every failure, and past the limit every check fails, a passing
 //! check included.
 //!
 //! # Examples
 //!
-//! The paired scripts of a key publication: the prover traces the
-//! statement's steps, squeezes its challenge, and seals; the lock script
+//! The paired runs of a key publication: the prover traces the
+//! statement's steps, squeezes its challenge, and seals; the verifier
 //! opens the seal, re-traces, derives the same challenge, runs the binding
 //! checks, and verifies the signature over its own challenge.
 //!
@@ -141,7 +140,7 @@
 //! use multi_proof::role::null_link;
 //! use multi_proof::{create_key_publication_pop, verifier};
 //!
-//! // the caller's proposed update event: the position record the script
+//! // the caller's proposed update event: the position record the run
 //! // surface carries
 //! let secret = MultikeyBuilder::new(Codec::MlDsa65Priv)
 //!     .with_key_bytes(&[0x07u8; 32])
@@ -181,8 +180,8 @@
 //! .unwrap();
 //! let evidence = Vec::from(pop.proof);
 //!
-//! // one context hosts both scripts of the paired run: the site supplies
-//! // the host-owned record values and the calling script's declaration
+//! // one context hosts both stages of the paired run: the site supplies
+//! // the host-owned record values and the caller's declaration
 //! let mut host = ScriptContext::new(
 //!     Default::default(),
 //!     Default::default(),
@@ -193,7 +192,7 @@
 //! );
 //! host.transcript_init("wacc-pop");
 //!
-//! // the prover script: decode, gate, trace, challenge, seal
+//! // the prover stage: decode, gate, trace, challenge, seal
 //! assert_eq!(host.evidence_validate(&evidence, &update), VerifyResult::Valid);
 //! for step in host.evidence_step_values(&evidence).unwrap() {
 //!     assert_eq!(
@@ -204,7 +203,7 @@
 //! host.transcript_challenge("wacc-pop", verifier::SIGN_MESSAGE_LABEL, 32);
 //! let blob = host.transcript_seal("wacc-pop");
 //!
-//! // the lock script: open, re-trace, challenge, binding checks, check-sig
+//! // the verifier stage: open, re-trace, challenge, binding checks, check-sig
 //! host.transcript_open("wacc-pop", &blob).unwrap();
 //! for step in host.evidence_step_values(&evidence).unwrap() {
 //!     assert_eq!(
@@ -449,7 +448,7 @@ type Deposit = (Vec<u8>, Vec<u8>);
 /// the paired-run state the named transcript operations maintain
 ///
 /// One run binds one namespace: the seal of the namespace pairs the
-/// prover's finish with the lock script's handoff, and the challenge slots
+/// prover's finish with the verifier's handoff, and the challenge slots
 /// carry the namespace's last squeeze and its label for the `check-sig`
 /// cross-check and the program's `check-signature` pairing. The deposit
 /// lists carry the run state's pushed values: the prover run's `push`
@@ -644,7 +643,7 @@ const fn expected_step(next: usize) -> Option<&'static [u8]> {
 
 /// the hash algorithms the preimage checks accept
 ///
-/// The codes are the vendored operations' own allowance: the broken digest
+/// The codes are the preimage checks' own allowance: the broken digest
 /// functions stay out, and the strong families of the multicodec table
 /// stay in. A stored hash that does not decode through the crate's hash
 /// layer rejects anyway.
@@ -694,17 +693,17 @@ impl KvpValue {
     }
 }
 
-/// the host context of the four script worlds
+/// the host context of the paired program runs
 ///
-/// One context hosts one paired script run: the caller installs its current
+/// One context hosts one paired run: the caller installs its current
 /// and proposed key-value pairs, the run binds one transcript namespace,
 /// the evidence operations run the uniform pipeline's steps against the
 /// caller's position record, and every check fails closed. The context
 /// carries the two host-owned record values — `log_vlad` and
 /// `update_content`, which the composing host derives from its pending
-/// entry — and the declaration of the calling script, the ordered coverage
-/// contract the site supplies. Integrate the context into a wasmtime store
-/// by delegating the generated host trait's methods to these operations.
+/// entry — and the caller's declaration, the ordered coverage contract
+/// the site supplies. A host links the context natively and drives every
+/// operation over the same pipeline steps the verifier runs.
 ///
 /// Every position-taking evidence operation applies the record guard
 /// first: a position record whose host-owned values differ from the
@@ -712,15 +711,14 @@ impl KvpValue {
 /// rejected guard consumes no check.
 ///
 /// The check count of [`ScriptContext::check_evidence`] emerges from the
-/// conformant governing-script call order: the declaration's slot at index
-/// `k` is the declared check at check position `k`, a script of the root
+/// conformant governing-run call order: the declaration's slot at index
+/// `k` is the declared check at check position `k`, a run of the root
 /// pattern calls one evidence check per declared position in order and
 /// feeds an empty blob for each slot whose entry carries none, and the
 /// checks the run consumed before the succeeded one are its declared
-/// position. Scripts are pinned artifacts, so the call order their bytes
-/// carry is fixed content, and the host reads the count off the run rather
-/// than off a cursor: the slot match is first-admitting in declaration
-/// order with no cursor state.
+/// position. The declaration fixes the call order, so the host reads the
+/// count off the run rather than off a cursor: the slot match is
+/// first-admitting in declaration order with no cursor state.
 pub struct ScriptContext {
     /// the key-value pairs of the current log state
     current: BTreeMap<String, KvpValue>,
@@ -746,7 +744,7 @@ pub struct ScriptContext {
     /// pending entry, and the record guard's host-owned comparison value
     /// for `update_content`
     update_content: Vec<u8>,
-    /// the declaration of the calling script: the ordered coverage
+    /// the caller's declaration: the ordered coverage
     /// contract [`ScriptContext::check_evidence`] verifies against
     declaration: Declaration,
 }
@@ -761,7 +759,7 @@ impl ScriptContext {
     /// `update_content` values are the context's own composed record: the
     /// host derives both from its pending entry, and a script-supplied
     /// position record whose values differ rejects before any check runs.
-    /// The declaration is the calling script's coverage contract the site
+    /// The declaration is the caller's coverage contract the site
     /// supplies; a declaration of no slots declares nothing, so every
     /// evidence slot of [`ScriptContext::check_evidence`] fails closed.
     #[must_use]
@@ -1232,13 +1230,14 @@ impl ScriptContext {
     ///
     /// The seal records the namespace's sealed checkpoint and leaves the
     /// namespace sealed: it never absorbs, never derives a challenge, and
-    /// the pairing lock script opens it. An empty result reports a rejected
-    /// seal: no bound namespace, or a namespace that already sealed.
+    /// the paired verifier program opens it. An empty result reports a
+    /// rejected seal: no bound namespace, or a namespace that already
+    /// sealed.
     ///
     /// The seal blob is the blake3 checkpoint digest of the sealed state:
     /// every reader of one sealed state derives one digest, so the paired
-    /// scripts of one host build agree on the bytes the prover script seals
-    /// and the lock script opens.
+    /// programs of one host build agree on the bytes the prover seals
+    /// and the verifier opens.
     #[must_use]
     pub fn transcript_seal(&mut self, name: &str) -> Vec<u8> {
         if self.script_ops_admit(name).is_err() {
@@ -1270,10 +1269,10 @@ impl ScriptContext {
 
     /// open a sealed transcript state into the run's namespace
     ///
-    /// The lock script opens the prover-state blob of its paired unlock
-    /// script: the blob must equal the checkpoint the namespace's seal
+    /// The verifier program opens the sealed blob of its paired prover
+    /// run: the blob must equal the checkpoint the namespace's seal
     /// recorded. A passed open consumes the recorded seal and leaves the
-    /// namespace at the fresh domain-seeded state, where the lock script
+    /// namespace at the fresh domain-seeded state, where the verifier
     /// re-traces with one append per labeled step. A failed open is a
     /// state handoff error, not a verification verdict.
     ///
@@ -1440,12 +1439,12 @@ impl ScriptContext {
     ///
     /// The operation applies the record guard first: a position record
     /// whose host-owned values differ rejects before any check runs. Then
-    /// the verifier script's derived challenge — it derives the challenge
+    /// the verifier run's derived challenge — it derives the challenge
     /// with [`ScriptContext::transcript_challenge`] and passes it here —
-    /// cross-checks against the pairing of the script run's namespace the
+    /// cross-checks against the pairing of the run's namespace the
     /// host maintains: a challenge that is not 32 bytes, or one that does
     /// not match the namespace's last 32-byte squeeze, fails. This keeps
-    /// the explicit re-trace meaningful: the script, not the host, drives
+    /// the explicit re-trace meaningful: the run, not the host, drives
     /// the transcript.
     pub fn check_sig(
         &self,
@@ -1467,11 +1466,11 @@ impl ScriptContext {
         )
     }
 
-    /// check one evidence blob of the run against the script's declared
+    /// check one evidence blob of the run against the declared
     /// slots
     ///
-    /// The declaration of the calling script names the evidence slots the
-    /// script accepts; the site supplies it to [`ScriptContext::new`]. The
+    /// The declaration the caller installs names the evidence slots the
+    /// run accepts; the site supplies it to [`ScriptContext::new`]. The
     /// operation applies the record guard first — a position record whose
     /// host-owned values differ rejects before any check runs and consumes
     /// no check — and then runs the `check-evidence` semantics fail closed:
@@ -1487,7 +1486,7 @@ impl ScriptContext {
     ///   declaration order with no cursor: the host holds no call
     ///   position, so a blob a later slot also admits still rides the
     ///   earlier one. The native pipeline verifies the blob, and the
-    ///   verdict rule of the script components pairs it: the challenge the
+    ///   run's own pairing rule pairs it: the challenge the
     ///   evidence's own `sign-message` derivation produces must pair with
     ///   the run namespace state the host maintains — the same pairing
     ///   rule [`ScriptContext::check_sig`]. A pipeline failure and a
@@ -1495,12 +1494,12 @@ impl ScriptContext {
     ///   the count; a backed verdict consumes nothing.
     ///
     /// The count the run carries is the declared check position the winner
-    /// rules compare: a governing script of the conformant call order runs
+    /// rules compare: a governing run of the conformant call order runs
     /// one `check-evidence` call per declared check in declaration order
     /// and feeds an empty blob for each declared slot whose entry carries
     /// none, so the checks consumed before the succeeded one are that
-    /// check's declared position. Scripts are pinned artifacts, so the
-    /// call order that produces the count is fixed content the host need
+    /// check's declared position. The declaration fixes the call order, so
+    /// the count is fixed content the host need
     /// not re-derive: the host holds no cursor over the declaration, and
     /// the count is the only state the runs' checks leave.
     pub fn check_evidence(&mut self, evidence: &[u8], position: &UpdateContext) -> VerifyResult {

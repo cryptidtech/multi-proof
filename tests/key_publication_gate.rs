@@ -49,12 +49,13 @@ use multi_proof::allowlist::{
 };
 use multi_proof::registry::{SCHEME_SUITES, SuiteStatus, suite_for_proof_codec};
 use multi_proof::{
-    ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_WASM, Builder as StatementBuilder, Error, Family,
-    MultiproofError, PositionContext, PrefixPolicy, Purpose, Role, ScriptDescriptor, ScriptKind,
-    ScriptRole, ScriptSelector, SignStateGuard, UpdateContext, canonical_script, check_key,
-    check_path, create_key_publication_pop, null_link, verify_evidence, verify_key_publication_pop,
+    Builder as StatementBuilder, Error, Family, MultiproofError, PositionContext, PrefixPolicy,
+    ProgramDescriptor, Purpose, Role, SignStateGuard, UpdateContext, check_key, check_path,
+    create_key_publication_pop, default_program, null_link, verify_evidence,
+    verify_key_publication_pop,
 };
 use multi_sponge::SpongeMode;
+use multi_transcript::{Instruction, Program, ProgramRole};
 
 /// the key path the publication statements of these tests publish into
 const PATH: &str = "key-publication-gate-context";
@@ -583,65 +584,66 @@ fn test_a_stale_position_rejects_with_the_freshness_error() {
     check_path(&proof, &fresh).expect("the same statement binds at the fresh position");
 }
 
-// -- the key path drives the script selection
+// -- the key path drives the program selection
+
+/// a distinctive delegated verifier program the publication entry pins
+fn delegated_program() -> Program {
+    Program::new(
+        ProgramRole::Verifier,
+        vec![Instruction::Absorb {
+            data_id: b"publication/delegated-program".to_vec(),
+        }],
+    )
+    .unwrap()
+}
 
 /// the delegated entry of the publication policy: the path this suite
-/// publishes into selects the delegated script
+/// publishes into selects the delegated program descriptor
 fn publication_policy() -> PrefixPolicy {
-    PrefixPolicy::new().with_prefix(
-        PATH,
-        ScriptDescriptor {
-            component: b"delegated publication script".to_vec(),
-            digest: [0x7Eu8; 32],
-        },
-    )
+    PrefixPolicy::new().with_prefix(PATH, ProgramDescriptor::new(delegated_program()))
 }
 
-/// the canonical proof-of-possession verifier descriptor: the committed
-/// artifact's bytes and its active pin digest
-fn canonical_pop_verifier() -> ScriptDescriptor {
-    canonical_script(ScriptRole::Verifier, ScriptKind::ProofOfPossession).descriptor()
+/// the canonical default descriptor: the pinned descriptor over the
+/// default verifier program
+fn default_program_descriptor() -> ProgramDescriptor {
+    ProgramDescriptor::new(default_program())
 }
 
-/// The publication path's delegated entry selects its own script for the
-/// path and every path below it, and the consult dispatches through the
-/// trait interface the runtime drives.
+/// The publication path's delegated entry selects its own program for the
+/// path and every path below it.
 #[test]
-fn test_the_publication_path_selects_the_delegated_script() {
+fn test_the_publication_path_selects_the_delegated_program() {
     let policy = publication_policy();
-    let selector: &dyn ScriptSelector = &policy;
 
-    let delegated = selector.select(PATH).expect("the delegated prefix selects");
-    assert_eq!(
-        delegated.component,
-        b"delegated publication script".to_vec()
-    );
+    let delegated = policy.select(PATH).expect("the delegated prefix selects");
+    assert_eq!(delegated.program, delegated_program());
     assert_ne!(
         delegated.digest,
-        canonical_pop_verifier().digest,
-        "the delegated entry must not inherit the canonical pin"
+        default_program_descriptor().digest,
+        "the delegated entry must not inherit the default pin"
     );
     // a path below the delegated prefix rides it
     let below = policy.select(&format!("{PATH}/extra"));
     assert_eq!(
-        below.map(|descriptor| descriptor.component),
-        Some(b"delegated publication script".to_vec())
+        below.map(|descriptor| descriptor.program.clone()),
+        Some(delegated_program())
     );
 }
 
 /// Every path the policy selects nothing for falls back to the canonical
-/// proof-of-possession verifier, whose descriptor pins the committed
-/// artifact bytes and the active digest constant.
+/// default program, whose pinned descriptor digests its own bytes.
 #[test]
-fn test_the_other_paths_select_the_canonical_verifier() {
+fn test_the_other_paths_select_the_default_program() {
     let policy = publication_policy();
-    let canonical = canonical_pop_verifier();
+    let default_descriptor = default_program_descriptor();
 
     let selected = policy
         .select("unmanaged/path")
-        .unwrap_or_else(|| canonical.clone());
-    assert_eq!(selected.component, Vec::from(ARE_BELONG_TO_US_WASM));
-    assert_eq!(selected.digest, ARE_BELONG_TO_US_HASH);
+        .unwrap_or(&default_descriptor);
+    assert_eq!(selected.program, default_program());
+    selected
+        .check()
+        .expect("the fallback descriptor pins its own bytes");
 
     // the delegated path never falls back
     assert!(policy.select(PATH).is_some());

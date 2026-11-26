@@ -15,6 +15,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `SealedMultisponge`, and `SpongeMode`, and the identifiers named after them
   followed (`SpongeMode` attribute id, `SpongeModeMismatch` error variant);
   wire ids are unchanged.
+- **Breaking**: the wasm script container surface is removed. The prover
+  and verifier script containers, the canonical script components and
+  their pinned constants, the `component` module, and the wasmtime test
+  harness are gone; verifier programs are pinned and selected by program
+  digest through `PrefixPolicy` and `ProgramPolicy` over
+  `multi_transcript::ProgramDescriptor`, and evidence containers continue
+  to reject the retired script container sigils with `RemovedSigil(u64)`.
 
 ### CI
 

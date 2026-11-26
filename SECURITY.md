@@ -19,9 +19,9 @@ protocol: the evidence container `Multiproof`, its attribute table and the
 kinds it self-identifies, the scheme-suite registry, the codec allowlists,
 the statement transcripts, and the prover and verifier entry points over the
 implemented proof-system families. The uniform pipeline verifies an evidence
-container of either kind over a caller-supplied `UpdateContext`. The script
-machinery is part of the same surface: the wasm script containers, the host
-operations of `src/host.rs`, and the key-path selection of `src/policy.rs`.
+container of either kind over a caller-supplied `UpdateContext`. The program
+machinery is part of the same surface: the two-stage program-run executor of
+`src/host.rs`, and the program policy over program digests of `src/policy.rs`.
 The `multi-sponge` companion crate gives the sponge duplex of the
 derived challenges, and the `multi-mpcith` companion crate gives the
 MPC-in-the-head proof engine of the KEM families. This document describes
@@ -60,8 +60,8 @@ Every evidence container self-identifies its kind through the proof-role
 attribute (attribute id 0x01). Raw id 0 is the authorization kind
 (`ProofKind::Authorization`) and raw id 1 is the proof-of-possession kind
 (`ProofKind::ProofOfPossession`). One pipeline verifies both kinds, and
-every kind-consuming surface — the uniform pipeline, the script exports,
-the script policy — rejects a raw id that names neither closed with
+every kind-consuming surface — the uniform pipeline and the program runs
+it drives — rejects a raw id that names neither closed with
 `MultiproofError::UnknownKind(u64)`.
 
 Six position attributes carry the committed values of the log position the
@@ -93,7 +93,7 @@ Two checks bind the evidence to the event:
 the kind resolution, the statement rules above, the kind's codec allowlist
 consult, and the freshness check against the event's position values. The
 host's `evidence-validate` operation runs the same gate, so the native and
-the script-driven paths cannot drift apart.
+the program-run paths cannot drift apart.
 
 A statement verifier keeps a stateful signing key under a
 `SignStateGuard`. A stateful codec fails closed with
@@ -117,9 +117,9 @@ Exceeding any cap returns a named error (`TooManyAttributes`,
 `InputTooLarge`, or `ProofTooLarge`). The decoder does not panic on
 oversized input.
 
-The scripts do no wire scanning: a script container wraps its component
-bytes byte for byte. The host operations of `src/host.rs` carry the
-fail-closed caps of the script surface, and every operation enforces its
+The executor does no wire scanning beyond the evidence decode it drives.
+The host operations of `src/host.rs` carry the fail-closed caps of the run
+surface, and every operation enforces its
 cap before it does work — a capped call absorbs nothing:
 
 - `LABEL_CAP` (128) — transcript label length.
@@ -134,7 +134,7 @@ cap before it does work — a capped call absorbs nothing:
 
 `MAX_ATTRIBUTES` (256) and `MAX_DECODED_SIZE` (16 MiB) stay the wire bounds
 of the evidence container: every decode of untrusted evidence, native or
-script-driven, runs the same caps. No lift of these caps is planned in this
+program-run, runs the same caps. No lift of these caps is planned in this
 release.
 
 ## Verifier-Derived Challenges
@@ -149,8 +149,8 @@ challenge its verifier derives. The proof bytes bind at verification
 through the canonical re-encode rule: the verifier decodes the proof
 payload, re-encodes it, and rejects a mismatch.
 
-A script-driven verification re-traces that history. The lock (verifier)
-script opens the prover's sealed state and re-traces one append per labeled
+A program-run verification re-traces that history. The verifier program
+opens the prover's sealed state and re-traces one append per labeled
 step — the 14 canonical labels in order, then the two XEdDSA family
 specialization steps when the family uses them — and derives the challenge
 itself with one squeeze. It passes the challenge bytes to `check-sig`, and
@@ -158,16 +158,17 @@ the host cross-checks them against the pairing state of the named
 transcript namespace: a challenge that is not 32 bytes, or one that does
 not equal the namespace's last squeeze, fails. A challenge that pairs
 verifies through the native `verify_proof`, and a mismatch fails. The
-script, not the host, drives the transcript, so the re-trace is the
+run, not the host, drives the transcript, so the re-trace is the
 verification.
 
-The seal/open handoff pairs the two scripts of one run. The prover seals
+The seal/open handoff pairs the two stages of one run. The prover seals
 its state per namespace, and the host records the blake3 checkpoint digest
 of the sealed state as the namespace's seal. A second seal rejects and
 leaves the recorded seal pairable. An open pairs only a sealed blob equal
 to the recorded checkpoint: it consumes the record and resets the
-namespace to the fresh domain-seeded state where the lock script re-traces.
-A failed open is a state handoff error, not a verification verdict.
+namespace to the fresh domain-seeded state where the verifier program
+re-traces. A failed open is a state handoff error, not a verification
+verdict.
 
 Two bounds hold across the re-trace: a zero-length challenge squeeze
 rejects, and a failed append absorbs nothing.
@@ -214,11 +215,11 @@ verification. A mismatch rejects with `FreshnessMismatch`. A later
 provenance-log round binds those position values to committed log data.
 These crates do not prove the position itself.
 
-A script run supplies the values the same way: the host-supplied position
+A program run supplies the values the same way: the host-supplied position
 record of `update-position` carries the published key, the published path,
 and the position fields, and every check of the run — the freshness gate
 and the two binding checks — consumes the record's values. The run records
-no position of its own, and the scripts cannot substitute the publication
+no position of its own, and the run cannot substitute the publication
 values: the host composes them into the step data they feed, and no
 transcript step absorbs them separately.
 
@@ -259,53 +260,20 @@ size and the fail-closed decision. The FrodoKEM, sntrup, and hybrid rows
 are registration-only. Classic McEliece has no registry rows, no allowlist
 membership, and no code in this workspace.
 
-## The Script Components and Their Pins
+## The Verifier Programs and Their Pins
 
-The four canonical script components under `components/` carry no
-cryptography. Each component imports the host operations of
-`cryptid:wacc/host@2.0.0`, vendored in `wit/deps/wacc.wit`, and exports
-exactly one function; the export name carries the kind the component
-serves:
+A verification run may drive a pinned verifier program beside the pipeline's native checks. The program is pinned content the caller controls: `multi_transcript::ProgramDescriptor` pairs the program with the digest its canonical bytes must hash to, and the descriptor's `check()` rejects a digest that does not match the program bytes before any run. The policy of `src/policy.rs` selects the descriptor for a key path: the delegated entries are keyed by key-path prefix, the longest matching prefix selects, and a consult that selects nothing drives the canonical default program (`default_program`).
 
-- `for-great-justice`, the authorization prover
-- `move-every-zig`, the authorization verifier
-- `all-your-base`, the proof-of-possession prover
-- `are-belong-to-us`, the proof-of-possession verifier
+Every cryptographic check runs in the host operations, and the host is the trusted verifier of the integration: the executor of `src/host.rs` implements the steps a program's run drives over the shared implementations of the native pipeline, and the evidence decode, the codec allowlists, the binding checks, and the signature family rules reject closed. The descriptor digests carry no secret inputs, and the digest rule is a build-time choice: blake3-256 by default and SHA2-256 under the `fips` feature.
 
-Every cryptographic check runs in the host operations, and the host is the
-trusted verifier of the integration: the scripts drive the pipeline's
-steps through the host surface, and the host implements those steps over
-the shared implementations of the native pipeline.
-
-The component bytes are committed to the repository at
-`components/<name>.wasm` and hash-pinned. The build script computes the
-blake3-256 and SHA2-256 digests of the committed bytes into build
-constants. `src/component.rs` exports the committed bytes, both companion
-digests, and the active pin — blake3-256 by default and SHA2-256 under the
-`fips` feature — through the `ScriptRole` and `ScriptArtifact` handles:
-the four `CANONICAL_*` constants and the `canonical_script` dispatch over
-them. The committed companion digests carry no secret inputs. A test in
-`tests/component.rs` recomputes both digests of the committed bytes through
-independent hash layers and asserts the pin constants. `make check` rebuilds
-the components and byte-compares the rebuilt bytes against the committed
-bytes, so byte drift fails the build.
-
-The script containers wrap the component bytes byte for byte behind their
-sigil, with no length framing: the wrapped component extends to the end of
-the input. A container validates the sigil and the framing only, and the
-identity of the component it carries is the caller's pin check. A
-verifying host re-proves the active pin over the bytes before it
-instantiates the component, so a component the verifier does not publish
-cannot enter its verification path. A retired container sigil rejects
-closed with `RemovedSigil(u64)`, and a sigil of another container kind
-rejects closed with `UnknownSigil(Codec)`.
+The evidence decoder keeps the retired container sigils closed: a retired script container sigil rejects with `RemovedSigil(u64)` the same way the retired statement and relay codes reject, so old wire data cannot enter the verification path as evidence.
 
 ## The Publication-Record Trust Boundary
 
-A script run verifies over a record the host supplies. The `update-position`
+A program run verifies over a record the host supplies. The `update-position`
 values — the published key, the published path, and the position fields of
 the proposed update event — feed the binding checks directly, and the run
-records no position of its own. A script cannot substitute any publication
+records no position of its own. A run cannot substitute any publication
 value: the host composes them into the step data they feed, the
 `sign-message` challenge step included, and no transcript step absorbs
 them separately.
@@ -322,11 +290,12 @@ the one committed there. Binding the record to the committed log data is a
 later provenance-log responsibility (shared log state, completion-plan
 item P-2), like the freshness note of the split of duty above.
 
-## The Lock Scripts Do Not Run the Statement Gate
+## The Governing Run Does Not Run the Statement Gate
 
-The lock (verifier) scripts run no `evidence-validate` statement gate. The
-operation exists on the host surface, but no canonical lock-script flow
-calls it: the re-trace derives the challenge, the binding checks run, and
+The verifier program of a governing run executes no `evidence-validate`
+statement gate. The operation exists on the host surface, but the
+canonical governing call order places no statement-gate call: the re-trace
+derives the challenge, the binding checks run, and
 the signature verifies, while the statement rules that `evidence-validate`
 front-runs run only if the host calls that gate.
 
@@ -338,9 +307,9 @@ depth:
   equal to the recorded checkpoint. A run without a sealed prover state
   has nothing an open pairs.
 - The transcript-namespace binding pairs the run: one namespace belongs to
-  one paired script run, the host binds the name at the run's first
-  transcript operation, and the lock script re-traces only the namespace
-  state its paired prover sealed.
+  one paired run, the host binds the name at the run's first
+  transcript operation, and the verifier program re-traces only the
+  namespace state its paired prover sealed.
 - The `check-sig` challenge cross-check pairs the run: the challenge must
   equal the namespace's last 32-byte squeeze, and the signature must
   verify over it through the native `verify_proof`.
@@ -353,21 +322,21 @@ native pipeline.
 
 ## The Check-Evidence Surface
 
-The `check-evidence` operation of `cryptid:wacc/host@2.0.0` runs the
-multi-check evidence checks of a lock script, and the declaration of the
-calling script is its coverage contract. The declaration names the
-evidence slots the script accepts in check order: the slot at index `k`
+The `check-evidence` operation of the executor in `src/host.rs` runs the
+multi-check evidence checks of a governing run, and the declaration the
+run carries is its coverage contract. The declaration names the
+evidence slots the run accepts in check order: the slot at index `k`
 is the declared check at check position `k`, each slot names the evidence
 kinds and codec classes it admits, and the declaration is content the
-site controls — a script is a pinned component artifact, so an attacker
-controls only the entry evidence the script feeds, never the declaration
+site controls — the site supplies it to the executor, so an attacker
+controls only the entry evidence the run feeds, never the declaration
 itself.
 
 The operation can only reject, and it never admits. The `check-evidence`
 semantics fail closed:
 
 - A declared slot whose entry carries the evidence blob verifies through
-  the native pipeline and the verdict rule of the script components: an
+  the native pipeline and the run's pairing verdict: an
   evidence blob the pipeline backs never depends on the declaration. A
   false verdict consumes one from the run's check count.
 - A declared slot whose entry carries no blob is a failed check, and it
@@ -386,7 +355,7 @@ position 1, and one-time codec admission in every slot.
 
 The check binds against the position record's host-owned fields: the
 `log-vlad` and `update-content` values of an `update-position` the caller
-of a script export supplies belong to the host, which carries its own
+of a run supplies belong to the host, which carries its own
 copy, and a script-supplied record whose values differ rejects before any
 check runs. The other record fields bind the evidence through the same
 freshness and path and key checks the pipeline entries run, so an attacker
@@ -398,9 +367,9 @@ rejects, and rejects never admit.
 The `fips` feature changes two algorithm selections, and the selections
 must ship together:
 
-- The four script pin hashes switch from blake3 to their SHA2-256
-  companion values. The `fips` selections take both of their hash codecs
-  (SHA2-256 for the pins, SHAKE256 for the sponge) from the
+- The program digest rule switches from blake3-256 to its SHA2-256
+  companion value. The `fips` selections take both of their hash codecs
+  (SHA2-256 for the pin, SHAKE256 for the sponge) from the
   `SAFE_FIPS_CODECS` list of `multi-hash`, and tests pin both memberships.
 - The transcript sponge is SHAKE256 instead of Keccak-f1600
   (`SpongeMode::ACTIVE`).
@@ -428,22 +397,20 @@ Views carry no cryptography and no secret material.
 
 The statement protocol proves possession of a key at a position. Nothing in
 these crates guarantees delivery of a statement, availability of a log, or
-acceptance of an entry. Verification is protocol machinery. The lock and
-unlock scripts of a provenance log express policy above these protocol
+acceptance of an entry. Verification is protocol machinery. The verifier
+programs of a provenance log express policy above these protocol
 checks.
 
 ## Host Support
 
-The three crates are std-only native code, and no wasm host implementation
-ships: the host operations of `src/host.rs` are native code a host binary
-links and runs. The four script components are wasm guests with no
-cryptography, and the test harness of `tests/component.rs` instantiates
-the committed components under `wasmtime` and implements the host
-operations over the native APIs in tests only.
+The three crates are std-only native code. The host operations of
+`src/host.rs` are native code a host binary links and runs, and the
+two-stage program runs execute over the same operations — no guest or
+component implementation ships.
 
-`SignStateGuard` remains process-local. A script run carries no
+`SignStateGuard` remains process-local. A program run carries no
 leaf-consumption guard: the host's `check-signature` fails a stateful
-codec closed in the script context, and the `check-sig` verification runs
+codec closed in the run context, and the `check-sig` verification runs
 the native `verify_proof` with no guard, a stateful codec included. A
 stateful proof consumes its leaf only through the native pipeline a caller
 drives with its own guard.
@@ -498,10 +465,10 @@ and a selection whose every candidate dropped out reports `LadderExhausted`.
 The reuse rejection runs before the winner rules compare anything, so no
 rung ranks a candidate the site has already refused.
 
-The governing declarations of the script surface admit one-time
+The governing declarations admit one-time
 classified codecs only, so every evidence a governing run verifies
-consumes a position the site records. Governing declarations that run
-over the script surface carry no guard: the script host's evidence
+consumes a position the site records. Governing runs carry no guard: the
+run's evidence
 operations and `check-sig` verification run the native pipeline with no
 guard, a stateful codec included, and the site-level reuse rejection and
 record persistence run in the site's own native verification of the

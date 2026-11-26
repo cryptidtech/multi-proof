@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, fmt};
 /// carries the container header — the role, the family, and the purpose —
 /// the ordered attribute table, and the framed family payload. The
 /// retired statement sigil `0xd01330`, the retired relay sigil `0xd01331`,
-/// and the retired script container sigils `0xd04000` and `0xd04002`
+/// and the retired script container sigils `0xd0_4000` and `0xd0_4002`
 /// reject at decode with [`MultiproofError::RemovedSigil`].
 pub const SIGIL: Codec = Codec::MultiproofEvidence;
 
@@ -29,33 +29,8 @@ const REMOVED_SIGILS: [u64; 2] = [0xd0_1330, 0xd0_1331];
 ///
 /// The evidence decoder reports them as
 /// [`MultiproofError::RemovedSigil`] like the retired statement and relay
-/// sigils; the script container decoder of the component module keeps its
-/// own sigil check until its removal.
+/// sigils.
 const REMOVED_SCRIPT_SIGILS: [u64; 2] = [0xd0_4000, 0xd0_4002];
-
-/// decode the container sigil that opens the wire bytes
-///
-/// The shared first step of every evidence-protocol container decoder: the
-/// sigil varint splits off the payload, a retired sigil varint reports
-/// [`MultiproofError::RemovedSigil`], and every other decode failure
-/// propagates as the transparent multicodec error.
-///
-/// # Errors
-///
-/// Returns [`MultiproofError::RemovedSigil`] for the retired `0xd01330`
-/// and `0xd01331` varint bytes, and the multicodec error of an unparseable
-/// or unknown sigil varint otherwise.
-pub(crate) fn decode_container_sigil(bytes: &[u8]) -> Result<(Codec, &[u8]), Error> {
-    Codec::try_decode_from(bytes).map_err(|err| -> Error {
-        if let Ok((raw, _)) = Varuint::<u64>::try_decode_from(bytes) {
-            let inner = raw.to_inner();
-            if REMOVED_SIGILS.contains(&inner) {
-                return MultiproofError::RemovedSigil(inner).into();
-            }
-        }
-        err.into()
-    })
-}
 
 /// decode the evidence sigil that opens a multiproof container
 ///

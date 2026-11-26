@@ -322,8 +322,8 @@ impl Declaration {
     /// the canonical bytes a declaration digest hashes
     ///
     /// The digest is fixed over the canonical encoding, so the value is a
-    /// content-determined comparison value for declarations the way script
-    /// pins are for component bytes.
+    /// content-determined comparison value for declarations the way program
+    /// digest pins are for program bytes.
     ///
     /// # Errors
     ///

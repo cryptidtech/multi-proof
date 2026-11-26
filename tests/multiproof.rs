@@ -5,8 +5,7 @@
 use multi_codec::Codec;
 use multi_proof::{
     AttrId, Builder, CONTAINER_VERSION, Error, Family, Multiproof, MultiproofError,
-    PROVER_SCRIPT_SIGIL, PositionContext, Purpose, Role, SIGIL, VERIFIER_SCRIPT_SIGIL,
-    VerifierScript, null_link, statement,
+    PositionContext, Purpose, Role, SIGIL, null_link, statement,
 };
 use multi_sponge::SpongeMode;
 use multi_trait::{Null, TryDecodeFrom};
@@ -558,13 +557,13 @@ fn test_canonical_statement_is_the_proof_free_wire_form() {
     );
 }
 
-/// The retired statement and relay sigils of the 2.0.0 allocation report
-/// their removal at decode: the container decoder maps their varint bytes
-/// to the named removal error, and both script decoders report the same
-/// removal for the same bytes instead of an unknown-code error.
+/// The retired statement, relay, and script sigils of the 2.0.0
+/// allocation report their removal at the evidence decode: the container
+/// decoder maps their varint bytes to the named removal error instead of
+/// an unknown-code error.
 #[test]
 fn test_retired_sigils_report_their_removal() {
-    for raw in [0xd0_1330u64, 0xd0_1331] {
+    for raw in [0xd0_1330u64, 0xd0_1331, 0xd0_4000, 0xd0_4002] {
         let mut wire = Vec::from(Varuint(raw));
         wire.extend_from_slice(&[0x01, 0x02]);
 
@@ -577,91 +576,5 @@ fn test_retired_sigils_report_their_removal() {
             "unexpected container error for {raw:x}: {err:?}"
         );
         assert_eq!(err.kind(), "Multiproof");
-
-        let err = multi_proof::ProverScript::try_from(wire.as_slice()).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
-            ),
-            "unexpected prover error for {raw:x}: {err:?}"
-        );
-
-        let err = VerifierScript::try_from(wire.as_slice()).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
-            ),
-            "unexpected verifier error for {raw:x}: {err:?}"
-        );
     }
-}
-
-/// A container decode keys on the evidence sigil: the redesigned program
-/// container retired both script sigils, so a script wire reports its
-/// removal at the evidence decode instead of a plain sigil mismatch, while
-/// each script decoder still keys on its own sigil and reports the decoded
-/// sigil of any other container kind.
-#[test]
-fn test_script_and_evidence_container_kinds_reject_each_other() {
-    for (sigil, raw) in [
-        (PROVER_SCRIPT_SIGIL, 0xd0_4000u64),
-        (VERIFIER_SCRIPT_SIGIL, 0xd0_4002),
-    ] {
-        let mut wire = Vec::from(sigil);
-        wire.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
-
-        let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
-            ),
-            "unexpected container error for {sigil:?}: {err:?}"
-        );
-    }
-
-    // the evidence wire behind a script decoder reports the container kind
-    // it found instead
-    let mut evidence = Vec::from(SIGIL);
-    evidence.extend_from_slice(&[0x01, 0x02]);
-    let err = multi_proof::ProverScript::try_from(evidence.as_slice()).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofEvidence))
-        ),
-        "unexpected prover error: {err:?}"
-    );
-    let err = VerifierScript::try_from(evidence.as_slice()).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofEvidence))
-        ),
-        "unexpected verifier error: {err:?}"
-    );
-
-    // a prover script wire rejects a verifier decode and the reverse
-    let mut prover = Vec::from(PROVER_SCRIPT_SIGIL);
-    prover.extend_from_slice(&[0x01, 0x02]);
-    let err = VerifierScript::try_from(prover.as_slice()).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofProver))
-        ),
-        "unexpected verifier error: {err:?}"
-    );
-    let mut verifier = Vec::from(VERIFIER_SCRIPT_SIGIL);
-    verifier.extend_from_slice(&[0x01, 0x02]);
-    let err = multi_proof::ProverScript::try_from(verifier.as_slice()).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownSigil(Codec::MultiproofVerifier))
-        ),
-        "unexpected prover error: {err:?}"
-    );
 }

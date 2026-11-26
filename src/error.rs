@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::AttrId;
-use crate::ProofRole;
+use crate::{Family, Purpose};
 use multi_codec::Codec;
 
 /// errors created by this library
@@ -63,32 +63,51 @@ impl Error {
 /// container-level multiproof errors
 ///
 /// These cover the wire form and the statement rules the container enforces
-/// itself: sigil, attribute framing, and size caps from decoding; missing,
-/// contradictory, or malformed statement attributes from both the wire
-/// decode and the builder.
+/// itself: sigil, header fields, attribute framing, and size caps from
+/// decoding; missing, contradictory, or malformed statement attributes from
+/// both the wire decode and the builder.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum MultiproofError {
-    /// the wire data does not start with the multiproof sigil
+    /// the wire data does not start with the multiproof evidence sigil
+    ///
+    /// An input whose first varuint is not a sigil the implementation
+    /// knows encodes no object and rejects.
     #[error("missing multiproof sigil")]
     MissingSigil,
-    /// a script container names another container type, so its bytes are
-    /// not the prover or verifier script the decoder expected
+    /// a container names another container type, so its bytes are not the
+    /// prover or verifier container the decoder expected
     #[error("unknown container sigil {0}")]
     UnknownSigil(Codec),
-    /// the retired statement sigil 0xd01330 or retired relay sigil 0xd01331
+    /// the retired statement sigil `0xd01330`, the retired relay sigil
+    /// `0xd01331`, the retired prover script sigil `0xd04000`, or the
+    /// retired verifier script sigil `0xd04002`
     ///
-    /// Both codes left the multicodec table in the 2.0.0 sigil allocation.
-    /// The decoder maps their varint bytes to this variant so old wire data
-    /// reports its removal instead of an unknown-code error.
+    /// The first two codes left the multicodec table in the 2.0.0 sigil
+    /// allocation, and the script container codes joined them in the
+    /// program container redesign. The decoder maps their varint bytes to
+    /// this variant so old wire data reports its removal instead of an
+    /// unknown-code error.
     #[error("removed container sigil 0x{0:x}")]
     RemovedSigil(u64),
-    /// the proof-role attribute carries neither the authorization nor the
-    /// proof-of-possession kind, so no script or pipeline step of the
-    /// uniform protocol dispatches for it
-    #[error("unknown evidence kind {0}")]
-    UnknownKind(u64),
+    /// the container-version field is not the version tag of this
+    /// container form, so the bytes carry a layout this decoder does not
+    /// read
+    #[error("unknown container version {0}")]
+    UnknownContainerVersion(u64),
+    /// the role field of the container header sits outside the verifier
+    /// and prover roles, and the role space has no site-local band
+    #[error("reserved container role id {0}")]
+    ReservedRole(u64),
+    /// the family field of the container header sits in the reserved
+    /// range between the built-in families and the site-local band
+    #[error("reserved container family id {0}")]
+    ReservedFamily(u64),
+    /// the purpose field of the container header sits in the reserved
+    /// range between the built-in purposes and the site-local band
+    #[error("reserved container purpose id {0}")]
+    ReservedPurpose(u64),
     /// the container lacks a position attribute a path, key, or freshness
     /// binding check compares against
     #[error("missing {0} position attribute")]
@@ -120,24 +139,31 @@ pub enum MultiproofError {
     /// returns them as its remainder instead.
     #[error("the wire buffer carries {0} extra bytes after the decoded container")]
     TrailingBytes(usize),
-    /// a statement must carry a non-empty proof-data attribute
-    #[error("proof-data attribute is mandatory and must not be empty")]
-    MissingProofData,
-    /// the proof role id sits in the reserved range between the protocol
-    /// roles and the site-local base
-    #[error("reserved proof role id {0}")]
-    ReservedRole(u64),
-    /// a site-local proof role references its role name, but none is present
-    #[error("site-local proof role requires a role-name attribute")]
+    /// a site-local family requires a role-name attribute, but none is
+    /// present
+    #[error("site-local family requires a role-name attribute")]
     MissingRoleName,
-    /// a protocol proof role carries a role-name attribute, which only
-    /// site-local roles may carry
-    #[error("protocol proof role {0} must not carry a role-name attribute")]
+    /// a built-in family carries a role-name attribute, which only
+    /// site-local families may carry
+    #[error("built-in family {0} must not carry a role-name attribute")]
     UnexpectedRoleName(u64),
-    /// the proof-system codec has neither a built-in family nor a registered
-    /// site-local implementation
+    /// a built-in family carries a scheme-suite attribute, which only
+    /// statements of a built-in family may carry
+    #[error("site-local family must not carry a scheme-suite attribute")]
+    UnexpectedSchemeSuite,
+    /// the container carries no proof-system codec, either because its
+    /// proof-system codec has neither a built-in family nor a registered
+    /// site-local implementation, or because the container resolves no
+    /// scheme suite
     #[error("unsupported proof codec: {0}")]
     UnsupportedProofCodec(Codec),
+    /// the family payload does not decode as the container's proof family
+    /// requires: a payload object of the wrong shape, trailing octets after
+    /// the decoded family payload object, or a family payload object that
+    /// does not canonically re-encode to the payload bytes the container
+    /// carries
+    #[error("invalid family payload: {0}")]
+    InvalidProofPayload(&'static str),
     /// the key-algorithm attribute does not name the codec of the public-key
     /// attribute
     #[error("key-algorithm {key_algorithm} does not match public-key codec {public_key}")]
@@ -147,7 +173,8 @@ pub enum MultiproofError {
         /// the key codec carried by the public-key attribute
         public_key: Codec,
     },
-    /// a statement mandatory attribute is absent for the statement's role or codec
+    /// a statement mandatory attribute is absent for the statement's purpose
+    /// or family
     #[error("missing {0} attribute")]
     MissingAttribute(AttrId),
     /// the role-name attribute is empty or longer than 64 bytes; a role-name
@@ -160,35 +187,39 @@ pub enum MultiproofError {
     /// an attribute value violates the value rules of the attribute table
     #[error("invalid {0} attribute value: {1}")]
     InvalidAttribute(AttrId, &'static str),
-    /// the scheme-suite attribute value does not equal the registered suite
-    /// string of the statement's codec pairing
-    #[error("unknown scheme suite: {0}")]
-    UnknownSchemeSuite(String),
     /// the paired scheme suite is not registered, or is registered but its
     /// proof gate has not passed, so no proof of the suite verifies or
     /// builds yet
     #[error("scheme suite {0} is not registered or pending its proof gate")]
     UnsupportedSuite(String),
-    /// the registered suite does not allow the proof role the statement
-    /// carries
+    /// the registered suite does not serve the purpose the statement carries
     ///
-    /// Statement validation consults the registered suite's role table
+    /// Statement validation consults the registered suite's purpose table
     /// with [`crate::registry::SuiteRoles::allows`]: a suite that rejects
-    /// the role rejects every statement of that role naming the suite.
-    /// This consult is build-independent; the verifier separately consults
-    /// the feature-gated codec allowlists afterwards.
-    #[error("scheme suite {suite} does not allow the {role} proof role")]
+    /// the purpose rejects every statement of that purpose naming the
+    /// suite. This consult is build-independent; the verifier separately
+    /// consults the feature-gated codec allowlists afterwards.
+    #[error("scheme suite {suite} does not serve the {purpose} purpose")]
     RoleNotAllowed {
         /// the scheme-suite string the statement carries
         suite: String,
-        /// the proof role the statement carries
-        role: ProofRole,
+        /// the purpose the statement carries
+        purpose: Purpose,
     },
-    /// the proof payload exceeds the per-suite proof cap registered for the
-    /// statement's scheme suite
-    #[error("proof data size {size} exceeds suite cap {max}")]
+    /// the registered suite serves a container family other than the one
+    /// the statement carries
+    #[error("scheme suite {suite} serves the {family} family")]
+    FamilyMismatch {
+        /// the scheme-suite string the statement carries
+        suite: String,
+        /// the family the statement carries
+        family: Family,
+    },
+    /// the proof material exceeds the per-suite proof cap registered for
+    /// the statement's scheme suite
+    #[error("proof material size {size} exceeds suite cap {max}")]
     ProofTooLarge {
-        /// the size of the proof-data attribute value in bytes
+        /// the size of the family payload in bytes
         size: usize,
         /// the per-suite maximum proof size in bytes
         max: usize,
@@ -197,25 +228,27 @@ pub enum MultiproofError {
     /// position values derive
     #[error("freshness attribute does not match the position-derived freshness")]
     FreshnessMismatch,
-    /// the statement binds a transcript mode other than the mode this build
+    /// the statement binds a sponge mode other than the mode this build
     /// of the library runs, so its challenges derive differently
-    #[error("statement transcript mode {claimed} does not match the active mode {active}")]
+    #[error("statement sponge mode {claimed} does not match the active mode {active}")]
     SpongeModeMismatch {
-        /// the transcript-mode id the statement claims
+        /// the sponge-mode id the statement claims
         claimed: u8,
-        /// the transcript-mode id of this build
+        /// the sponge-mode id of this build
         active: u8,
     },
     /// a codec outside the authorization allowlist active in this build was
-    /// consulted for the authorization role
-    #[error("codec {0} is not authorized for the authorization role in this build")]
+    /// consulted for the log-event-authorization purpose
+    #[error("codec {0} is not authorized for the log-event-authorization purpose in this build")]
     NonPqAuthorization(Codec),
     /// a codec outside the key-publication allowlist active in this build was
-    /// consulted for the key-publication role
+    /// consulted for the key-publication-authorization purpose
     ///
     /// The XEdDSA codec bypasses this gate in every build; the compat codecs
     /// pass only when the crate builds with the `compat` feature.
-    #[error("codec {0} is not authorized for the key-publication role in this build")]
+    #[error(
+        "codec {0} is not authorized for the key-publication-authorization purpose in this build"
+    )]
     NonPqKeyPublication(Codec),
     /// the statement's proof-system codec does not match the codec the proof
     /// payload carries, or the proof payload does not sign for the key
@@ -227,21 +260,21 @@ pub enum MultiproofError {
         /// the codec of the proof payload, or of the key the proof must sign for
         signature: Codec,
     },
-    /// the entry point verified a different proof-role family than the one
-    /// the statement carries
-    #[error("statement proof role {found} does not match the expected role {expected}")]
-    RoleMismatch {
-        /// the proof role the verification entry point handles
-        expected: ProofRole,
-        /// the proof role the statement carries
-        found: ProofRole,
+    /// the verification entry point resolved a different purpose than the
+    /// one the statement carries
+    #[error("statement purpose {found} does not match the expected purpose {expected}")]
+    PurposeMismatch {
+        /// the purpose the verification entry point handles
+        expected: Purpose,
+        /// the purpose the statement carries
+        found: Purpose,
     },
     /// a stateful signature codec reached verification without the
     /// stateful-key guard the fail-closed rule requires
     #[error("stateful signature codec {0} requires a SignStateGuard to verify")]
     StatefulKeyUnguarded(Codec),
     /// a stateful signature claims a leaf index that the guard already
-    /// consumed, for the same public key in any role
+    /// consumed, for the same public key in any purpose
     #[error("stateful signature leaf index {0} was already consumed")]
     StatefulLeafReuse(u64),
     /// a stateful signature claims a leaf index that is not above the last
@@ -256,7 +289,7 @@ pub enum MultiproofError {
     /// path the proposed update event modifies
     #[error("the evidence's context does not bind the key path of the proposed update event")]
     PathBindingMismatch,
-    /// a proof-of-possession evidence does not carry the key the proposed
+    /// a key-publication evidence does not carry the key the proposed
     /// update event publishes
     #[error("the evidence's public key does not equal the key the proposed update event publishes")]
     KeyBindingMismatch,
@@ -291,32 +324,35 @@ impl MultiproofError {
             Self::MissingSigil => "MissingSigil",
             Self::UnknownSigil(_) => "UnknownSigil",
             Self::RemovedSigil(_) => "RemovedSigil",
-            Self::UnknownKind(_) => "UnknownKind",
+            Self::UnknownContainerVersion(_) => "UnknownContainerVersion",
+            Self::ReservedRole(_) => "ReservedRole",
+            Self::ReservedFamily(_) => "ReservedFamily",
+            Self::ReservedPurpose(_) => "ReservedPurpose",
             Self::MissingPositionAttribute(_) => "MissingPositionAttribute",
             Self::DuplicateAttribute(_) => "DuplicateAttribute",
             Self::TooManyAttributes(_, _) => "TooManyAttributes",
             Self::InputTooLarge { .. } => "InputTooLarge",
             Self::TrailingBytes(_) => "TrailingBytes",
-            Self::MissingProofData => "MissingProofData",
-            Self::ReservedRole(_) => "ReservedRole",
             Self::MissingRoleName => "MissingRoleName",
             Self::UnexpectedRoleName(_) => "UnexpectedRoleName",
+            Self::UnexpectedSchemeSuite => "UnexpectedSchemeSuite",
             Self::UnsupportedProofCodec(_) => "UnsupportedProofCodec",
+            Self::InvalidProofPayload(_) => "InvalidProofPayload",
             Self::KeyAlgorithmMismatch { .. } => "KeyAlgorithmMismatch",
             Self::MissingAttribute(_) => "MissingAttribute",
             Self::InvalidRoleName => "InvalidRoleName",
             Self::InvalidSchemeSuite => "InvalidSchemeSuite",
             Self::InvalidAttribute(_, _) => "InvalidAttribute",
-            Self::UnknownSchemeSuite(_) => "UnknownSchemeSuite",
             Self::UnsupportedSuite(_) => "UnsupportedSuite",
             Self::RoleNotAllowed { .. } => "RoleNotAllowed",
+            Self::FamilyMismatch { .. } => "FamilyMismatch",
             Self::ProofTooLarge { .. } => "ProofTooLarge",
             Self::FreshnessMismatch => "FreshnessMismatch",
             Self::SpongeModeMismatch { .. } => "SpongeModeMismatch",
             Self::NonPqAuthorization(_) => "NonPqAuthorization",
             Self::NonPqKeyPublication(_) => "NonPqKeyPublication",
             Self::CodecMismatch { .. } => "CodecMismatch",
-            Self::RoleMismatch { .. } => "RoleMismatch",
+            Self::PurposeMismatch { .. } => "PurposeMismatch",
             Self::StatefulKeyUnguarded(_) => "StatefulKeyUnguarded",
             Self::StatefulLeafReuse(_) => "StatefulLeafReuse",
             Self::StatefulLeafRegression(_) => "StatefulLeafRegression",
@@ -381,7 +417,32 @@ mod tests {
             MultiproofError::RemovedSigil(0xd0_1330).kind(),
             "RemovedSigil"
         );
-        assert_eq!(MultiproofError::UnknownKind(0x40).kind(), "UnknownKind");
+        assert_eq!(
+            MultiproofError::UnknownContainerVersion(65).kind(),
+            "UnknownContainerVersion"
+        );
+        assert_eq!(MultiproofError::ReservedRole(2).kind(), "ReservedRole");
+        assert_eq!(MultiproofError::ReservedFamily(2).kind(), "ReservedFamily");
+        assert_eq!(
+            MultiproofError::ReservedPurpose(2).kind(),
+            "ReservedPurpose"
+        );
+        assert_eq!(
+            MultiproofError::PurposeMismatch {
+                expected: Purpose::KeyPublicationAuthorization,
+                found: Purpose::LogEventAuthorization,
+            }
+            .kind(),
+            "PurposeMismatch"
+        );
+        assert_eq!(
+            MultiproofError::FamilyMismatch {
+                suite: "ml-dsa-65-v1".to_string(),
+                family: Family::Mpcith,
+            }
+            .kind(),
+            "FamilyMismatch"
+        );
         assert_eq!(
             MultiproofError::PositionAttributeMismatch(AttrId::SeqNo).kind(),
             "PositionAttributeMismatch"
@@ -411,17 +472,9 @@ mod tests {
             "CodecMismatch"
         );
         assert_eq!(
-            MultiproofError::RoleMismatch {
-                expected: ProofRole::KeyPublication,
-                found: ProofRole::Authorization,
-            }
-            .kind(),
-            "RoleMismatch"
-        );
-        assert_eq!(
             MultiproofError::RoleNotAllowed {
                 suite: "xeddsa-x25519-v1".to_string(),
-                role: ProofRole::Authorization,
+                purpose: Purpose::LogEventAuthorization,
             }
             .kind(),
             "RoleNotAllowed"
@@ -453,15 +506,13 @@ mod tests {
         }
         .into();
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::MissingAttribute(AttrId::ProofRole);
+        let err = MultiproofError::MissingAttribute(AttrId::SpongeMode);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::InvalidRoleName;
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::InvalidSchemeSuite;
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::InvalidAttribute(AttrId::Freshness, "must be exactly 32 bytes");
-        assert_ne!(err.to_string(), "");
-        let err = MultiproofError::UnknownSchemeSuite("eddsa-msig-v1".to_string());
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::UnsupportedSuite("ml-kem-768-vg-v1".to_string());
         assert_ne!(err.to_string(), "");
@@ -486,14 +537,19 @@ mod tests {
             signature: Codec::MlDsa87Msig,
         };
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::RoleMismatch {
-            expected: ProofRole::KeyPublication,
-            found: ProofRole::Authorization,
+        let err = MultiproofError::PurposeMismatch {
+            expected: Purpose::LogEventAuthorization,
+            found: Purpose::KeyPublicationAuthorization,
+        };
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::FamilyMismatch {
+            suite: "xeddsa-x25519-v1".to_string(),
+            family: Family::SignedChallenge,
         };
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::RoleNotAllowed {
             suite: "xeddsa-x25519-v1".to_string(),
-            role: ProofRole::Authorization,
+            purpose: Purpose::LogEventAuthorization,
         };
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::StatefulKeyUnguarded(Codec::XmssSha210256Msig);
@@ -506,11 +562,15 @@ mod tests {
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::UnknownSigil(Codec::Ed25519Pub);
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::RemovedSigil(0xd0_1331);
+        let err = MultiproofError::RemovedSigil(0xd0_4002);
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::UnknownKind(0x40);
+        let err = MultiproofError::UnknownContainerVersion(65);
         assert_ne!(err.to_string(), "");
-        let err = MultiproofError::MissingPositionAttribute(AttrId::PrevCid);
+        let err = MultiproofError::ReservedFamily(2);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::ReservedPurpose(2);
+        assert_ne!(err.to_string(), "");
+        let err = MultiproofError::MissingPositionAttribute(AttrId::PrevLink);
         assert_ne!(err.to_string(), "");
         let err = MultiproofError::PositionAttributeMismatch(AttrId::Subject);
         assert_ne!(err.to_string(), "");

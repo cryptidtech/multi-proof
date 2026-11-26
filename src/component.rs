@@ -4,7 +4,7 @@
 //!
 //! The four canonical scripts are the committed artifacts of the protocol:
 //!
-//! | artifact | role | kind | export |
+//! | artifact | role | purpose | export |
 //! |----------|------|------|--------|
 //! | [`FOR_GREAT_JUSTICE_WASM`] | prover | authorization | `for-great-justice` |
 //! | [`MOVE_EVERY_ZIG_WASM`] | verifier | authorization | `move-every-zig` |
@@ -64,10 +64,7 @@
 //! [`canonical_script`], and [`CANONICAL_SCRIPTS`] walks the whole set.
 
 use crate::{
-    Error,
-    error::MultiproofError,
-    multiproof::{ProofKind, decode_container_sigil},
-    policy::ScriptDescriptor,
+    Error, error::MultiproofError, multiproof::decode_container_sigil, policy::ScriptDescriptor,
 };
 use multi_codec::Codec;
 
@@ -170,6 +167,19 @@ pub enum ScriptRole {
     Verifier,
 }
 
+/// the evidence kind a script artifact covers
+///
+/// The kind is the script's own classification of the evidence its run
+/// serves; it is not the container header of the evidence protocol, which
+/// carries the statement's role, family, and purpose directly.
+#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
+pub enum ScriptKind {
+    /// the authorization evidence kind
+    Authorization,
+    /// the proof-of-possession evidence kind
+    ProofOfPossession,
+}
+
 impl ScriptRole {
     /// the script container sigil of the role
     #[must_use]
@@ -193,7 +203,7 @@ pub struct ScriptArtifact {
     /// the script role the artifact serves
     pub role: ScriptRole,
     /// the evidence kind the artifact's script covers
-    pub kind: ProofKind,
+    pub kind: ScriptKind,
     /// the committed component bytes
     pub bytes: &'static [u8],
     /// the blake3-256 pin of the committed bytes
@@ -235,7 +245,7 @@ impl ScriptArtifact {
 /// the canonical authorization prover artifact: `for-great-justice`
 pub const CANONICAL_AUTH_PROVER: ScriptArtifact = ScriptArtifact {
     role: ScriptRole::Prover,
-    kind: ProofKind::Authorization,
+    kind: ScriptKind::Authorization,
     bytes: FOR_GREAT_JUSTICE_WASM,
     blake3: FOR_GREAT_JUSTICE_BLAKE3,
     sha2_256: FOR_GREAT_JUSTICE_SHA2_256,
@@ -244,7 +254,7 @@ pub const CANONICAL_AUTH_PROVER: ScriptArtifact = ScriptArtifact {
 /// the canonical authorization verifier artifact: `move-every-zig`
 pub const CANONICAL_AUTH_VERIFIER: ScriptArtifact = ScriptArtifact {
     role: ScriptRole::Verifier,
-    kind: ProofKind::Authorization,
+    kind: ScriptKind::Authorization,
     bytes: MOVE_EVERY_ZIG_WASM,
     blake3: MOVE_EVERY_ZIG_BLAKE3,
     sha2_256: MOVE_EVERY_ZIG_SHA2_256,
@@ -253,7 +263,7 @@ pub const CANONICAL_AUTH_VERIFIER: ScriptArtifact = ScriptArtifact {
 /// the canonical proof-of-possession prover artifact: `all-your-base`
 pub const CANONICAL_POP_PROVER: ScriptArtifact = ScriptArtifact {
     role: ScriptRole::Prover,
-    kind: ProofKind::ProofOfPossession,
+    kind: ScriptKind::ProofOfPossession,
     bytes: ALL_YOUR_BASE_WASM,
     blake3: ALL_YOUR_BASE_BLAKE3,
     sha2_256: ALL_YOUR_BASE_SHA2_256,
@@ -262,7 +272,7 @@ pub const CANONICAL_POP_PROVER: ScriptArtifact = ScriptArtifact {
 /// the canonical proof-of-possession verifier artifact: `are-belong-to-us`
 pub const CANONICAL_POP_VERIFIER: ScriptArtifact = ScriptArtifact {
     role: ScriptRole::Verifier,
-    kind: ProofKind::ProofOfPossession,
+    kind: ScriptKind::ProofOfPossession,
     bytes: ARE_BELONG_TO_US_WASM,
     blake3: ARE_BELONG_TO_US_BLAKE3,
     sha2_256: ARE_BELONG_TO_US_SHA2_256,
@@ -288,21 +298,21 @@ pub const CANONICAL_SCRIPTS: [ScriptArtifact; 4] = [
 /// # Examples
 ///
 /// ```
-/// use multi_proof::{ProofKind, ScriptRole, canonical_script};
+/// use multi_proof::{ScriptKind, ScriptRole, canonical_script};
 ///
 /// // every role-kind pair dispatches to one artifact
-/// let verifier = canonical_script(ScriptRole::Verifier, ProofKind::ProofOfPossession);
+/// let verifier = canonical_script(ScriptRole::Verifier, ScriptKind::ProofOfPossession);
 /// assert_eq!(verifier.role, ScriptRole::Verifier);
-/// assert_eq!(verifier.kind, ProofKind::ProofOfPossession);
+/// assert_eq!(verifier.kind, ScriptKind::ProofOfPossession);
 /// assert_eq!(verifier.role.sigil(), multi_proof::VERIFIER_SCRIPT_SIGIL);
 /// ```
 #[must_use]
-pub const fn canonical_script(role: ScriptRole, kind: ProofKind) -> &'static ScriptArtifact {
+pub const fn canonical_script(role: ScriptRole, kind: ScriptKind) -> &'static ScriptArtifact {
     match (role, kind) {
-        (ScriptRole::Prover, ProofKind::Authorization) => &CANONICAL_AUTH_PROVER,
-        (ScriptRole::Verifier, ProofKind::Authorization) => &CANONICAL_AUTH_VERIFIER,
-        (ScriptRole::Prover, ProofKind::ProofOfPossession) => &CANONICAL_POP_PROVER,
-        (ScriptRole::Verifier, ProofKind::ProofOfPossession) => &CANONICAL_POP_VERIFIER,
+        (ScriptRole::Prover, ScriptKind::Authorization) => &CANONICAL_AUTH_PROVER,
+        (ScriptRole::Verifier, ScriptKind::Authorization) => &CANONICAL_AUTH_VERIFIER,
+        (ScriptRole::Prover, ScriptKind::ProofOfPossession) => &CANONICAL_POP_PROVER,
+        (ScriptRole::Verifier, ScriptKind::ProofOfPossession) => &CANONICAL_POP_VERIFIER,
     }
 }
 

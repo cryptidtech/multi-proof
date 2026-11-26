@@ -6,14 +6,14 @@
 //! [`statement_transcript`] and the committed wire bytes of the canonical
 //! attribute block and the canonical statement each vector replays. The
 //! vectors bind the proof-free statement: the committed framing constants
-//! carry no proof-data attribute, so they do not move when a statement's
-//! proof payload changes, and a challenge over the absorbed history is a
-//! value the prover can sign. The `transcript-mode` step binds the sponge of
-//! the running build, so one committed table exists per build
-//! configuration: the default build runs the legacy Keccak duplex (mode id
-//! 0) and the `fips` build runs the SHAKE256 duplex (mode id 1). A build
-//! checks only its own table, and the challenge vectors of the two tables
-//! differ by design, which is the mode-binding property the statement rules
+//! carry no proof bytes, so they do not move when a statement's family
+//! payload changes, and a challenge over the absorbed history is a value
+//! the prover can sign. The `sponge-mode` step binds the sponge of the
+//! running build, so one committed table exists per build configuration:
+//! the default build runs the legacy Keccak duplex (mode id 0) and the
+//! `fips` build runs the SHAKE256 duplex (mode id 1). A build checks only
+//! its own table, and the challenge vectors of the two tables differ by
+//! design, which is the mode-binding property the statement rules
 //! enforce.
 //!
 //! Every committed constant of the active table sits between a
@@ -38,10 +38,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use multi_codec::Codec;
 use multi_proof::statement::{ATTRS_FRAMING, canonical_attributes, canonical_statement};
 use multi_proof::transcript::{DOMAIN, PROTOCOL_VERSION, statement_transcript};
-use multi_proof::{AttrId, Builder, Multiproof, ROLE_SITE_LOCAL_BASE};
+use multi_proof::{AttrId, Builder, Family, Multiproof, Purpose, Role, SITE_LOCAL_BASE};
 use multi_sponge::{Multisponge, SpongeMode};
 use multi_util::{CodecInfo, Varuint};
 
@@ -58,39 +57,40 @@ mod kat {
     pub const MODE_ID: u8 = 0;
     /// canonical attribute block of the eddsa authorization statement
     // KAT-REGEN-BEGIN mode0-eddsa-attrs
-    pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
+    pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d7631040b0100";
     // KAT-REGEN-END mode0-eddsa-attrs
     /// canonical statement of the eddsa authorization statement
     // KAT-REGEN-BEGIN mode0-eddsa-stmt
-    pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
+    pub const EDDSA_STMT: &str = "8180c106400100001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7204050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0100";
     // KAT-REGEN-END mode0-eddsa-stmt
     /// challenge of the eddsa statement under the sign-message label
     // KAT-REGEN-BEGIN mode0-eddsa-ch-sign-message
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
-        "b0f90bc250a74d402bd7bdff0814480ea18a5b10f8349f0c088fea077e1d8d0a";
+        "332bf2392666c3bea42893ead16bb1a8f612408e5f6a9cb34614960b46806210";
     // KAT-REGEN-END mode0-eddsa-ch-sign-message
     /// challenge of the eddsa statement under the mpcith-seed label
     // KAT-REGEN-BEGIN mode0-eddsa-ch-mpcith-seed
     pub const EDDSA_CH_MPCITH_SEED: &str =
-        "f5eb4316143d09db753da75e257c5eebc95adb1212f4296f161357358526cd6d";
+        "0e12c4cc6c4eee6190cad61f4baec24903e18236acb3636bb42e507accf1232f";
     // KAT-REGEN-END mode0-eddsa-ch-mpcith-seed
     /// canonical attribute block of the site-local key-publication statement
     // KAT-REGEN-BEGIN mode0-site-attrs
-    pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0100";
+    pub const SITE_ATTRS: &str =
+        "776163632d706f702d61747472732d76310302086b61742d736974650a076b61742d616c670b0100";
     // KAT-REGEN-END mode0-site-attrs
     /// canonical statement of the site-local key-publication statement
     // KAT-REGEN-BEGIN mode0-site-stmt
-    pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0100";
+    pub const SITE_STMT: &str = "8180c1064001878080801087808080101e7472616e736372697074206b6e6f776e2d616e7377657220766563746f720302086b61742d736974650a076b61742d616c670b0100";
     // KAT-REGEN-END mode0-site-stmt
     /// challenge of the site-local statement under the sign-message label
     // KAT-REGEN-BEGIN mode0-site-ch-sign-message
     pub const SITE_CH_SIGN_MESSAGE: &str =
-        "b2d8c792826e625918e911571563c1b897af95df8a2aa93817f705f59728ffe0";
+        "ee9f187eb3cd836cc6e2259abac7a7a6bf6be63b020f809bf2266414341e704d";
     // KAT-REGEN-END mode0-site-ch-sign-message
     /// challenge of the site-local statement under the mpcith-seed label
     // KAT-REGEN-BEGIN mode0-site-ch-mpcith-seed
     pub const SITE_CH_MPCITH_SEED: &str =
-        "18ad65ef4ab98e7b80b3409c4fde553fd74086e28203861cc6f2546e8957b721";
+        "8576f86a0a06fa3742cd6e2a79cfb02153d4af4df74e855ec646b526d1f4ed3b";
     // KAT-REGEN-END mode0-site-ch-mpcith-seed
 }
 
@@ -101,67 +101,74 @@ mod kat {
     pub const MODE_ID: u8 = 1;
     /// canonical attribute block of the eddsa authorization statement
     // KAT-REGEN-BEGIN mode1-eddsa-attrs
-    pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d763105010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
+    pub const EDDSA_ATTRS: &str = "776163632d706f702d61747472732d7631040b0101";
     // KAT-REGEN-END mode1-eddsa-attrs
     /// canonical statement of the eddsa authorization statement
     // KAT-REGEN-BEGIN mode1-eddsa-stmt
-    pub const EDDSA_STMT: &str = "8180c10683a6c0061e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7205010100050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
+    pub const EDDSA_STMT: &str = "8180c106400100001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f7204050b6b61742d7375626a65637408205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090d65646473612d6d7369672d76310b0101";
     // KAT-REGEN-END mode1-eddsa-stmt
     /// challenge of the eddsa statement under the sign-message label
     // KAT-REGEN-BEGIN mode1-eddsa-ch-sign-message
     pub const EDDSA_CH_SIGN_MESSAGE: &str =
-        "ed2d39e8f7e56e04b5dec204fe042e4d6dba7237599e96563350d60dd6f94dc0";
+        "cb991f6673a561697f347f16a8866ed8feb0ca0ec10bb8d3b06e652a1a523da6";
     // KAT-REGEN-END mode1-eddsa-ch-sign-message
     /// challenge of the eddsa statement under the mpcith-seed label
     // KAT-REGEN-BEGIN mode1-eddsa-ch-mpcith-seed
     pub const EDDSA_CH_MPCITH_SEED: &str =
-        "897bb729f23e4cb453b793d995bc7ec5c1253c91ce7479f53e4015b210332ebb";
+        "aa17d3c4147c7c15b436a9d508615d162993ec263db378147f8fcfc5491c8434";
     // KAT-REGEN-END mode1-eddsa-ch-mpcith-seed
     /// canonical attribute block of the site-local key-publication statement
     // KAT-REGEN-BEGIN mode1-site-attrs
-    pub const SITE_ATTRS: &str = "776163632d706f702d61747472732d7631040105878080801002086b61742d736974650a076b61742d616c670b0101";
+    pub const SITE_ATTRS: &str =
+        "776163632d706f702d61747472732d76310302086b61742d736974650a076b61742d616c670b0101";
     // KAT-REGEN-END mode1-site-attrs
     /// canonical statement of the site-local key-publication statement
     // KAT-REGEN-BEGIN mode1-site-stmt
-    pub const SITE_STMT: &str = "8180c106001e7472616e736372697074206b6e6f776e2d616e7377657220766563746f72040105878080801002086b61742d736974650a076b61742d616c670b0101";
+    pub const SITE_STMT: &str = "8180c1064001878080801087808080101e7472616e736372697074206b6e6f776e2d616e7377657220766563746f720302086b61742d736974650a076b61742d616c670b0101";
     // KAT-REGEN-END mode1-site-stmt
     /// challenge of the site-local statement under the sign-message label
     // KAT-REGEN-BEGIN mode1-site-ch-sign-message
     pub const SITE_CH_SIGN_MESSAGE: &str =
-        "ce4a1785159e08a4a368c61a959adb7ff9fb2a21515dc926e8299a5ed087c8f9";
+        "8fd970d157b894e00936dabe2d8773b47412948bcf2ce37db669afc7996bc20e";
     // KAT-REGEN-END mode1-site-ch-sign-message
     /// challenge of the site-local statement under the mpcith-seed label
     // KAT-REGEN-BEGIN mode1-site-ch-mpcith-seed
     pub const SITE_CH_MPCITH_SEED: &str =
-        "8b6a43fa3f5a9965bc04c3f329c8f02981767e97c55a21ba764fc90b9c57d43c";
+        "26d6941320d07f1c37b17e3245a95e050a234db1d51340c1866eeb4d411e03a5";
     // KAT-REGEN-END mode1-site-ch-mpcith-seed
 }
 
 /// the fixed eddsa authorization statement of the vectors
 fn eddsa_statement() -> Multiproof {
-    Builder::new(Codec::EddsaMsig)
-        .with_comment("transcript known-answer vector")
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_subject(b"kat-subject")
-        .with_freshness(&[0x5Au8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap()
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("transcript known-answer vector")
+    .with_payload(vec![0x42u8; 64])
+    .with_subject(b"kat-subject")
+    .with_freshness(&[0x5Au8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap()
 }
 
 /// the fixed site-local key-publication statement of the vectors
 fn site_local_statement() -> Multiproof {
-    Builder::new(Codec::Identity)
-        .with_comment("transcript known-answer vector")
-        .with_proof_data(&[0x77u8; 16])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("kat-site")
-        .with_algorithm_name("kat-alg")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap()
+    Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 7),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7),
+    )
+    .with_comment("transcript known-answer vector")
+    .with_payload(vec![0x77u8; 16])
+    .with_role_name("kat-site")
+    .with_algorithm_name("kat-alg")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -257,34 +264,38 @@ fn regen_table() {
     kat_regen::splice_all(Path::new(SOURCE), &blocks);
 }
 
-/// a challenge does not move when only the statement's proof data changes
+/// a challenge does not move when only the statement's family payload
+/// changes
 #[test]
 fn test_proof_data_never_moves_a_challenge() {
     kat_regen::maybe_regen(regen_table);
-    let base = Builder::new(Codec::EddsaMsig)
-        .with_comment("transcript known-answer vector")
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_subject(b"kat-subject")
-        .with_freshness(&[0x5Au8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
-    let other = Builder::new(Codec::EddsaMsig)
-        .with_comment("transcript known-answer vector")
-        .with_proof_data(&[0x9Eu8; 512])
-        .with_proof_role(0)
-        .with_subject(b"kat-subject")
-        .with_freshness(&[0x5Au8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
-    assert_ne!(
-        base.attributes.get(&AttrId::ProofData),
-        other.attributes.get(&AttrId::ProofData)
-    );
+    let base = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("transcript known-answer vector")
+    .with_payload(vec![0x42u8; 64])
+    .with_subject(b"kat-subject")
+    .with_freshness(&[0x5Au8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
+    let other = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("transcript known-answer vector")
+    .with_payload(vec![0x9Eu8; 512])
+    .with_subject(b"kat-subject")
+    .with_freshness(&[0x5Au8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
+    assert_ne!(base.payload(), other.payload());
     assert_eq!(
         challenge(&base, b"sign-message"),
         challenge(&other, b"sign-message")
@@ -318,7 +329,7 @@ fn test_eddsa_statement_matches_the_committed_vectors() {
     assert_eq!(hex(&canonical_attributes(&mp)), kat::EDDSA_ATTRS);
     assert_eq!(hex(&canonical_statement(&mp)), kat::EDDSA_STMT);
     // every derived challenge of the statement carries the mode id the
-    // table pins: the transcript-mode step sits between the protocol header
+    // table pins: the sponge-mode step sits between the protocol header
     // and the attribute steps
     let attrs = &mp.attributes;
     let mode = attrs.get(&AttrId::SpongeMode).unwrap();
@@ -351,12 +362,14 @@ fn replay_documented_absorb(mp: &Multiproof) -> Multisponge {
     transcript.append_label(b"protocol", DOMAIN);
     transcript.append_label(b"version", &Vec::from(Varuint(PROTOCOL_VERSION)));
     transcript.append_label(
-        b"transcript-mode",
+        b"sponge-mode",
         &Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
     );
     transcript.append_label(b"proof-codec", &Vec::from(mp.codec()));
-    let steps: [(&[u8], AttrId); 6] = [
-        (b"proof-role", AttrId::ProofRole),
+    // the header role step carries the varuint octets of the wire header's
+    // role field, not an attribute value
+    transcript.append_label(b"proof-role", &Vec::from(Varuint(mp.role().id())));
+    let steps: [(&[u8], AttrId); 5] = [
         (b"key-algorithm", AttrId::KeyAlgorithm),
         (b"public-key", AttrId::PublicKey),
         (b"subject", AttrId::Subject),

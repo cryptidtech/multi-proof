@@ -3,16 +3,17 @@
 //! Walk the uniform verification pipeline over one proposed update event.
 //!
 //! The example builds the event — a subject whose pending entry publishes a
-//! key on a key path — and the event's evidence of both kinds through the
-//! native prover API: an authorization evidence and a proof-of-possession
-//! evidence. Each evidence then runs the pipeline's steps in order with the
-//! result of every step printed: the decode, the attribute validation, the
-//! freshness check, the path and key binding checks, and the signature
-//! check. The uniform one-call entry `verify_evidence`, which runs the same
-//! sequence over both kinds, closes the walk.
+//! key on a key path — and the event's evidence of both purposes through the
+//! native prover API: a log-event-authorization evidence and a
+//! key-publication-authorization evidence. Each evidence then runs the
+//! pipeline's steps in order with the result of every step printed: the
+//! decode, the attribute validation, the freshness check, the path and key
+//! binding checks, and the signature check. The uniform one-call entry
+//! `verify_evidence`, which runs the same sequence over both purposes,
+//! closes the walk.
 
-use multi_cid::Cid;
 use multi_codec::Codec;
+use multi_hash::Multihash;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::freshness;
 use multi_proof::transcript;
@@ -23,33 +24,25 @@ use multi_proof::{
 };
 use std::fmt::Display;
 
-/// a sha2-256 multihash over fixed bytes, as the example entry's CIDs carry
-fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
+/// a sha2-256 multihash over fixed bytes, as the example entry's links
+/// carry
+fn fixed_multihash(data: &[u8]) -> Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the example's proposed update event record
 ///
 /// The subject identity publishes an ML-DSA-65 key on the example key path;
-/// the pending entry's position values use fixed example CIDs.
+/// the pending entry's position values use fixed example links.
 fn update_context(published_key: &Multikey) -> UpdateContext {
     UpdateContext {
         subject: b"example-update-subject".to_vec(),
         seqno: 42,
-        prev_cid: fixed_cid(b"example-update previous entry"),
-        lipmaa_cid: fixed_cid(b"example-update lipmaa link"),
-        log_genesis_cid: fixed_cid(b"example-update genesis entry"),
+        prev_link: fixed_multihash(b"example-update previous entry"),
+        lipmaa_link: fixed_multihash(b"example-update lipmaa link"),
+        log_genesis_link: fixed_multihash(b"example-update genesis entry"),
         entry_version: 1,
         protocol_version: 1,
         published_key: Vec::from(published_key.clone()),
@@ -110,14 +103,15 @@ fn run_pipeline(proof: &Multiproof, update: &UpdateContext) -> Result<(), Error>
     //    position values, and its key path
     show("4. path", check_path(&mp, update))?;
     // 5. key: the evidence's proof-of-possession binds to the key the event
-    //    publishes; the authorization kind passes without a key binding
+    //    publishes; the log-event-authorization purpose passes without a
+    //    key binding
     show("5. key", check_key(&mp, update))?;
     // 6. signature: the proof payload verifies for the sign-message
     //    challenge the evidence transcript derives
     show("6. signature", signature_check(&mp))?;
 
     // the uniform one-call entry runs the canonical sequence over both
-    // kinds, with a fresh guard per verification
+    // purposes, with a fresh guard per verification
     let mut guard = SignStateGuard::new();
     show(
         "uniform verify_evidence",
@@ -143,41 +137,37 @@ fn main() {
         update.published_path, update.seqno
     );
 
-    // the authorization evidence and the proof-of-possession evidence of
-    // the event, built through the native prover API: the authorization
-    // role takes no context, and the publication role carries the key path
-    // as its context
+    // the log-event-authorization evidence and the key-publication evidence
+    // of the event, built through the native prover API: the
+    // log-event-authorization purpose takes no context, and the
+    // key-publication purpose carries the key path as its context
     let auth = create_authorization_pop(&secret, "ml-dsa-65-v1", &update.position())
-        .expect("the authorization evidence builds");
+        .expect("the log-event-authorization evidence builds");
     let pop = create_key_publication_pop(
         &secret,
         "ml-dsa-65-v1",
         update.published_path.as_bytes(),
         &update.position(),
     )
-    .expect("the proof-of-possession evidence builds");
+    .expect("the key-publication evidence builds");
     println!(
-        "the prover built the event's authorization evidence: kind {:?}, {} attributes",
-        auth.proof
-            .kind()
-            .expect("the evidence self-identifies its kind"),
+        "the prover built the event's log-event-authorization evidence: purpose {:?}, {} attributes",
+        auth.proof.purpose(),
         auth.proof.attributes.len()
     );
     println!(
-        "the prover built the event's proof-of-possession evidence: kind {:?}, {} attributes",
-        pop.proof
-            .kind()
-            .expect("the evidence self-identifies its kind"),
+        "the prover built the event's key-publication evidence: purpose {:?}, {} attributes",
+        pop.proof.purpose(),
         pop.proof.attributes.len()
     );
 
-    // both kinds verify through the same pipeline
-    println!("\nverifying the authorization evidence:");
+    // both purposes verify through the same pipeline
+    println!("\nverifying the log-event-authorization evidence:");
     run_pipeline(&auth.proof, &update)
-        .expect("the authorization evidence verifies through the pipeline");
-    println!("\nverifying the proof-of-possession evidence:");
+        .expect("the log-event-authorization evidence verifies through the pipeline");
+    println!("\nverifying the key-publication evidence:");
     run_pipeline(&pop.proof, &update)
-        .expect("the proof-of-possession evidence verifies through the pipeline");
+        .expect("the key-publication evidence verifies through the pipeline");
 
-    println!("\nboth kinds verified through the uniform pipeline");
+    println!("\nboth purposes verified through the uniform pipeline");
 }

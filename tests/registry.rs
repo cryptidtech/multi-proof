@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scheme-suite registry integration tests: the row counts, the one-to-one
 //! suite and codec pairing, the lookup functions, the per-class caps, the
-//! proof-role rules, the codec allowlists' uniqueness and membership, the
-//! authorization consult through the build feature, the evidence kinds
-//! riding the role tables, and the ML-DSA pairing over the position
-//! attributes.
+//! purpose rules, the codec allowlists' uniqueness and membership, the
+//! purpose consults through the build feature, and the ML-DSA pairing over
+//! the position attributes.
 
 use multi_codec::Codec;
 use multi_proof::registry::{
@@ -13,11 +12,11 @@ use multi_proof::registry::{
     suite_for_proof_codec,
 };
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, ProofRole, SCHEME_SUITE_MAX,
-    allowlist,
+    AttrId, Builder, Error, Family, Multiproof, MultiproofError, Purpose, Role, SCHEME_SUITE_MAX,
+    SITE_LOCAL_BASE, allowlist,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::Null as _;
+use multi_util::CodecInfo as _;
 
 /// a suite string is non-empty lowercase ASCII of bounded length; digits and
 /// dashes shape registered names
@@ -196,7 +195,7 @@ fn test_status_by_class() {
 }
 
 #[test]
-fn test_role_rules_by_class() {
+fn test_purpose_rules_by_class() {
     for row in &SCHEME_SUITES {
         assert!(
             row.roles.key_publication,
@@ -204,17 +203,16 @@ fn test_role_rules_by_class() {
             row.suite
         );
         assert!(
-            row.roles.allows(ProofRole::KeyPublication),
+            row.roles.allows(Purpose::KeyPublicationAuthorization),
             "key publication allowed for suite `{}`",
             row.suite
         );
         assert!(
-            row.roles
-                .allows(ProofRole::SiteLocal(multi_proof::ROLE_SITE_LOCAL_BASE)),
-            "site-local roles are a site-local policy question"
+            !row.roles.allows(Purpose::SiteLocal(SITE_LOCAL_BASE)),
+            "site-local purposes are a site-local policy question"
         );
     }
-    // the 33 authorization-capable PQ suites allow the authorization role
+    // the 33 log-event-capable PQ suites allow the log-event purpose
     let pq_rows = SCHEME_SUITES
         .iter()
         .filter(|row| allowlist::is_pq_signature_codec(row.key_codec))
@@ -224,11 +222,14 @@ fn test_role_rules_by_class() {
         .iter()
         .filter(|row| allowlist::is_pq_signature_codec(row.key_codec))
     {
-        assert_eq!(row.roles.authorization, AuthorizationPolicy::Always);
-        assert!(row.roles.allows(ProofRole::Authorization));
+        assert_eq!(
+            row.roles.log_event_authorization,
+            AuthorizationPolicy::Always
+        );
+        assert!(row.roles.allows(Purpose::LogEventAuthorization));
     }
-    // the six compat suites allow the authorization role only through the
-    // `compat` feature gate in authorize_authorization_role
+    // the six compat suites track the policy the build consults through the
+    // `compat` feature gate in authorize_log_event
     let compat_rows = SCHEME_SUITES
         .iter()
         .filter(|row| allowlist::is_compat_signature_codec(row.key_codec))
@@ -238,11 +239,14 @@ fn test_role_rules_by_class() {
         .iter()
         .filter(|row| allowlist::is_compat_signature_codec(row.key_codec))
     {
-        assert_eq!(row.roles.authorization, AuthorizationPolicy::CompatFeature);
+        assert_eq!(
+            row.roles.log_event_authorization,
+            AuthorizationPolicy::CompatFeature
+        );
         assert!(
-            row.roles.allows(ProofRole::Authorization),
+            row.roles.allows(Purpose::LogEventAuthorization),
             "SuiteRoles tracks the policy, not the build feature; the feature \
-             gate lives in authorize_authorization_role"
+             gate lives in authorize_log_event"
         );
     }
 }
@@ -261,8 +265,8 @@ fn test_gate_pending_rows_fail_closed() {
             row.suite
         );
         assert!(
-            !row.roles.allows(ProofRole::Authorization),
-            "gate-pending suite `{}` rejects the authorization role",
+            !row.roles.allows(Purpose::LogEventAuthorization),
+            "gate-pending suite `{}` rejects the log-event purpose",
             row.suite
         );
     }
@@ -349,13 +353,13 @@ fn test_allowlist_predicates_match_membership() {
     }
 }
 
-/// every post-quantum sigil authorizes the authorization role in every
+/// every post-quantum sigil authorizes the log-event purpose in every
 /// build
 #[test]
-fn test_authorization_role_allows_the_pq_list() {
+fn test_log_event_purpose_allows_the_pq_list() {
     for codec in allowlist::PQ_ONLY_SIGIL_CODECS {
         assert!(
-            allowlist::authorize_authorization_role(codec).is_ok(),
+            allowlist::authorize_log_event(codec).is_ok(),
             "{codec:?} must authorize in every build"
         );
     }
@@ -364,7 +368,7 @@ fn test_authorization_role_allows_the_pq_list() {
 /// the codecs both lists reject report their codec through the named
 /// authorization error, in whichever configuration the build runs
 #[test]
-fn test_authorization_role_rejects_the_same_codecs_in_either_configuration() {
+fn test_log_event_purpose_rejects_the_same_codecs_in_either_configuration() {
     for codec in [
         Codec::Ed25519Mldsa65Msig,
         Codec::Mayo2Msig,
@@ -374,7 +378,7 @@ fn test_authorization_role_rejects_the_same_codecs_in_either_configuration() {
     .into_iter()
     .chain(allowlist::KEM_POP_CODECS)
     {
-        let err = allowlist::authorize_authorization_role(codec)
+        let err = allowlist::authorize_log_event(codec)
             .expect_err("a codec outside both allowlists never authorizes");
         assert!(
             matches!(
@@ -394,127 +398,169 @@ fn test_compat_rows_consult_the_build_feature() {
         let row = suite_for_proof_codec(codec)
             .expect("every compat codec carries its registered suite row");
         assert_eq!(
-            row.roles.authorization,
+            row.roles.log_event_authorization,
             AuthorizationPolicy::CompatFeature,
             "{codec:?}: the registry row must carry the compat policy"
         );
         #[cfg(feature = "compat")]
         assert!(
-            allowlist::authorize_authorization_role(codec).is_ok(),
+            allowlist::authorize_log_event(codec).is_ok(),
             "the compat feature must admit {codec:?}"
         );
         #[cfg(not(feature = "compat"))]
         assert!(
-            allowlist::authorize_authorization_role(codec).is_err(),
+            allowlist::authorize_log_event(codec).is_err(),
             "{codec:?} must stay unauthorized without the compat feature"
         );
     }
 }
 
-/// the evidence kinds ride the role tables: for every registered suite, the
-/// kind consults answer exactly what the role consults answer
+/// the pipeline purpose consults ride the row purpose tables through the
+/// build feature: for every implemented suite row, the consult answers what
+/// the row's policy answers, the feature gap of the compat policy aside
 #[test]
-fn test_evidence_kinds_ride_the_role_tables() {
+fn test_purpose_consults_ride_the_row_tables() {
     for row in &SCHEME_SUITES {
-        assert_eq!(
-            row.roles.allows(ProofKind::Authorization.role()),
-            row.roles.allows(ProofRole::Authorization),
-            "suite `{}`: the authorization kind must ride the authorization role's policy",
-            row.suite
-        );
-        assert_eq!(
-            row.roles.allows(ProofKind::ProofOfPossession.role()),
-            row.roles.allows(ProofRole::KeyPublication),
-            "suite `{}`: the proof-of-possession kind must ride the key-publication flag",
-            row.suite
-        );
+        let Some(proof_codec) = row.proof_codec else {
+            continue;
+        };
+        // the row policy is build-independent: the consult carries the
+        // feature gate the compat rows track as policy
+        let consult = allowlist::authorize_purpose(Purpose::LogEventAuthorization, proof_codec);
+        match row.roles.log_event_authorization {
+            AuthorizationPolicy::Never => {
+                assert!(
+                    consult.is_err(),
+                    "`{}` never serves the log-event purpose",
+                    row.suite
+                );
+            }
+            AuthorizationPolicy::Always => {
+                assert!(
+                    consult.is_ok(),
+                    "`{}` serves the log-event purpose",
+                    row.suite
+                );
+            }
+            AuthorizationPolicy::CompatFeature => {
+                #[cfg(feature = "compat")]
+                assert!(
+                    consult.is_ok(),
+                    "the compat feature admits the log-event purpose of `{}`",
+                    row.suite
+                );
+                #[cfg(not(feature = "compat"))]
+                assert!(
+                    consult.is_err(),
+                    "`{}` serves the log-event purpose only under the compat feature",
+                    row.suite
+                );
+            }
+        }
+        // the key-publication consult admits the xeddsa codec and the PQ
+        // codecs in every build, and the compat codecs only under the
+        // feature the compat rows track as policy
+        let consult =
+            allowlist::authorize_purpose(Purpose::KeyPublicationAuthorization, proof_codec);
+        if allowlist::is_pq_signature_codec(proof_codec) || proof_codec == Codec::XeddsaMsig {
+            assert!(
+                consult.is_ok(),
+                "`{}` publishes keys in every build: {proof_codec:?}",
+                row.suite
+            );
+        } else {
+            #[cfg(feature = "compat")]
+            assert!(
+                consult.is_ok(),
+                "the compat feature admits the key publication of `{}`",
+                row.suite
+            );
+            #[cfg(not(feature = "compat"))]
+            assert!(
+                consult.is_err(),
+                "`{}` publishes keys only under the compat feature",
+                row.suite
+            );
+        }
     }
 }
 
-/// a fixed ML-DSA-65 statement of either kind carries all six position
-/// attributes, reads its kind back, and survives the wire round trip under
-/// the registered suite
+/// a fixed ML-DSA-65 statement of either purpose carries all six position
+/// attributes, reads its purpose back through the header, and survives the
+/// wire round trip under the registered suite
 #[test]
-fn test_ml_dsa_suite_carries_position_attributes_for_both_kinds() {
+fn test_ml_dsa_suite_carries_position_attributes_for_both_purposes() {
     let row = suite_for_proof_codec(Codec::MlDsa65Msig).expect("the ML-DSA-65 suite row registers");
-    let genesis_cid = fixed_cid(b"registry genesis entry");
-    let prev_cid = fixed_cid(b"registry previous entry");
+    let (public_wire, public_codec) = ml_dsa_65_pub_key();
+    let genesis_link = fixed_multihash(b"registry genesis entry");
+    let prev_link = fixed_multihash(b"registry previous entry");
 
-    for (role_id, kind) in [
-        (ProofKind::Authorization.id(), ProofKind::Authorization),
-        (
-            ProofKind::ProofOfPossession.id(),
-            ProofKind::ProofOfPossession,
-        ),
+    for purpose in [
+        Purpose::LogEventAuthorization,
+        Purpose::KeyPublicationAuthorization,
     ] {
-        let mut builder = Builder::new(Codec::MlDsa65Msig)
-            .with_proof_data(&[0x5Au8; 48])
-            .with_proof_role(role_id)
+        let mut builder = Builder::new(Role::Prover, Family::SignedChallenge, purpose)
+            .with_payload(vec![0x5Au8; 48])
             .with_subject(b"registry-subject")
             .with_freshness(&[0x11u8; 32])
             .with_scheme_suite(row.suite)
-            .with_transcript_mode(SpongeMode::ACTIVE)
+            .with_sponge_mode(SpongeMode::ACTIVE)
             .with_seq_no(7)
-            .with_prev_cid(&prev_cid)
-            .with_lipmaa_cid(&multi_cid::Cid::null())
-            .with_genesis_cid(&genesis_cid)
+            .with_prev_link(&prev_link)
+            .with_lipmaa_link(&multi_proof::null_link())
+            .with_genesis_link(&genesis_link)
             .with_entry_version(1)
             .with_protocol_version(1);
-        // the key-publication statement adds the key facts and the context,
-        // the authorization statement names the key purpose
-        builder = if kind == ProofKind::ProofOfPossession {
+        // the key-publication statement adds the key facts of the suite's
+        // key codec and the context, the authorization statement names the
+        // key purpose
+        builder = if purpose == Purpose::KeyPublicationAuthorization {
             builder
-                .with_key_algorithm(Codec::X25519Pub)
-                .with_public_key(&x25519_pub_multikey())
+                .with_key_algorithm(public_codec)
+                .with_public_key(&public_wire)
                 .with_context(&b"registry/published-key-path"[..])
         } else {
             builder.with_key_purpose(0)
         };
         let mp = builder.try_build().unwrap();
 
-        assert_eq!(mp.kind().unwrap(), kind);
+        assert_eq!(mp.purpose(), purpose);
         let bytes: Vec<u8> = mp.clone().into();
         let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
         assert_eq!(decoded, mp);
-        assert_eq!(decoded.kind().unwrap(), kind);
+        assert_eq!(decoded.purpose(), purpose);
         for id in [
             AttrId::SeqNo,
-            AttrId::PrevCid,
-            AttrId::LipmaaCid,
-            AttrId::GenesisCid,
+            AttrId::PrevLink,
+            AttrId::LipmaaLink,
+            AttrId::GenesisLink,
             AttrId::EntryVersion,
             AttrId::ProtocolVersion,
         ] {
             assert!(
                 decoded.attributes.contains_key(&id),
-                "{kind:?}: the decoded statement lost {id:?}"
+                "{purpose:?}: the decoded statement lost {id:?}"
             );
         }
     }
 }
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the pairing tests need
+/// a sha2-256 multihash over fixed bytes, as the links of the pairing tests need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
-/// a deterministic X25519 public key in canonical `Multikey` wire form
-fn x25519_pub_multikey() -> Vec<u8> {
-    let sk = multi_key::Builder::new(Codec::X25519Priv)
+/// a deterministic ML-DSA-65 public key in canonical `Multikey` wire form,
+/// with the key codec the derived key names
+fn ml_dsa_65_pub_key() -> (Vec<u8>, Codec) {
+    let sk = multi_key::Builder::new(Codec::MlDsa65Priv)
         .with_key_bytes(&[0x42u8; 32])
         .try_build()
         .unwrap();
     let conv = multi_key::ViewBuilder::new(&sk).conv().build().unwrap();
-    conv.to_public_key().unwrap().into()
+    let public = conv.to_public_key().unwrap();
+    let codec = public.codec();
+    (Vec::from(public), codec)
 }

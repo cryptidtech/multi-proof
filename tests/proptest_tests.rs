@@ -9,21 +9,19 @@
 use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, SIGIL, UpdateContext,
-    sign_message_challenge, transcript, verify_evidence, xeddsa,
+    AttrId, Builder, Error, Family, Multiproof, MultiproofError, Purpose, Role, SIGIL,
+    SITE_LOCAL_BASE, UpdateContext, sign_message_challenge, transcript, verify_evidence, xeddsa,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto as _, Null as _, TryDecodeFrom};
-use multi_util::{CodecInfo, Varuint};
+use multi_trait::{EncodeInto as _, TryDecodeFrom};
+use multi_util::{CodecInfo as _, Varbytes, Varuint};
 use proptest::prelude::*;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-/// the raw wire id of a site-local role used by the properties
-const SITE_LOCAL_ID: u64 = 1 << 32;
-
-/// the attribute fact count of the ordering property statement
-const ORDERING_FACTS: usize = 14;
+/// the attribute fact count of the ordering property statement: the twelve
+/// attribute facts of the skeleton, the family payload aside
+const ORDERING_FACTS: usize = 12;
 
 /// the Montgomery prime `p = 2^255 - 19`, little-endian: a `u` coordinate
 /// at or above this value is not a canonical encoding
@@ -120,31 +118,22 @@ fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
-/// the three fixed CIDs the properties draw the position attributes from:
-/// the null CID and two real entry CIDs
-fn fixture_cids() -> &'static [multi_cid::Cid] {
-    static CIDS: OnceLock<[multi_cid::Cid; 3]> = OnceLock::new();
-    CIDS.get_or_init(|| {
+/// the three fixed links the properties draw the position attributes from:
+/// the null link and two real entry links
+fn fixture_links() -> &'static [multi_hash::Multihash] {
+    static LINKS: OnceLock<[multi_hash::Multihash; 3]> = OnceLock::new();
+    LINKS.get_or_init(|| {
         [
-            multi_cid::Cid::null(),
-            fixed_cid(b"proptest genesis entry"),
-            fixed_cid(b"proptest previous entry"),
+            multi_proof::null_link(),
+            fixed_multihash(b"proptest genesis entry"),
+            fixed_multihash(b"proptest previous entry"),
         ]
     })
 }
 
-/// a CID drawn from the three fixture CIDs
-fn cid_choice() -> impl Strategy<Value = multi_cid::Cid> {
-    prop::sample::select(fixture_cids().to_vec())
+/// a link drawn from the three fixture links
+fn link_choice() -> impl Strategy<Value = multi_hash::Multihash> {
+    prop::sample::select(fixture_links().to_vec())
 }
 
 /// key paths of at most 48 bytes: the delegated entries and update records
@@ -156,15 +145,8 @@ fn key_path_strategy() -> impl Strategy<Value = String> {
 /// the attribute facts of a complete authorization statement in a fixed
 /// reference order: the ordering properties permute the construction order
 /// of exactly this set
-fn statement_facts(
-    proof: &[u8],
-    freshness: &[u8; 32],
-    subject: &[u8],
-    context: &[u8],
-) -> Vec<(AttrId, Vec<u8>)> {
+fn statement_facts(freshness: &[u8; 32], subject: &[u8], context: &[u8]) -> Vec<(AttrId, Vec<u8>)> {
     vec![
-        (AttrId::ProofData, proof.to_vec()),
-        (AttrId::ProofRole, Vec::from(Varuint(0u64))),
         (AttrId::Subject, subject.to_vec()),
         (AttrId::KeyPurpose, Vec::from(Varuint(0u8))),
         (AttrId::Context, context.to_vec()),
@@ -177,13 +159,13 @@ fn statement_facts(
         // the six position attributes the binding checks compare
         (AttrId::SeqNo, Vec::from(Varuint(7u64))),
         (
-            AttrId::PrevCid,
-            fixed_cid(b"proptest previous entry").encode_into(),
+            AttrId::PrevLink,
+            Vec::from(&fixed_multihash(b"proptest previous entry")),
         ),
-        (AttrId::LipmaaCid, multi_cid::Cid::null().encode_into()),
+        (AttrId::LipmaaLink, Vec::from(&multi_proof::null_link())),
         (
-            AttrId::GenesisCid,
-            fixed_cid(b"proptest genesis entry").encode_into(),
+            AttrId::GenesisLink,
+            Vec::from(&fixed_multihash(b"proptest genesis entry")),
         ),
         (AttrId::EntryVersion, Vec::from(Varuint(1u64))),
         (AttrId::ProtocolVersion, Vec::from(Varuint(1u64))),
@@ -219,11 +201,15 @@ fn capped_sig_suites() -> impl Strategy<Value = (&'static str, Codec, usize)> {
 
 /// the wire offset of an attribute's value bytes in the canonical encoding
 /// of a statement: the walk replays the framing the decoder reads, the
-/// sigil, the proof-system codec, the comment varbytes, the attribute
-/// count, then one id varuint and one value varbytes per attribute in id
-/// order
+/// sigil, the container version and the role, family, and purpose header
+/// fields, the comment varbytes, the attribute count, then one id varuint
+/// and one value varbytes per attribute in id order
 fn attribute_value_offset(mp: &Multiproof, target: AttrId) -> Option<usize> {
-    let mut offset = Vec::from(SIGIL).len() + Vec::from(mp.codec()).len();
+    let mut offset = Vec::from(SIGIL).len()
+        + Vec::from(Varuint(multi_proof::CONTAINER_VERSION)).len()
+        + Vec::from(Varuint(mp.role().id())).len()
+        + Vec::from(Varuint(mp.family().id())).len()
+        + Vec::from(Varuint(mp.purpose().id())).len();
     offset += Vec::from(Varuint(mp.comment.len())).len() + mp.comment.len();
     offset += Vec::from(Varuint(mp.attributes.len())).len();
     for (id, value) in &mp.attributes {
@@ -272,17 +258,40 @@ fn subtract_nineteen(mut point: [u8; 32]) -> [u8; 32] {
 /// with a placeholder proof payload: the challenge derivation binds the
 /// proof-free statement, so the payload never moves a challenge
 fn xeddsa_key_publication_statement(key_wire: &[u8], freshness: &[u8; 32]) -> Multiproof {
-    Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(key_wire)
-        .with_context(b"lift-property-context")
-        .with_freshness(freshness)
-        .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap()
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(vec![0u8; 1])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(key_wire)
+    .with_context(b"lift-property-context")
+    .with_freshness(freshness)
+    .with_scheme_suite("xeddsa-x25519-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap()
+}
+
+/// craft a raw well-formed wire form carrying the generated purpose id in
+/// the header: the role, family, comment, attribute pairs, and family
+/// payload stay the fixed eddsa skeleton, whose suite pairs the eddsa codec
+fn purpose_wire(purpose_id: u64, attrs: &[(u64, Vec<u8>)], payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&Vec::from(SIGIL));
+    v.extend_from_slice(&Vec::from(Varuint(multi_proof::CONTAINER_VERSION)));
+    v.extend_from_slice(&Vec::from(Varuint(Role::Prover.id())));
+    v.extend_from_slice(&Vec::from(Varuint(Family::SignedChallenge.id())));
+    v.extend_from_slice(&Vec::from(Varuint(purpose_id)));
+    v.extend_from_slice(&Varbytes::new(b"band property".to_vec()).encode_into());
+    v.extend_from_slice(&Vec::from(Varuint(attrs.len() as u64)));
+    for (id, value) in attrs {
+        v.extend_from_slice(&Vec::from(Varuint(*id)));
+        v.extend_from_slice(&Varbytes::new(value.clone()).encode_into());
+    }
+    v.extend_from_slice(&Varbytes::new(payload.to_vec()).encode_into());
+    v
 }
 
 // Property: a complete statement roundtrips through the wire format:
@@ -301,29 +310,51 @@ proptest! {
         (subject, context, purpose) in extras(),
         positions in prop::option::of((
             0u64..4,
-            cid_choice(),
-            cid_choice(),
-            cid_choice(),
+            link_choice(),
+            link_choice(),
+            link_choice(),
             0u64..4,
             0u64..4,
         )),
     ) {
-        // a site-local role keeps the role-name pairing legal for any name
-        let mut builder = Builder::new(codec)
-            .with_proof_data(&proof)
-            .with_proof_role(SITE_LOCAL_ID + 7)
+        // a site-local proof system names itself with its role name and its
+        // algorithm name; a built-in family carries its registry suite and
+        // no role name, and its payload purpose is one the suite's
+        // registered purpose table serves — the key-publication-only xeddsa
+        // suite completes its key facts and publication context
+        let mut builder = if codec == Codec::Identity {
+            Builder::new(
+                Role::Prover,
+                Family::SiteLocal(SITE_LOCAL_BASE),
+                Purpose::SiteLocal(SITE_LOCAL_BASE),
+            )
+            .with_payload(proof)
             .with_role_name(&role_name)
+            .with_algorithm_name(&algorithm_name)
             .with_freshness(&freshness)
-            .with_transcript_mode(SpongeMode::ACTIVE);
-        if codec == Codec::Identity {
-            builder = builder.with_algorithm_name(&algorithm_name);
+            .with_sponge_mode(SpongeMode::ACTIVE)
         } else {
-            builder = builder.with_scheme_suite(
-                multi_proof::registry::suite_for_proof_codec(codec)
-                    .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
-                    .suite,
-            );
-        }
+            let suite = multi_proof::registry::suite_for_proof_codec(codec)
+                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"));
+            let purpose = if suite.roles.allows(Purpose::LogEventAuthorization) {
+                Purpose::LogEventAuthorization
+            } else {
+                Purpose::KeyPublicationAuthorization
+            };
+            let builder = Builder::new(Role::Prover, Family::SignedChallenge, purpose)
+                .with_payload(proof)
+                .with_freshness(&freshness)
+                .with_scheme_suite(suite.suite)
+                .with_sponge_mode(SpongeMode::ACTIVE);
+            if purpose == Purpose::KeyPublicationAuthorization {
+                builder
+                    .with_key_algorithm(Codec::X25519Pub)
+                    .with_public_key(x25519_pub_multikey().as_slice())
+                    .with_context(b"proptest publication context")
+            } else {
+                builder
+            }
+        };
         if let Some(subject) = subject {
             builder = builder.with_subject(&subject);
         }
@@ -336,9 +367,9 @@ proptest! {
         if let Some((seqno, prev, lipmaa, genesis, entry_version, protocol_version)) = positions {
             builder = builder
                 .with_seq_no(seqno)
-                .with_prev_cid(&prev)
-                .with_lipmaa_cid(&lipmaa)
-                .with_genesis_cid(&genesis)
+                .with_prev_link(&prev)
+                .with_lipmaa_link(&lipmaa)
+                .with_genesis_link(&genesis)
                 .with_entry_version(entry_version)
                 .with_protocol_version(protocol_version);
         }
@@ -368,15 +399,18 @@ proptest! {
         proof in proof_payload(),
         freshness in freshness_value(),
     ) {
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_comment(&comment)
-            .with_proof_data(&proof)
-            .with_proof_role(0)
-            .with_freshness(&freshness)
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment(&comment)
+        .with_payload(proof)
+        .with_freshness(&freshness)
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
 
         let bytes: Vec<u8> = mp.into();
         let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
@@ -388,82 +422,71 @@ proptest! {
         prop_assert_eq!(&reencoded, &bytes);
     }
 
-    // Property: proof-role ids behave per the role table at every point of
-    // the id space: protocol ids carry their mandatory attributes, ids in
-    // the reserved band reject with `ReservedRole`, and site-local ids
-    // roundtrip with their role name.
+    // Property: the purpose header field behaves per the purpose table at
+    // every point of the id space: the two protocol purposes decode with
+    // their mandatory attribute sets, ids in the reserved band reject with
+    // `ReservedPurpose` at the header, and a site-local purpose over a
+    // built-in family fails closed at the suite consult.
     #[test]
-    fn test_role_id_band(
-        id in any::<u64>(),
-        role_name in short_lowers(),
-    ) {
-        let mut builder = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&[0x42u8; 16])
-            .with_proof_role(id)
-            .with_freshness(&[0u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE);
-        if id >= SITE_LOCAL_ID {
-            builder = builder.with_role_name(&role_name);
-        }
-        if id == 0 || id >= SITE_LOCAL_ID {
-            let mp = builder.try_build().unwrap();
-            let bytes: Vec<u8> = mp.clone().into();
+    fn test_purpose_header_band(id in any::<u64>()) {
+        let attrs = vec![
+            (0x08, vec![0x11u8; 32]),
+            (0x09, b"eddsa-msig-v1".to_vec()),
+            (0x0B, vec![SpongeMode::ACTIVE.as_u8()]),
+        ];
+        let bytes = purpose_wire(id, &attrs, &[0x42u8; 16]);
+
+        if id == 0 {
+            // the log-event purpose reads back through the header
             let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
             prop_assert!(remaining.is_empty());
-            prop_assert_eq!(&decoded, &mp);
-
-            // the proof-role attribute reads back through the kind table:
-            // raw id 0 is the authorization kind, and a site-local id has
-            // no kind
-            if id == 0 {
-                prop_assert_eq!(decoded.kind().unwrap(), ProofKind::Authorization);
-            } else {
-                let err = decoded.kind().unwrap_err();
-                prop_assert!(
-                    matches!(
-                        err,
-                        Error::Multiproof(MultiproofError::UnknownKind(found)) if found == id
-                    ),
-                    "unexpected kind error: {err:?}"
-                );
-            }
+            prop_assert_eq!(decoded.purpose(), Purpose::LogEventAuthorization);
         } else if id == 1 {
-            // the key-publication role is statement-complete only with its
-            // key attributes; the first absent mandatory attribute names
+            // the key-publication purpose is statement-complete only with
+            // its key facts; the first absent mandatory attribute names
             // itself
-            let err = builder.try_build().unwrap_err();
-            prop_assert!(matches!(
-                err,
-                Error::Multiproof(MultiproofError::MissingAttribute(AttrId::KeyAlgorithm))
-            ), "unexpected error: {err:?}");
+            let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+            prop_assert!(
+                matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::MissingAttribute(AttrId::KeyAlgorithm))
+                ),
+                "unexpected error: {err:?}"
+            );
 
-            // complete with its key facts, the statement builds and the
-            // kind reads back as the proof-of-possession kind
-            let mp = Builder::new(Codec::EddsaMsig)
-                .with_proof_data(b"proof payload")
-                .with_proof_role(id)
-                .with_freshness(&[0u8; 32])
-                .with_key_algorithm(Codec::Ed25519Pub)
-                .with_public_key(ed25519_pub_multikey())
-                .with_subject(b"proptest subject")
-                .with_context(b"proptest context")
-                .with_scheme_suite("eddsa-msig-v1")
-                .with_transcript_mode(SpongeMode::ACTIVE)
-                .try_build()
-                .unwrap();
-            prop_assert_eq!(mp.kind().unwrap(), ProofKind::ProofOfPossession);
-            let bytes: Vec<u8> = mp.into();
+            // complete with its key facts, the statement decodes and the
+            // purpose reads back as the key-publication purpose
+            let mut complete = attrs;
+            complete.push((0x03, Vec::from(Codec::X25519Pub)));
+            complete.push((0x04, x25519_pub_multikey()));
+            complete.push((0x07, b"proptest context".to_vec()));
+            let bytes = purpose_wire(id, &complete, &[0x42u8; 16]);
             let (decoded, remaining) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
             prop_assert!(remaining.is_empty());
-            prop_assert_eq!(decoded.kind().unwrap(), ProofKind::ProofOfPossession);
+            prop_assert_eq!(decoded.purpose(), Purpose::KeyPublicationAuthorization);
+        } else if id >= SITE_LOCAL_BASE {
+            // a site-local purpose over a built-in family fails closed at
+            // the suite consult: the registered purpose table serves the
+            // two protocol purposes only
+            let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+            prop_assert!(
+                matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::RoleNotAllowed { ref suite, ref purpose })
+                        if suite == "eddsa-msig-v1" && *purpose == Purpose::SiteLocal(id)
+                ),
+                "unexpected error for id {id}: {err:?}"
+            );
         } else {
-            // ids in 2..SITE_LOCAL_ID are reserved
-            let err = builder.try_build().unwrap_err();
-            prop_assert!(matches!(
-                err,
-                Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == id
-            ), "unexpected error: {err:?}");
+            // ids in 2..SITE_LOCAL_BASE are reserved
+            let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+            prop_assert!(
+                matches!(
+                    err,
+                    Error::Multiproof(MultiproofError::ReservedPurpose(rid)) if rid == id
+                ),
+                "unexpected error: {err:?}"
+            );
         }
     }
 
@@ -479,19 +502,26 @@ proptest! {
         context in attribute_bytes(),
         order in fact_order(),
     ) {
-        let facts = statement_facts(&proof, &freshness, &subject, &context);
+        let facts = statement_facts(&freshness, &subject, &context);
+        let skeleton = || {
+            Builder::new(
+                Role::Prover,
+                Family::SignedChallenge,
+                Purpose::LogEventAuthorization,
+            )
+            .with_payload(proof.clone())
+        };
         let canonical = facts
             .iter()
-            .fold(Builder::new(Codec::EddsaMsig), |builder, (id, value)| {
+            .fold(skeleton(), |builder, (id, value)| {
                 builder.with_attribute(*id, value)
             });
-        let shuffled =
-            order
-                .iter()
-                .fold(Builder::new(Codec::EddsaMsig), |builder, fact| {
-                    let (id, value) = &facts[*fact];
-                    builder.with_attribute(*id, value)
-                });
+        let shuffled = order
+            .iter()
+            .fold(skeleton(), |builder, fact| {
+                let (id, value) = &facts[*fact];
+                builder.with_attribute(*id, value)
+            });
 
         let canonical_bytes: Vec<u8> = canonical.try_build().unwrap().into();
         let shuffled_bytes: Vec<u8> = shuffled.try_build().unwrap().into();
@@ -515,24 +545,35 @@ proptest! {
             bytes
         };
         let build = |proof: &[u8]| {
-            let builder = Builder::new(codec)
-                .with_proof_data(proof)
+            // the xeddsa suite signs at the key-publication purpose, so its
+            // statement completes with the key facts and the application
+            // context; the compat suite binds the log-event purpose
+            if codec == Codec::XeddsaMsig {
+                Builder::new(
+                    Role::Prover,
+                    Family::SignedChallenge,
+                    Purpose::KeyPublicationAuthorization,
+                )
+                .with_payload(proof.to_vec())
                 .with_freshness(&[0x33u8; 32])
-                .with_transcript_mode(SpongeMode::ACTIVE);
-            // the xeddsa suite speaks for an X25519 key at the
-            // key-publication role, so its statement completes with the key
-            // facts and the application context; the compat suite binds the
-            // authorization role
-            let builder = if codec == Codec::XeddsaMsig {
-                builder
-                    .with_proof_role(1)
-                    .with_key_algorithm(Codec::X25519Pub)
-                    .with_public_key(x25519_pub_multikey().as_slice())
-                    .with_context(b"cap-property-context")
+                .with_key_algorithm(Codec::X25519Pub)
+                .with_public_key(x25519_pub_multikey().as_slice())
+                .with_context(b"cap-property-context")
+                .with_scheme_suite(suite)
+                .with_sponge_mode(SpongeMode::ACTIVE)
+                .try_build()
             } else {
-                builder.with_proof_role(0)
-            };
-            builder.with_scheme_suite(suite).try_build()
+                Builder::new(
+                    Role::Prover,
+                    Family::SignedChallenge,
+                    Purpose::LogEventAuthorization,
+                )
+                .with_payload(proof.to_vec())
+                .with_freshness(&[0x33u8; 32])
+                .with_scheme_suite(suite)
+                .with_sponge_mode(SpongeMode::ACTIVE)
+                .try_build()
+            }
         };
 
         let built = build(&stretched(cap));
@@ -563,13 +604,16 @@ proptest! {
         subject in prop::option::of(attribute_bytes()),
         context in prop::option::of(attribute_bytes()),
     ) {
-        let mut builder = Builder::new(Codec::EddsaMsig)
-            .with_comment(&comment)
-            .with_proof_data(&proof)
-            .with_proof_role(0)
-            .with_freshness(&freshness)
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE);
+        let mut builder = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment(&comment)
+        .with_payload(proof)
+        .with_freshness(&freshness)
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE);
         if let Some(subject) = subject {
             builder = builder.with_subject(&subject);
         }
@@ -587,25 +631,24 @@ proptest! {
         prop_assert_eq!(challenge, replayed);
     }
 
-    // Property: the statement transcript mode never floats: a statement
+    // Property: the statement sponge mode never floats: a statement
     // claiming the other sponge mode rejects at the build with the claimed
     // and active ids, and a wire whose one-byte mode value is flipped to
     // the other mode rejects at decode with the same error, so the
     // container cannot re-enter in the mode the build does not run.
     #[test]
-    fn test_transcript_mode_binding(
+    fn test_sponge_mode_binding(
         proof in proof_payload(),
         freshness in freshness_value(),
     ) {
         let other = SpongeMode::try_from(SpongeMode::ACTIVE.as_u8() ^ 1)
             .expect("the active mode's complement is a known mode");
 
-        let err = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&proof)
-            .with_proof_role(0)
+        let err = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+            .with_payload(proof.clone())
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(other)
+            .with_sponge_mode(other)
             .try_build()
             .expect_err("a statement claiming the other mode rejects at the build");
         prop_assert!(
@@ -617,19 +660,18 @@ proptest! {
             "unexpected error: {err:?}"
         );
 
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&proof)
-            .with_proof_role(0)
+        let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+            .with_payload(proof)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
+            .with_sponge_mode(SpongeMode::ACTIVE)
             .try_build()
             .unwrap();
         // the mode value is a one-byte varuint, so flipping it never moves
         // the framing that follows
         let wire: Vec<u8> = mp.clone().into();
         let at = attribute_value_offset(&mp, AttrId::SpongeMode)
-            .expect("a valid statement carries its transcript-mode attribute");
+            .expect("a valid statement carries its sponge-mode attribute");
         let mut patched = wire;
         patched[at] ^= 0x01;
         let err = Multiproof::try_decode_from(patched.as_slice())
@@ -706,9 +748,9 @@ proptest! {
     fn test_generated_positions_walk_the_binding_gate(
         payload in proof_payload(),
         seqno in 0u64..4,
-        prev_cid in cid_choice(),
-        lipmaa_cid in cid_choice(),
-        genesis_cid in cid_choice(),
+        prev_link in link_choice(),
+        lipmaa_link in link_choice(),
+        genesis_link in link_choice(),
         entry_version in 0u64..4,
         protocol_version in 0u64..4,
         subject in attribute_bytes(),
@@ -717,9 +759,9 @@ proptest! {
         let update = UpdateContext {
             subject: subject.clone(),
             seqno,
-            prev_cid: prev_cid.clone(),
-            lipmaa_cid: lipmaa_cid.clone(),
-            log_genesis_cid: genesis_cid.clone(),
+            prev_link: prev_link.clone(),
+            lipmaa_link: lipmaa_link.clone(),
+            log_genesis_link: genesis_link.clone(),
             entry_version,
             protocol_version,
             published_key: x25519_key(&[0x13u8; 32]),
@@ -730,20 +772,19 @@ proptest! {
         let freshness = update.derived_freshness().unwrap();
 
         // the statement binds the record through every carried fact
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&payload)
-            .with_proof_role(ProofKind::Authorization.id())
+        let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+            .with_payload(payload)
             .with_key_algorithm(Codec::Ed25519Pub)
             .with_public_key(ed25519_pub_multikey())
             .with_key_purpose(0)
             .with_subject(&subject)
             .with_freshness(&freshness)
             .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
+            .with_sponge_mode(SpongeMode::ACTIVE)
             .with_seq_no(seqno)
-            .with_prev_cid(&prev_cid)
-            .with_lipmaa_cid(&lipmaa_cid)
-            .with_genesis_cid(&genesis_cid)
+            .with_prev_link(&prev_link)
+            .with_lipmaa_link(&lipmaa_link)
+            .with_genesis_link(&genesis_link)
             .with_entry_version(entry_version)
             .with_protocol_version(protocol_version)
             .try_build()
@@ -768,6 +809,21 @@ proptest! {
             "the decoded container must walk the same gate: {err:?}"
         );
     }
+}
+
+/// rebuild a statement around a new family payload, keeping every other
+/// container fact: the payload does not enter the absorb history, so the
+/// signature derived over the placeholder statement still binds it
+fn rebuilt_payload(mp: &Multiproof, payload: &[u8]) -> Multiproof {
+    let mut builder = Builder::new(mp.role(), mp.family(), mp.purpose())
+        .with_comment(mp.comment.as_str())
+        .with_payload(payload.to_vec());
+    for (id, value) in &mp.attributes {
+        builder = builder.with_attribute(*id, value.as_slice());
+    }
+    builder
+        .try_build()
+        .expect("a statement re-assembled from a validated statement builds")
 }
 
 /// the fixed ML-DSA-65 signing fixture the pipeline property signs with:
@@ -803,14 +859,14 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(8))]
     #[test]
     fn test_generated_evidence_verifies_through_the_pipeline(
-        kind in prop::sample::select(vec![
-            ProofKind::Authorization,
-            ProofKind::ProofOfPossession,
+        purpose in prop::sample::select(vec![
+            Purpose::LogEventAuthorization,
+            Purpose::KeyPublicationAuthorization,
         ]),
         seqno in 0u64..4,
-        prev_cid in cid_choice(),
-        lipmaa_cid in cid_choice(),
-        genesis_cid in cid_choice(),
+        prev_link in link_choice(),
+        lipmaa_link in link_choice(),
+        genesis_link in link_choice(),
         entry_version in 0u64..4,
         protocol_version in 0u64..4,
         subject in attribute_bytes(),
@@ -821,9 +877,9 @@ proptest! {
         let update = UpdateContext {
             subject: subject.clone(),
             seqno,
-            prev_cid: prev_cid.clone(),
-            lipmaa_cid: lipmaa_cid.clone(),
-            log_genesis_cid: genesis_cid.clone(),
+            prev_link: prev_link.clone(),
+            lipmaa_link: lipmaa_link.clone(),
+            log_genesis_link: genesis_link.clone(),
             entry_version,
             protocol_version,
             published_key: public_wire.clone(),
@@ -833,29 +889,29 @@ proptest! {
         };
 
         // the skeleton: every fact of the final statement, the position
-        // attributes included, with a placeholder proof payload standing in
+        // attributes included, with a placeholder family payload standing in
         // for the signature
-        let mut builder = Builder::new(Codec::MlDsa65Msig)
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(kind.id())
+        let mut builder = Builder::new(Role::Prover, Family::SignedChallenge, purpose)
+            .with_payload(vec![0u8; 1])
             .with_key_algorithm(*key_codec)
             .with_public_key(public_wire)
             .with_subject(&subject)
             .with_freshness(&update.derived_freshness().unwrap())
             .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
+            .with_sponge_mode(SpongeMode::ACTIVE)
             .with_seq_no(seqno)
-            .with_prev_cid(&prev_cid)
-            .with_lipmaa_cid(&lipmaa_cid)
-            .with_genesis_cid(&genesis_cid)
+            .with_prev_link(&prev_link)
+            .with_lipmaa_link(&lipmaa_link)
+            .with_genesis_link(&genesis_link)
             .with_entry_version(entry_version)
             .with_protocol_version(protocol_version);
-        builder = match kind {
-            // the authorization kind names the key purpose and carries no
-            // published key path; the proof-of-possession kind is the other
-            // way around
-            ProofKind::Authorization => builder.with_key_purpose(0),
-            ProofKind::ProofOfPossession => builder.with_context(key_path.as_bytes()),
+        builder = match purpose {
+            // the authorization purpose names the key purpose and carries
+            // no published key path; the key-publication purpose is the
+            // other way around
+            Purpose::LogEventAuthorization => builder.with_key_purpose(0),
+            Purpose::KeyPublicationAuthorization => builder.with_context(key_path.as_bytes()),
+            Purpose::SiteLocal(_) => unreachable!("the skeleton serves the two protocol purposes"),
         };
         let placeholder = builder.try_build().unwrap();
 
@@ -863,17 +919,12 @@ proptest! {
         let mut ts = transcript::statement_transcript(&placeholder).unwrap();
         let challenge = sign_message_challenge(&placeholder, &mut ts).unwrap();
 
-        // the signature replaces the placeholder payload through the
-        // statement view, which revalidates the full rule set
+        // the signature replaces the placeholder family payload through a
+        // builder reconstruction, which revalidates the full rule set
         let signer = MultikeyViewBuilder::new(secret).sign().build().unwrap();
         let signed = signer.sign(&challenge, false, None).unwrap();
-        let statement = multi_proof::ViewBuilder::new(&placeholder)
-            .statement()
-            .build()
-            .unwrap()
-            .set_attribute(AttrId::ProofData, &Vec::from(signed))
-            .unwrap();
-        prop_assert_eq!(statement.kind().unwrap(), kind);
+        let statement = rebuilt_payload(&placeholder, &Vec::from(signed));
+        prop_assert_eq!(statement.purpose(), purpose);
 
         // the wire form carries the signed evidence into the pipeline
         let bytes: Vec<u8> = statement.clone().into();

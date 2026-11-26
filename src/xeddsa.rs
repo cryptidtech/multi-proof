@@ -50,19 +50,21 @@
 //! history over one transcript object through [`xeddsa::sign_message`]; no
 //! prover-supplied challenge exists anywhere.
 //!
-//! ## Roles
+//! ## Purposes
 //!
 //! The family is key-publication only. The registered suite publishes an
-//! X25519 key and names no authorization policy, so every authorization
-//! consult rejects closed with [`MultiproofError::NonPqAuthorization`],
-//! prover side and verifier side alike. The multi-key XEdDSA sign view keeps
+//! X25519 key and names no authorization policy, so every
+//! log-event-authorization consult rejects closed with
+//! [`MultiproofError::NonPqAuthorization`], prover side and verifier side
+//! alike. The multi-key XEdDSA sign view keeps
 //! its 32-byte-message restriction; transcript challenges are exactly that
 //! size.
 
 use crate::error::MultiproofError;
 use crate::freshness::PositionContext;
 use crate::prover::CreatedPop;
-use crate::{AttrId, Builder, Error, Multiproof, ProofRole, transcript, views};
+use crate::role::{Family, Purpose, Role};
+use crate::{AttrId, Builder, Error, Multiproof, transcript, views};
 use curve25519_dalek::{edwards::EdwardsPoint, montgomery::MontgomeryPoint};
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
@@ -283,22 +285,21 @@ pub(crate) fn absorb_specialization(
 /// # Examples
 ///
 /// ```
-/// use multi_cid::Cid;
 /// use multi_codec::Codec;
 /// use multi_key::Builder as MultikeyBuilder;
 /// use multi_proof::freshness::PositionContext;
-/// use multi_trait::Null;
-/// use multi_proof::{Builder, create_key_publication_pop, verify_key_publication_pop, xeddsa};
+/// use multi_proof::role::null_link;
+/// use multi_proof::{create_key_publication_pop, verify_key_publication_pop, xeddsa};
 ///
 /// let secret = MultikeyBuilder::new(Codec::X25519Priv)
 ///     .with_key_bytes(&[0x42u8; 32])
 ///     .try_build()
 ///     .unwrap();
 /// let position = PositionContext {
-///     log_genesis_cid: Cid::null(),
-///     prev_cid: Cid::null(),
+///     log_genesis_link: null_link(),
+///     prev_link: null_link(),
 ///     seqno: 42,
-///     lipmaa_cid: Cid::null(),
+///     lipmaa_link: null_link(),
 ///     entry_version: 1,
 ///     protocol_version: 1,
 ///     subject: b"example-subject".to_vec(),
@@ -356,11 +357,10 @@ pub(crate) fn verify(mp: &Multiproof, challenge: &[u8; 32]) -> Result<(), Error>
 
     // the payload is a xeddsa-msig Multisig, decoded completely and
     // canonically re-encoded against the statement's bytes
-    let proof_bytes = views::attribute_bytes(mp, AttrId::ProofData)?;
+    let proof_bytes = mp.payload();
     let (ms, rest) = Multisig::try_decode_from(proof_bytes)?;
     if !rest.is_empty() {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "trailing bytes after the proof signature object",
         )
         .into());
@@ -369,8 +369,7 @@ pub(crate) fn verify(mp: &Multiproof, challenge: &[u8; 32]) -> Result<(), Error>
     // re-encode to exactly the bytes the statement carries, which rejects
     // every non-canonical framing the decoder tolerates
     if Vec::from(ms.clone()) != *proof_bytes {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "the proof signature object does not canonically re-encode",
         )
         .into());
@@ -414,32 +413,31 @@ pub(crate) fn verify(mp: &Multiproof, challenge: &[u8; 32]) -> Result<(), Error>
 /// rebuilds around the signature and re-runs full statement validation, so
 /// a constructed proof is valid by construction before any caller sees it.
 ///
-/// The family is key-publication only: an authorization-role call rejects
-/// closed with [`MultiproofError::NonPqAuthorization`], matching the
-/// verifier's authorization consult. The sign view draws fresh nonce
+/// The family is key-publication only: a call without a publication context
+/// stands for an authorization statement and rejects closed with
+/// [`MultiproofError::NonPqAuthorization`], matching the verifier's
+/// authorization consult. The sign view draws fresh nonce
 /// randomness per run, so the signature is not deterministic; the challenge
 /// is, because the transcript binds the proof-free statement.
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::NonPqAuthorization`] for the authorization
-/// role, [`MultiproofError::CodecMismatch`] when the secret key does not
-/// derive an X25519 public key, the statement errors of the builds, the
-/// transparent multi-key errors of key derivation and signing, and the
-/// point-validation errors the challenge derivation runs.
+/// Reports [`MultiproofError::NonPqAuthorization`] for the
+/// log-event-authorization purpose, [`MultiproofError::CodecMismatch`]
+/// when the secret key does not derive an X25519 public key, the statement
+/// errors of the builds, the transparent multi-key errors of key derivation
+/// and signing, and the point-validation errors the challenge derivation
+/// runs.
 pub(crate) fn create_pop(
     secret_key: &Multikey,
     suite: &str,
     context: Option<&[u8]>,
     position: &PositionContext,
 ) -> Result<CreatedPop, Error> {
-    // the role follows the shape of the call, as the signature prover does;
-    // the authorization role rejects closed at the family
-    let (role, statement) = match context {
-        Some(context) => (ProofRole::KeyPublication, Some(context)),
-        None => {
-            return Err(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig).into());
-        }
+    // the family is key-publication only: a call without a publication
+    // context stands for an authorization statement, which rejects closed
+    let Some(context) = context else {
+        return Err(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig).into());
     };
 
     // the statement speaks for the X25519 public key the secret key derives
@@ -461,22 +459,21 @@ pub(crate) fn create_pop(
     let freshness = position.derive_freshness()?;
 
     // the placeholder form: every attribute of the final statement with a
-    // one-byte proof payload standing in for the signature
-    let mut builder = Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(role.id())
-        .with_key_algorithm(key_codec)
-        .with_public_key(&Vec::from(public_key.clone()))
-        .with_subject(&position.subject)
-        .with_freshness(&freshness)
-        .with_scheme_suite(suite)
-        .with_transcript_mode(SpongeMode::ACTIVE);
-    builder = match statement {
-        // the key-publication role publishes in an application context
-        Some(context) => builder.with_context(context),
-        None => builder.with_key_purpose(0),
-    };
-    let placeholder = builder.try_build()?;
+    // one-byte family payload standing in for the signature
+    let placeholder = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(vec![0u8; 1])
+    .with_key_algorithm(key_codec)
+    .with_public_key(&Vec::from(public_key.clone()))
+    .with_subject(&position.subject)
+    .with_freshness(&freshness)
+    .with_scheme_suite(suite)
+    .with_context(context)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()?;
 
     // the signing challenge of the proof-free statement with the family's
     // key-point steps
@@ -490,21 +487,22 @@ pub(crate) fn create_pop(
 
     // the final statement carries the real signature and re-runs the full
     // statement validation
-    let mut builder = Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&Vec::from(signed))
-        .with_proof_role(role.id())
-        .with_key_algorithm(key_codec)
-        .with_public_key(&Vec::from(public_key))
-        .with_subject(&position.subject)
-        .with_freshness(&freshness)
-        .with_scheme_suite(suite)
-        .with_transcript_mode(SpongeMode::ACTIVE);
-    builder = match statement {
-        Some(context) => builder.with_context(context),
-        None => builder.with_key_purpose(0),
-    };
+    let proof = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(Vec::from(signed))
+    .with_key_algorithm(key_codec)
+    .with_public_key(&Vec::from(public_key))
+    .with_subject(&position.subject)
+    .with_freshness(&freshness)
+    .with_scheme_suite(suite)
+    .with_context(context)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()?;
     Ok(CreatedPop {
-        proof: builder.try_build()?,
+        proof,
         advanced_key: None,
     })
 }
@@ -521,9 +519,8 @@ const ORDER_8_U: [u8; 32] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::role::null_link;
     use curve25519_dalek::constants;
-    use multi_cid::Cid;
-    use multi_trait::Null as _;
 
     #[test]
     fn test_is_xeddsa_codec() {
@@ -666,17 +663,21 @@ mod tests {
             .with_key_bytes(&[0x11u8; 32])
             .try_build()
             .unwrap();
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_comment("unit statement")
-            .with_proof_data(&[0x42u8; 32])
-            .with_proof_role(0)
-            .with_key_algorithm(Codec::Ed25519Pub)
-            .with_public_key(&Vec::from(key))
-            .with_freshness(&[0u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("unit statement")
+        .with_payload(vec![0x42u8; 32])
+        .with_key_algorithm(Codec::Ed25519Pub)
+        .with_public_key(&Vec::from(key))
+        .with_context(b"unit-context")
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let err = sign_message(&mp).unwrap_err();
         assert!(matches!(
             err,
@@ -699,28 +700,31 @@ mod tests {
             .to_public_key()
             .unwrap();
         let position = PositionContext {
-            log_genesis_cid: Cid::null(),
-            prev_cid: Cid::null(),
+            log_genesis_link: null_link(),
+            prev_link: null_link(),
             seqno: 9,
-            lipmaa_cid: Cid::null(),
+            lipmaa_link: null_link(),
             entry_version: 1,
             protocol_version: 1,
             subject: b"spec-steps-subject".to_vec(),
             log_vlad: b"spec-steps log vlad".to_vec(),
             update_content: b"spec-steps proposal content".to_vec(),
         };
-        let mp = Builder::new(Codec::XeddsaMsig)
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(public.codec())
-            .with_public_key(&Vec::from(public))
-            .with_context(b"unit-context")
-            .with_subject(&position.subject)
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(public.codec())
+        .with_public_key(&Vec::from(public))
+        .with_context(b"unit-context")
+        .with_subject(&position.subject)
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
 
         let steps = specialization_steps(&mp).unwrap();
         assert_eq!(steps.len(), SPECIALIZATION_LABELS.len());
@@ -757,28 +761,31 @@ mod tests {
             .to_public_key()
             .unwrap();
         let position = PositionContext {
-            log_genesis_cid: Cid::null(),
-            prev_cid: Cid::null(),
+            log_genesis_link: null_link(),
+            prev_link: null_link(),
             seqno: 7,
-            lipmaa_cid: Cid::null(),
+            lipmaa_link: null_link(),
             entry_version: 1,
             protocol_version: 1,
             subject: b"determinism-subject".to_vec(),
             log_vlad: b"determinism log vlad".to_vec(),
             update_content: b"determinism proposal content".to_vec(),
         };
-        let mp = Builder::new(Codec::XeddsaMsig)
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(public.codec())
-            .with_public_key(&Vec::from(public))
-            .with_context(b"unit-context")
-            .with_subject(&position.subject)
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(public.codec())
+        .with_public_key(&Vec::from(public))
+        .with_context(b"unit-context")
+        .with_subject(&position.subject)
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let a = sign_message(&mp).unwrap();
         let b = sign_message(&mp).unwrap();
         assert_eq!(a, b);

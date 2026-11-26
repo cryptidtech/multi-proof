@@ -7,17 +7,14 @@
 //! values next to the position values of the event's pending entry, and it
 //! is the one input every binding check consumes: the freshness attribute
 //! binds the evidence to the position values, [`check_path`] binds the
-//! evidence's claims to the key path, and [`check_key`] binds the evidence's
-//! proof-of-possession to the published key.
+//! evidence's claims to the key path, and [`check_key`] binds the
+//! evidence's key publication to the published key.
 //!
-//! The type mirrors the script surface's `update-position` record of
-//! `wit/deps/wacc.wit` field for field: the script caller of an export
-//! supplies `update-position`, and the host implementation converts it to
-//! this native struct. Representations follow [`PositionContext`]: the CID
-//! fields hold [`multi_cid::Cid`] values, and every binding compares their canonical
-//! binary encodings, so the canonical encoding of a native null CID is what
-//! the null entry binds. No field has a
-//! default, and no field is ever blank in a fresh derivation.
+//! Representations follow [`PositionContext`]: the link fields hold
+//! [`multi_hash::Multihash`] values, and every binding compares their
+//! canonical multihash encodings, so the canonical encoding of the null
+//! link is what a genesis position binds. No field has a default, and no
+//! field is ever blank in a fresh derivation.
 //!
 //! The event's actor claims ride the `subject` field, next to their use as
 //! a freshness input: the actor of the event claims to speak for the
@@ -28,11 +25,10 @@
 //! absorbs them separately.
 //!
 //! The record's `log_vlad` and `update_content` are the two host-owned
-//! values the freshness derivation appends in its version 2: the composing
-//! host derives both from the pending entry and carries them in its own
-//! composed record, and a script-supplied record whose values differ
-//! rejects before any check runs (the record guard of
-//! [`crate::host::ScriptContext`]).
+//! values the freshness derivation appends: the composing host derives both
+//! from the pending entry and carries them in its own composed record, and
+//! a script-supplied record whose values differ rejects before any check
+//! runs (the record guard of [`crate::host::ScriptContext`]).
 //!
 //! # The binding checks
 //!
@@ -41,21 +37,22 @@
 //! - the `subject` attribute is mandatory and must equal the evidence's
 //!   subject, so a publication speaks for the subject the event claims;
 //! - every position attribute the evidence carries (the six attributes
-//!   0x0C to 0x11) must equal the position values of the pending entry;
+//!   0x0c to 0x11) must equal the position values of the pending entry;
 //!   attributes the evidence does not carry compare not at all;
 //! - the `context` attribute is compared when the evidence carries it: it
 //!   must equal the key path the pending entry modifies. The statement
-//!   rules already require the attribute for the key-publication kind, so
-//!   a key publication binds its path here, and an authorization statement
-//!   binds nothing else of the path.
+//!   rules already require the attribute for the key-publication purpose,
+//!   so a key publication binds its path here, and an authorization
+//!   statement binds nothing else of the path.
 //!
-//! [`check_key`] compares the evidence's proof-of-possession against the
+//! [`check_key`] compares the evidence's key publication against the
 //! published key:
 //!
-//! - the authorization kind carries no published-key binding: it passes;
-//! - the proof-of-possession kind must carry a `public-key` attribute that
-//!   equals the published key byte for byte, and its `key-algorithm`
-//!   attribute must name the published key's codec.
+//! - the log-event-authorization purpose carries no published-key binding:
+//!   it passes;
+//! - the key-publication-authorization purpose must carry a `public-key`
+//!   attribute that equals the published key byte for byte, and its
+//!   `key-algorithm` attribute must name the published key's codec.
 //!
 //! # Errors
 //!
@@ -67,14 +64,14 @@
 //! evidence and the caller's record.
 
 use crate::error::MultiproofError;
-use crate::{AttrId, Error, Multiproof, ProofKind, freshness};
-use multi_trait::EncodeInto;
-use multi_util::{CodecInfo, Varuint};
+use crate::role::Purpose;
+use crate::{AttrId, Error, Multiproof, freshness};
+use multi_hash::Multihash;
+use multi_util::{CodecInfo as _, Varuint};
 
 /// the proposed-update-event values every binding check consumes
 ///
-/// The fields mirror the script surface's `update-position` record: the
-/// position values of the event's pending entry next to the key it
+/// The position values of the event's pending entry next to the key it
 /// publishes and the key path it modifies. The `subject` field carries the
 /// event's actor claim: the identity the actor claims to speak for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,15 +80,15 @@ pub struct UpdateContext {
     pub subject: Vec<u8>,
     /// the entry sequence number
     pub seqno: u64,
-    /// the entry's predecessor CID, bound through its canonical binary
+    /// the entry's predecessor link, bound through its canonical multihash
     /// encoding
-    pub prev_cid: multi_cid::Cid,
-    /// the entry's lipmaa link CID, bound through its canonical binary
-    /// encoding
-    pub lipmaa_cid: multi_cid::Cid,
-    /// the log's genesis entry CID, bound through its canonical binary
-    /// encoding
-    pub log_genesis_cid: multi_cid::Cid,
+    pub prev_link: Multihash,
+    /// the entry's lipmaa link, bound through its canonical multihash
+    /// encoding, or the null link when the position is not a lipmaa position
+    pub lipmaa_link: Multihash,
+    /// the log's genesis entry link, bound through its canonical multihash
+    /// encoding, or the null link for a genesis position
+    pub log_genesis_link: Multihash,
     /// the entry version
     pub entry_version: u64,
     /// the protocol version
@@ -106,8 +103,7 @@ pub struct UpdateContext {
     /// The composing host derives the value from the pending entry — the
     /// log's VLAD canonical bytes — and owns it: a script-supplied record
     /// whose bytes differ rejects before any check runs. The freshness
-    /// derivation frames the bytes as one of its two appended version-2
-    /// inputs.
+    /// derivation frames the bytes as one of its two appended inputs.
     pub log_vlad: Vec<u8>,
     /// the proposal content bytes of the pending entry, host-owned
     ///
@@ -115,7 +111,7 @@ pub struct UpdateContext {
     /// canonical encoding of the entry's `ops`, `locks`, and `unlock`
     /// regions in the entry's binary layout order, with the proofs map
     /// excluded — and owns it the same way. The freshness derivation frames
-    /// the bytes as the other appended version-2 input.
+    /// the bytes as the other appended input.
     pub update_content: Vec<u8>,
 }
 
@@ -129,10 +125,10 @@ impl UpdateContext {
     #[must_use]
     pub fn position(&self) -> freshness::PositionContext {
         freshness::PositionContext {
-            log_genesis_cid: self.log_genesis_cid.clone(),
-            prev_cid: self.prev_cid.clone(),
+            log_genesis_link: self.log_genesis_link.clone(),
+            prev_link: self.prev_link.clone(),
             seqno: self.seqno,
-            lipmaa_cid: self.lipmaa_cid.clone(),
+            lipmaa_link: self.lipmaa_link.clone(),
             entry_version: self.entry_version,
             protocol_version: self.protocol_version,
             subject: self.subject.clone(),
@@ -163,9 +159,7 @@ impl UpdateContext {
 /// event's subject; every position attribute the evidence carries must
 /// equal the pending entry's position value; the `context` attribute, when
 /// the evidence carries it, must equal the event's key path. A path the
-/// evidence does not carry compares not at all: the authorization kind
-/// carries no context under the statement rules, and it binds only its
-/// subject and position attributes.
+/// evidence does not carry compares not at all.
 ///
 /// Non-canonical attribute encodings fail by comparison: every carried
 /// position attribute must equal the canonical encoding of its position
@@ -194,9 +188,9 @@ pub fn check_path(mp: &Multiproof, update: &UpdateContext) -> Result<(), Error> 
     // position value; an attribute the evidence does not carry compares not
     for id in [
         AttrId::SeqNo,
-        AttrId::PrevCid,
-        AttrId::LipmaaCid,
-        AttrId::GenesisCid,
+        AttrId::PrevLink,
+        AttrId::LipmaaLink,
+        AttrId::GenesisLink,
         AttrId::EntryVersion,
         AttrId::ProtocolVersion,
     ] {
@@ -225,9 +219,9 @@ pub fn check_path(mp: &Multiproof, update: &UpdateContext) -> Result<(), Error> 
 fn position_attribute_bytes(update: &UpdateContext, id: AttrId) -> Option<Vec<u8>> {
     match id {
         AttrId::SeqNo => Some(Vec::from(Varuint(update.seqno))),
-        AttrId::PrevCid => Some(update.prev_cid.encode_into()),
-        AttrId::LipmaaCid => Some(update.lipmaa_cid.encode_into()),
-        AttrId::GenesisCid => Some(update.log_genesis_cid.encode_into()),
+        AttrId::PrevLink => Some(Vec::from(&update.prev_link)),
+        AttrId::LipmaaLink => Some(Vec::from(&update.lipmaa_link)),
+        AttrId::GenesisLink => Some(Vec::from(&update.log_genesis_link)),
         AttrId::EntryVersion => Some(Vec::from(Varuint(update.entry_version))),
         AttrId::ProtocolVersion => Some(Vec::from(Varuint(update.protocol_version))),
         _ => None,
@@ -236,14 +230,16 @@ fn position_attribute_bytes(update: &UpdateContext, id: AttrId) -> Option<Vec<u8
 
 /// check the key binding of an evidence against a proposed update event
 ///
-/// The evidence's proof-of-possession binds against the key the event
-/// publishes. The authorization kind carries no published-key binding and
-/// passes; the proof-of-possession kind must carry a `public-key` attribute
-/// equal to the published key byte for byte, and its `key-algorithm`
-/// attribute must name the published key's codec. The codec is read from
-/// the first varint of the published key, and the canonical comparison of
-/// the statement's own rules makes a non-canonical encoding reject
-/// closed.
+/// The evidence's key publication binds against the key the event
+/// publishes. The log-event-authorization purpose carries no published-key
+/// binding and passes; the key-publication-authorization purpose must
+/// carry a `public-key` attribute equal to the published key byte for
+/// byte, and its `key-algorithm` attribute must name the published key's
+/// codec. The codec is read from the first varint of the published key,
+/// and the canonical comparison of the statement's own rules makes a
+/// non-canonical encoding reject closed. A statement of a site-local
+/// purpose binds nothing of the built-in semantics and passes: its
+/// verification surface lives with the site's own machinery.
 ///
 /// # Errors
 ///
@@ -252,13 +248,15 @@ fn position_attribute_bytes(update: &UpdateContext, id: AttrId) -> Option<Vec<u8
 /// the evidence's public key differs from the published key, and
 /// [`MultiproofError::MissingAttribute`] and
 /// [`MultiproofError::KeyAlgorithmMismatch`] for the attribute rules of a
-/// proof-of-possession evidence.
+/// key-publication evidence.
 pub fn check_key(mp: &Multiproof, update: &UpdateContext) -> Result<(), Error> {
-    // the authorization kind binds through the event's subject and, when
-    // the evidence carries a context, through its path; no key attribute
-    // of the authorization role compares
-    if mp.kind()? == ProofKind::Authorization {
-        return Ok(());
+    // the log-event-authorization purpose binds through the event's subject
+    // and, when the evidence carries a context, through its path; no key
+    // attribute of the authorization purpose compares, and a site-local
+    // purpose carries no built-in binding semantics either
+    match mp.purpose() {
+        Purpose::KeyPublicationAuthorization => {}
+        Purpose::LogEventAuthorization | Purpose::SiteLocal(_) => return Ok(()),
     }
 
     // the published key's codec must parse: the key binds a scheme suite
@@ -296,20 +294,15 @@ pub fn check_key(mp: &Multiproof, update: &UpdateContext) -> Result<(), Error> {
 mod tests {
     use super::*;
     use crate::Builder;
+    use crate::role::{Family, Role};
     use multi_codec::Codec;
-    use multi_hash::Multihash;
     use multi_sponge::SpongeMode;
 
-    /// a fixed CID over a sha2-256 multihash of the given bytes
-    fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+    /// a sha2-256 multihash over the given bytes
+    fn fixed_multihash(data: &[u8]) -> Multihash {
         let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
         builder.update(data);
-        let hash: Multihash = builder.try_build().unwrap();
-        multi_cid::cid::Builder::new(Codec::Cidv1)
-            .with_target_codec(Codec::MultiproofEvidence)
-            .with_hash(&hash)
-            .try_build()
-            .unwrap()
+        builder.try_build().unwrap()
     }
 
     /// the fixed update context of the binding-check tests
@@ -317,11 +310,11 @@ mod tests {
         UpdateContext {
             subject: b"binding-test-subject".to_vec(),
             seqno: 42,
-            prev_cid: fixed_cid(b"previous entry"),
-            lipmaa_cid: fixed_cid(b"lipmaa link"),
-            log_genesis_cid: fixed_cid(b"genesis entry"),
+            prev_link: fixed_multihash(b"previous entry"),
+            lipmaa_link: fixed_multihash(b"lipmaa link"),
+            log_genesis_link: fixed_multihash(b"genesis entry"),
             entry_version: 1,
-            protocol_version: 1,
+            protocol_version: 2,
             published_key: {
                 let key = multi_key::Builder::new(Codec::X25519Pub)
                     .with_key_bytes(&[0x0Bu8; 32])
@@ -335,18 +328,41 @@ mod tests {
         }
     }
 
-    /// an authorization-role statement whose subject matches the context
+    /// a key-publication statement whose values match the context
+    fn key_publication_statement(update: &UpdateContext) -> Multiproof {
+        Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("binding unit statement")
+        .with_key_algorithm(Codec::X25519Pub)
+        .with_public_key(&update.published_key)
+        .with_context(update.published_path.as_bytes())
+        .with_subject(&update.subject)
+        .with_freshness(&update.derived_freshness().unwrap())
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .with_payload(vec![0u8; 1])
+        .try_build()
+        .unwrap()
+    }
+
+    /// an authorization statement whose subject matches the context
     fn authorization_statement(update: &UpdateContext) -> Multiproof {
-        Builder::new(Codec::MlDsa65Msig)
-            .with_comment("binding unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(0)
-            .with_subject(&update.subject)
-            .with_freshness(&update.derived_freshness().unwrap())
-            .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap()
+        Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment("binding unit statement")
+        .with_subject(&update.subject)
+        .with_freshness(&update.derived_freshness().unwrap())
+        .with_scheme_suite("ml-dsa-65-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .with_payload(vec![0u8; 1])
+        .try_build()
+        .unwrap()
     }
 
     #[test]
@@ -408,22 +424,22 @@ mod tests {
             Error::Multiproof(MultiproofError::PositionAttributeMismatch(AttrId::SeqNo))
         ));
 
-        // an equal prev-cid attribute binds
+        // an equal prev-link attribute binds
         let mut carried = mp.clone();
         carried
             .attributes
-            .insert(AttrId::PrevCid, update.prev_cid.encode_into());
+            .insert(AttrId::PrevLink, Vec::from(&update.prev_link));
         check_path(&carried, &update).unwrap();
 
-        // a foreign genesis cid rejects
+        // a foreign genesis link rejects
         let mut carried = mp.clone();
         carried
             .attributes
-            .insert(AttrId::GenesisCid, Vec::from(Varuint(0xd0_4001u64)));
+            .insert(AttrId::GenesisLink, vec![0x11u8, 0x22, 0x33]);
         assert!(matches!(
             check_path(&carried, &update).unwrap_err(),
             Error::Multiproof(MultiproofError::PositionAttributeMismatch(
-                AttrId::GenesisCid
+                AttrId::GenesisLink
             ))
         ));
     }
@@ -456,23 +472,9 @@ mod tests {
     }
 
     #[test]
-    fn test_check_key_bind_the_published_key() {
+    fn test_check_key_binds_the_published_key() {
         let mut update = update();
-        // the published key is an x25519 multikey wire; a proof-of-possession
-        // statement for the same key binds
-        let mp = Builder::new(Codec::XeddsaMsig)
-            .with_comment("binding unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::X25519Pub)
-            .with_public_key(&update.published_key)
-            .with_context(update.published_path.as_bytes())
-            .with_subject(&update.subject)
-            .with_freshness(&update.derived_freshness().unwrap())
-            .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = key_publication_statement(&update);
         check_key(&mp, &update).unwrap();
         // the position fields of the record feed the same values the
         // statement binds through its freshness attribute
@@ -520,18 +522,7 @@ mod tests {
     #[test]
     fn test_check_key_reports_missing_key_attributes() {
         let update = update();
-        let mp = Builder::new(Codec::XeddsaMsig)
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::X25519Pub)
-            .with_public_key(&update.published_key)
-            .with_context(update.published_path.as_bytes())
-            .with_subject(&update.subject)
-            .with_freshness(&update.derived_freshness().unwrap())
-            .with_scheme_suite("xeddsa-x25519-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = key_publication_statement(&update);
         // a decoded container always validates, so this case is reachable
         // only through containers assembled outside the statement rules;
         // the check rejects the missing attribute like the other rules
@@ -550,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn test_check_key_passes_the_authorization_kind() {
+    fn test_check_key_passes_the_authorization_purpose() {
         let update = update();
         let mp = authorization_statement(&update);
         check_key(&mp, &update).unwrap();
@@ -566,7 +557,7 @@ mod tests {
         );
         // the actor claim rides the subject of the position
         assert_eq!(position.subject, update.subject);
-        // the host-owned version-2 inputs ride the position helper one for
+        // the host-owned appended inputs ride the position helper one for
         // one
         assert_eq!(position.log_vlad, update.log_vlad);
         assert_eq!(position.update_content, update.update_content);
@@ -575,8 +566,8 @@ mod tests {
     #[test]
     fn test_derived_freshness_binds_the_appended_inputs() {
         // changing only the proposal content moves the record's derived
-        // freshness: the two appended inputs are version-2 derivation
-        // inputs through the update surface too
+        // freshness: the two appended inputs bind through the update
+        // surface too
         let base = update();
         let mut foreign = base.clone();
         foreign.update_content = b"another proposal content".to_vec();

@@ -45,17 +45,15 @@ mod pop_verifier {
     wasmtime::component::bindgen!({ path: "wit", world: "multiproof-pop-verifier" });
 }
 
-use multi_cid::Cid;
 use multi_codec::Codec;
 use multi_hash::Builder as HashBuilder;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    AttrId, Attributes, Declaration, Multiproof, PositionContext, ScriptContext, UpdateContext,
-    VerifyResult, create_authorization_pop, create_key_publication_pop,
+    AttrId, Attributes, Declaration, Multiproof, PositionContext, Purpose, ScriptContext,
+    UpdateContext, VerifyResult, create_authorization_pop, create_key_publication_pop, null_link,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::Null as _;
-use multi_util::{CodecInfo as _, Varuint};
+use multi_util::Varuint;
 use sha2::Digest as _;
 use std::collections::BTreeMap;
 use wasmtime::{
@@ -445,9 +443,9 @@ macro_rules! wit_impls {
                 Self {
                     subject: update.subject.clone(),
                     seq_no: update.seqno,
-                    prev_cid: Vec::from(update.prev_cid.clone()),
-                    lipmaa_cid: Vec::from(update.lipmaa_cid.clone()),
-                    genesis_cid: Vec::from(update.log_genesis_cid.clone()),
+                    prev_cid: Vec::from(&update.prev_link),
+                    lipmaa_cid: Vec::from(&update.lipmaa_link),
+                    genesis_cid: Vec::from(&update.log_genesis_link),
                     entry_version: update.entry_version,
                     protocol_version: update.protocol_version,
                     published_key: update.published_key.clone(),
@@ -467,12 +465,12 @@ macro_rules! wit_impls {
             }
         }
 
-        impl From<multi_proof::ProofRole> for $wit::cryptid::wacc::host::ProofRole {
-            fn from(role: multi_proof::ProofRole) -> Self {
-                match role {
-                    multi_proof::ProofRole::Authorization => Self::Authorization,
-                    multi_proof::ProofRole::KeyPublication => Self::ProofOfPossession,
-                    multi_proof::ProofRole::SiteLocal(code) => Self::SiteLocal(code),
+        impl From<Purpose> for $wit::cryptid::wacc::host::ProofRole {
+            fn from(purpose: Purpose) -> Self {
+                match purpose {
+                    Purpose::LogEventAuthorization => Self::Authorization,
+                    Purpose::KeyPublicationAuthorization => Self::ProofOfPossession,
+                    Purpose::SiteLocal(code) => Self::SiteLocal(code),
                 }
             }
         }
@@ -552,10 +550,10 @@ fn public_key(secret: &Multikey) -> Multikey {
 /// the position context the fixtures bind
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: Cid::null(),
-        prev_cid: Cid::null(),
+        log_genesis_link: null_link(),
+        prev_link: null_link(),
         seqno: 42,
-        lipmaa_cid: Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"script-subject".to_vec(),
@@ -572,9 +570,9 @@ fn update_of(published_path: &str, published: Option<&Multikey>) -> UpdateContex
     UpdateContext {
         subject: b"script-subject".to_vec(),
         seqno: 42,
-        prev_cid: Cid::null(),
-        lipmaa_cid: Cid::null(),
-        log_genesis_cid: Cid::null(),
+        prev_link: null_link(),
+        lipmaa_link: null_link(),
+        log_genesis_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         published_key: published.map_or_else(Vec::new, |key| Vec::from(key.clone())),
@@ -649,10 +647,19 @@ fn ed25519_authorization() -> (Vec<u8>, UpdateContext) {
 
 // -- the container wire helpers -------------------------------------------
 
-/// re-encode a decoded multiproof container byte for byte
-fn encode_container(codec: Codec, comment: &str, attributes: &Attributes) -> Vec<u8> {
+/// re-encode a decoded multiproof container byte for byte, with
+/// caller-supplied attributes and family payload
+fn encode_container(
+    mp: &Multiproof,
+    comment: &str,
+    attributes: &Attributes,
+    payload: &[u8],
+) -> Vec<u8> {
     let mut wire: Vec<u8> = multi_proof::SIGIL.into();
-    wire.extend_from_slice(&Vec::from(codec));
+    wire.extend_from_slice(&Vec::from(Varuint(multi_proof::CONTAINER_VERSION)));
+    wire.extend_from_slice(&Vec::from(Varuint(mp.role().id())));
+    wire.extend_from_slice(&Vec::from(Varuint(mp.family().id())));
+    wire.extend_from_slice(&Vec::from(Varuint(mp.purpose().id())));
     let comment_bytes = comment.as_bytes();
     wire.extend_from_slice(&Vec::from(Varuint(comment_bytes.len() as u64)));
     wire.extend_from_slice(comment_bytes);
@@ -662,6 +669,8 @@ fn encode_container(codec: Codec, comment: &str, attributes: &Attributes) -> Vec
         wire.extend_from_slice(&Vec::from(Varuint(value.len() as u64)));
         wire.extend_from_slice(value);
     }
+    wire.extend_from_slice(&Vec::from(Varuint(payload.len() as u64)));
+    wire.extend_from_slice(payload);
     wire
 }
 
@@ -672,7 +681,7 @@ fn container_claiming_foreign_mode(wire: &[u8]) -> Vec<u8> {
     let flip = 1 - SpongeMode::ACTIVE.as_u8();
     let mut attributes = mp.attributes.clone();
     attributes.insert(AttrId::SpongeMode, Vec::from(Varuint(u64::from(flip))));
-    encode_container(mp.codec(), &mp.comment, &attributes)
+    encode_container(&mp, &mp.comment, &attributes, mp.payload())
 }
 
 /// the wire of an evidence whose scheme-suite attribute names a
@@ -681,18 +690,16 @@ fn container_with_suite(wire: &[u8], suite: &str) -> Vec<u8> {
     let mp = Multiproof::try_from(wire).unwrap();
     let mut attributes = mp.attributes.clone();
     attributes.insert(AttrId::SchemeSuite, suite.as_bytes().to_vec());
-    encode_container(mp.codec(), &mp.comment, &attributes)
+    encode_container(&mp, &mp.comment, &attributes, mp.payload())
 }
 
-/// the wire of an evidence whose proof payload carries one flipped byte
+/// the wire of an evidence whose family payload carries one flipped byte
 fn container_with_tampered_payload(wire: &[u8]) -> Vec<u8> {
     let mp = Multiproof::try_from(wire).unwrap();
-    let mut attributes = mp.attributes.clone();
-    let mut payload = attributes.remove(&AttrId::ProofData).unwrap();
+    let mut payload = mp.payload().to_vec();
     let last = payload.len() - 1;
     payload[last] ^= 0xff;
-    attributes.insert(AttrId::ProofData, payload);
-    encode_container(mp.codec(), &mp.comment, &attributes)
+    encode_container(&mp, &mp.comment, &mp.attributes, &payload)
 }
 
 // -- the runners ------------------------------------------------------------
@@ -987,13 +994,8 @@ fn test_paired_ed25519_runs_in_the_compat_builds() {
     ] {
         let labels = trace_labels(&evidence);
         assert_eq!(labels.len(), multi_proof::transcript::STEP_LABELS.len());
-        let is_publication = matches!(
-            Multiproof::try_from(evidence.as_slice())
-                .unwrap()
-                .kind()
-                .unwrap(),
-            multi_proof::ProofKind::ProofOfPossession,
-        );
+        let is_publication = Multiproof::try_from(evidence.as_slice()).unwrap().purpose()
+            == Purpose::KeyPublicationAuthorization;
         let (sealed, verdict, state) = if is_publication {
             run_pop_pair(&evidence, &update, &update)
         } else {
@@ -1188,7 +1190,7 @@ fn test_a_foreign_transcript_mode_rejects_at_decode() {
     // the re-encode helper reproduces the canonical encoding byte for byte
     let mp = Multiproof::try_from(evidence.as_slice()).unwrap();
     assert_eq!(
-        encode_container(mp.codec(), &mp.comment, &mp.attributes),
+        encode_container(&mp, &mp.comment, &mp.attributes, mp.payload()),
         evidence,
         "the helpers encode the canonical wire"
     );
@@ -1441,10 +1443,10 @@ fn test_every_component_exports_its_one_kind_served_function() {
         // authorization pair serves the authorization kind, the
         // proof-of-possession pair the other kind
         match artifact.kind {
-            multi_proof::ProofKind::Authorization => {
+            multi_proof::ScriptKind::Authorization => {
                 assert!(export == "for-great-justice" || export == "move-every-zig");
             }
-            multi_proof::ProofKind::ProofOfPossession => {
+            multi_proof::ScriptKind::ProofOfPossession => {
                 assert!(export == "all-your-base" || export == "are-belong-to-us");
             }
         }

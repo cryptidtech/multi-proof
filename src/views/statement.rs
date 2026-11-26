@@ -7,8 +7,8 @@
 //! supplies its own view through a factory registered on the
 //! [`crate::views::builder::ViewBuilder`].
 
-use crate::{AttrId, Error, Multiproof, ProofRole, StatementView};
-use multi_util::Varuint;
+use crate::role::Role;
+use crate::{AttrId, Error, Multiproof, StatementView};
 
 pub(crate) struct View<'mp> {
     mp: &'mp Multiproof,
@@ -23,11 +23,9 @@ impl<'mp> TryFrom<&'mp Multiproof> for View<'mp> {
 }
 
 impl StatementView for View<'_> {
-    fn with_role(&self, role: ProofRole) -> Result<Multiproof, Error> {
+    fn with_role(&self, role: Role) -> Result<Multiproof, Error> {
         let mut mutated = self.mp.clone();
-        mutated
-            .attributes
-            .insert(AttrId::ProofRole, Vec::from(Varuint(role.id())));
+        mutated.role = role;
         mutated.validate_statement()?;
         Ok(mutated)
     }

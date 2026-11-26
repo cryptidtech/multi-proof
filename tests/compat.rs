@@ -2,10 +2,10 @@
 
 //! The classic-codec round trips under the `compat` feature.
 //!
-//! The authorization role admits the six classic signature codecs only when
+//! The log-event purpose admits the six classic signature codecs only when
 //! the crate builds with `compat`, so the classic authorization round trips
 //! live here and run in the `compat` matrix. The publication round trips of
-//! the same codes run here too, both kinds verified through
+//! the same codes run here too, both purposes verified through
 //! `verify_evidence`. One post-quantum control runs alongside them under
 //! the feature in each matrix, which pins the property that opening the
 //! compat list never displaces the default post-quantum authorization and
@@ -17,34 +17,24 @@ use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    ProofKind, SignStateGuard, UpdateContext, create_authorization_pop, create_key_publication_pop,
-    verify_authorization_pop, verify_evidence, verify_key_publication_pop,
+    Purpose, SignStateGuard, UpdateContext, create_authorization_pop, create_key_publication_pop,
+    null_link, verify_authorization_pop, verify_evidence, verify_key_publication_pop,
 };
-use multi_trait::Null as _;
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of the compat matrix
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"compat-matrix genesis entry"),
-        prev_cid: fixed_cid(b"compat-matrix previous entry"),
+        log_genesis_link: fixed_multihash(b"compat-matrix genesis entry"),
+        prev_link: fixed_multihash(b"compat-matrix previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"compat-matrix-subject".to_vec(),
@@ -91,9 +81,9 @@ fn publication_update(position: &PositionContext, published_key: &[u8]) -> Updat
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
@@ -106,18 +96,18 @@ fn publication_update(position: &PositionContext, published_key: &[u8]) -> Updat
 /// run the full publication round trip of one codec class through the
 /// uniform pipeline
 ///
-/// The statement is the proof-of-possession kind, so the pipeline verifies
-/// the kind gate, the freshness, the path and key bindings, and the proof
-/// over the derived challenge; the legacy key-publication entry point
-/// verifies the same statement alongside.
+/// The statement carries the key-publication purpose, so the pipeline
+/// verifies the purpose gate, the freshness, the path and key bindings,
+/// and the proof over the derived challenge; the legacy key-publication
+/// entry point verifies the same statement alongside.
 fn publication_round_trip(secret: &Multikey, suite: &str) {
     let position = position();
     let pop = create_key_publication_pop(secret, suite, PUBLISHED_PATH.as_bytes(), &position)
         .expect("the publication prover succeeds under compat");
     assert_eq!(
-        pop.proof.kind().unwrap(),
-        ProofKind::ProofOfPossession,
-        "the publication statement carries the proof-of-possession kind"
+        pop.proof.purpose(),
+        Purpose::KeyPublicationAuthorization,
+        "the publication statement carries the key-publication purpose"
     );
     assert!(
         pop.advanced_key.is_none(),
@@ -141,9 +131,9 @@ fn authorization_round_trip(secret: &Multikey, suite: &str) {
     let pop = create_authorization_pop(secret, suite, &position)
         .expect("the authorization prover succeeds under compat");
     assert_eq!(
-        pop.proof.kind().unwrap(),
-        ProofKind::Authorization,
-        "the authorization statement carries the authorization kind"
+        pop.proof.purpose(),
+        Purpose::LogEventAuthorization,
+        "the authorization statement carries the log-event purpose"
     );
     assert!(
         pop.advanced_key.is_none(),

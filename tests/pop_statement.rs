@@ -6,51 +6,61 @@
 use multi_codec::Codec;
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, ProofKind, ROLE_SITE_LOCAL_BASE,
+    AttrId, Builder, CONTAINER_VERSION, Error, Family, Multiproof, MultiproofError, Purpose, Role,
+    SIGIL, SITE_LOCAL_BASE,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto, Null, TryDecodeFrom};
+use multi_trait::{Null, TryDecodeFrom};
 use multi_util::Varuint;
 
 /// statement rule cases: a statement factory, the attribute to drop or
 /// replace, the replacement value, and the expected error
 type Row = (&'static dyn Fn() -> Builder, AttrId, Option<Vec<u8>>, Error);
 
-/// a complete authorization statement builder (non-`Identity` codec)
+/// a complete authorization statement builder
 fn authorization() -> Builder {
     let mut freshness = [0u8; 32];
     freshness[0] = 0xF0;
-    Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 16])
-        .with_proof_role(0)
-        .with_freshness(&freshness)
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 16])
+    .with_freshness(&freshness)
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete key-publication statement builder: a real X25519 public key
 /// with the key algorithm naming its codec
 fn key_publication() -> Builder {
-    Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&[0xA5u8; 32])
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&x25519_pub_multikey())
-        .with_context(&b"path"[..])
-        .with_freshness(&[0u8; 32])
-        .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(vec![0xA5u8; 32])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(&x25519_pub_multikey())
+    .with_context(&b"path"[..])
+    .with_freshness(&[0u8; 32])
+    .with_scheme_suite("xeddsa-x25519-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
-/// a complete site-local statement builder: the `Identity` codec carries
-/// its algorithm name and the site-local role carries its role name
+/// a complete site-local statement builder: the site-local family carries
+/// its role name and its algorithm name
 fn site_local() -> Builder {
-    Builder::new(Codec::Identity)
-        .with_proof_data(&[0x77u8; 16])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 3)
-        .with_role_name("publish-check")
-        .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 3),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_payload(vec![0x77u8; 16])
+    .with_role_name("publish-check")
+    .with_algorithm_name("site-proof-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// A deterministic X25519 public key in canonical `Multikey` wire form,
@@ -66,7 +76,7 @@ fn x25519_pub_multikey() -> Vec<u8> {
     conv.to_public_key().unwrap().into()
 }
 
-/// the rule table data: one complete-statement factory per role, the
+/// the rule table data: one complete-statement factory per header shape, the
 /// attribute to drop or replace, the replacement value, and the named
 /// error the covered rule fires
 ///
@@ -78,38 +88,6 @@ fn statement_rule_rows() -> Vec<Row> {
     let key: &'static dyn Fn() -> Builder = &key_publication;
     let site: &'static dyn Fn() -> Builder = &site_local;
     vec![
-        // proof-data is mandatory and non-empty no matter the role
-        (
-            auth,
-            AttrId::ProofData,
-            None,
-            MultiproofError::MissingProofData.into(),
-        ),
-        (
-            auth,
-            AttrId::ProofData,
-            Some(Vec::new()),
-            MultiproofError::MissingProofData.into(),
-        ),
-        // the proof role must be present and known
-        (
-            auth,
-            AttrId::ProofRole,
-            None,
-            MultiproofError::MissingAttribute(AttrId::ProofRole).into(),
-        ),
-        (
-            auth,
-            AttrId::ProofRole,
-            Some(Vec::from(Varuint(2u64.pow(31)))),
-            MultiproofError::ReservedRole(2u64.pow(31)).into(),
-        ),
-        (
-            site,
-            AttrId::ProofRole,
-            Some(Vec::from(Varuint(ROLE_SITE_LOCAL_BASE - 1))),
-            MultiproofError::ReservedRole(ROLE_SITE_LOCAL_BASE - 1).into(),
-        ),
         // key-publication carries the key trio, authorization carries freshness
         (
             key,
@@ -141,8 +119,8 @@ fn statement_rule_rows() -> Vec<Row> {
             None,
             MultiproofError::MissingAttribute(AttrId::Freshness).into(),
         ),
-        // non-Identity codecs name their scheme suite, Identity codecs name
-        // their algorithm
+        // built-in families name their scheme suite, site-local families
+        // name their algorithm
         (
             auth,
             AttrId::SchemeSuite,
@@ -155,8 +133,8 @@ fn statement_rule_rows() -> Vec<Row> {
             None,
             MultiproofError::MissingAttribute(AttrId::AlgorithmName).into(),
         ),
-        // the transcript mode is mandatory and must bind the active mode
-        // of this build
+        // the sponge mode is mandatory and must bind the active mode of
+        // this build
         (
             auth,
             AttrId::SpongeMode,
@@ -226,18 +204,26 @@ fn statement_rule_rows() -> Vec<Row> {
             }
             .into(),
         ),
-        // a protocol role must not carry a role name
+        // a built-in family must not carry a role name or a scheme-suite of
+        // the wrong band, and a site-local family must not carry a scheme
+        // suite at all
         (
             key,
             AttrId::RoleName,
             Some(b"site".to_vec()),
-            MultiproofError::UnexpectedRoleName(1).into(),
+            MultiproofError::UnexpectedRoleName(Family::SignedChallenge.id()).into(),
+        ),
+        (
+            site,
+            AttrId::SchemeSuite,
+            Some(b"eddsa-msig-v1".to_vec()),
+            MultiproofError::UnexpectedSchemeSuite.into(),
         ),
     ]
 }
 
 /// The mandatory-attribute rule table: one case per rule. Every case starts
-/// from a complete statement for its role and codec and drops or replaces
+/// from a complete statement for its header shape and drops or replaces
 /// the one attribute (or value) the rule covers, so the expected named
 /// error is the only rule the statement can be tripping. The statement
 /// method and the wire decode must fire the same named error, and the
@@ -330,13 +316,13 @@ fn test_scheme_suite_value_rules() {
     );
 }
 
-/// The statement transcript mode binds the active mode of the running
-/// build: the mode id builds, decodes, and validates only as the mode this
+/// The statement sponge mode binds the active mode of the running build:
+/// the mode id builds, decodes, and validates only as the mode this
 /// library runs, and the wire bytes carry that id.
 #[test]
-fn test_transcript_mode_values() {
+fn test_sponge_mode_values() {
     let mp = authorization()
-        .with_transcript_mode(SpongeMode::ACTIVE)
+        .with_sponge_mode(SpongeMode::ACTIVE)
         .try_build()
         .unwrap();
     mp.validate_statement().unwrap();
@@ -350,11 +336,14 @@ fn test_transcript_mode_values() {
     );
 
     // the null container is the zero placeholder, not a statement: the
-    // statement method reports its missing proof payload while the wire
+    // statement method reports its missing sponge mode while the wire
     // decode keeps exempting it for the zero-value round trip
     let err = Multiproof::null().validate_statement().unwrap_err();
     assert!(
-        matches!(err, Error::Multiproof(MultiproofError::MissingProofData)),
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::MissingAttribute(AttrId::SpongeMode))
+        ),
         "unexpected error: {err:?}"
     );
     let wire: Vec<u8> = Multiproof::default().into();
@@ -363,32 +352,23 @@ fn test_transcript_mode_values() {
     assert_eq!(rest, []);
 }
 
-// -- position attributes and the evidence kind
+// -- position attributes and the container header
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position are
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"pop-statement genesis entry"),
-        prev_cid: fixed_cid(b"pop-statement previous entry"),
+        log_genesis_link: fixed_multihash(b"pop-statement genesis entry"),
+        prev_link: fixed_multihash(b"pop-statement previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: multi_proof::null_link(),
         entry_version: 1,
         protocol_version: 2,
         subject: b"pop-statement-subject".to_vec(),
@@ -406,9 +386,9 @@ fn test_position_attributes_round_trip() {
     let position = position();
     let mp = key_publication()
         .with_seq_no(position.seqno)
-        .with_prev_cid(&position.prev_cid)
-        .with_lipmaa_cid(&position.lipmaa_cid)
-        .with_genesis_cid(&position.log_genesis_cid)
+        .with_prev_link(&position.prev_link)
+        .with_lipmaa_link(&position.lipmaa_link)
+        .with_genesis_link(&position.log_genesis_link)
         .with_entry_version(position.entry_version)
         .with_protocol_version(position.protocol_version)
         .try_build()
@@ -420,16 +400,16 @@ fn test_position_attributes_round_trip() {
         &Vec::from(Varuint(position.seqno))
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::PrevCid).unwrap(),
-        &position.prev_cid.encode_into()
+        mp.attributes.get(&AttrId::PrevLink).unwrap(),
+        &Vec::from(&position.prev_link)
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::LipmaaCid).unwrap(),
-        &position.lipmaa_cid.encode_into()
+        mp.attributes.get(&AttrId::LipmaaLink).unwrap(),
+        &Vec::from(&position.lipmaa_link)
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::GenesisCid).unwrap(),
-        &position.log_genesis_cid.encode_into()
+        mp.attributes.get(&AttrId::GenesisLink).unwrap(),
+        &Vec::from(&position.log_genesis_link)
     );
     assert_eq!(
         mp.attributes.get(&AttrId::EntryVersion).unwrap(),
@@ -453,12 +433,13 @@ fn test_position_attributes_round_trip() {
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
     assert_eq!(decoded, mp);
 
-    // the authorization role carries the position attributes the same way
+    // the authorization statement carries the position attributes the same
+    // way
     let carried = authorization()
         .with_seq_no(position.seqno)
-        .with_prev_cid(&position.prev_cid)
-        .with_lipmaa_cid(&position.lipmaa_cid)
-        .with_genesis_cid(&position.log_genesis_cid)
+        .with_prev_link(&position.prev_link)
+        .with_lipmaa_link(&position.lipmaa_link)
+        .with_genesis_link(&position.log_genesis_link)
         .with_entry_version(position.entry_version)
         .with_protocol_version(position.protocol_version)
         .try_build()
@@ -472,87 +453,44 @@ fn test_position_attributes_round_trip() {
     assert_eq!(decoded, carried);
 }
 
-/// The proof-role attribute is the evidence kind: the two protocol ids
-/// read through `Multiproof::kind`, the built statements of the three
-/// role factories self-identify, and a site-local role, an absent
-/// attribute, a non-canonical value, and a foreign raw id reject with
-/// their named errors.
+/// The purpose header field is the self-identifying dispatch: the two
+/// protocol ids read through `Multiproof::purpose`, the built statements of
+/// the three factories self-identify, and a site-local purpose stays
+/// site-local while a reserved raw id rejects at decode through the wire.
 #[test]
-fn test_kind_attribute_semantics() {
-    // the two protocol kinds and the roles they ride as
-    assert_eq!(ProofKind::Authorization.id(), 0);
-    assert_eq!(ProofKind::ProofOfPossession.id(), 1);
-    assert_eq!(ProofKind::Authorization.role().id(), 0);
-    assert_eq!(ProofKind::ProofOfPossession.role().id(), 1);
+fn test_purpose_header_semantics() {
+    // the two protocol purposes map their ids
+    assert_eq!(Purpose::LogEventAuthorization.id(), 0);
+    assert_eq!(Purpose::KeyPublicationAuthorization.id(), 1);
 
-    // the built statements self-identify
+    // the built statements self-identify through the header
     let auth = authorization().try_build().unwrap();
-    assert_eq!(auth.kind().unwrap(), ProofKind::Authorization);
+    assert_eq!(auth.purpose(), Purpose::LogEventAuthorization);
     let key = key_publication().try_build().unwrap();
-    assert_eq!(key.kind().unwrap(), ProofKind::ProofOfPossession);
+    assert_eq!(key.purpose(), Purpose::KeyPublicationAuthorization);
 
-    // a site-local role has no kind
+    // a site-local purpose stays site-local through the header
     let site = site_local().try_build().unwrap();
-    let kind_err = site.kind().unwrap_err();
-    assert!(
-        matches!(
-            kind_err,
-            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 3
-        ),
-        "unexpected error: {kind_err:?}"
-    );
+    assert_eq!(site.purpose(), Purpose::SiteLocal(SITE_LOCAL_BASE));
+    assert!(site.purpose().is_site_local());
+    assert!(site.family().is_site_local());
 
-    // a container without the proof-role attribute reports the absence
-    let absent_err = Multiproof::null().kind().unwrap_err();
-    assert!(
-        matches!(
-            absent_err,
-            Error::Multiproof(MultiproofError::MissingAttribute(AttrId::ProofRole))
-        ),
-        "unexpected error: {absent_err:?}"
-    );
-
-    // the kind rides the attribute as a canonical varuint: a padded
-    // encoding of a protocol id reports the value error, not a kind
-    let mut sloppy = auth.clone();
-    sloppy.attributes.insert(AttrId::ProofRole, vec![0, 0]);
-    let padded_err = sloppy.kind().unwrap_err();
-    assert!(
-        matches!(
-            padded_err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofRole, _))
-        ),
-        "unexpected error: {padded_err:?}"
-    );
-
-    // a foreign raw id has no kind through the method, and no protocol
-    // role through the statement rules either: the decode rejects it as a
-    // reserved id
-    let mut foreign = auth;
-    foreign
-        .attributes
-        .insert(AttrId::ProofRole, Vec::from(Varuint(2u64)));
-    let kind_err = foreign.kind().unwrap_err();
-    assert!(
-        matches!(kind_err, Error::Multiproof(MultiproofError::UnknownKind(2))),
-        "unexpected error: {kind_err:?}"
-    );
-    let wire: Vec<u8> = foreign.into();
+    // a reserved raw purpose id in the header rejects at decode: rewrite
+    // the third header field of the key-publication container to 2, the
+    // first id of the reserved band, whose varuint stays one byte long
+    let field_offset = Vec::from(SIGIL).len()
+        + Vec::from(Varuint(CONTAINER_VERSION)).len()
+        + Vec::from(Varuint(Role::Prover.id())).len()
+        + Vec::from(Varuint(Family::SignedChallenge.id())).len();
+    let mut wire: Vec<u8> = key.into();
+    assert_eq!(wire[field_offset], 0x01);
+    wire[field_offset] = 0x02;
     let reserved_err = Multiproof::try_from(wire.as_slice()).unwrap_err();
     assert!(
         matches!(
             reserved_err,
-            Error::Multiproof(MultiproofError::ReservedRole(2))
+            Error::Multiproof(MultiproofError::ReservedPurpose(2))
         ),
         "unexpected error: {reserved_err:?}"
     );
-
-    // the key-publication statement decodes the same reserved rule, so the
-    // raw id stays the one place a kind is read from
-    let mut sloppy_key = key;
-    sloppy_key
-        .attributes
-        .insert(AttrId::ProofRole, Vec::from(Varuint(2u64)));
-    let wire: Vec<u8> = sloppy_key.into();
-    assert!(Multiproof::try_from(wire.as_slice()).is_err());
 }

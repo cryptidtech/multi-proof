@@ -2,7 +2,8 @@
 //! # multi-proof
 //!
 //! Proof-of-possession evidence objects. The crate hosts the self-describing
-//! `Multiproof` container, its attribute table and roles, the scheme-suite
+//! `Multiproof` container — the role, family, and purpose header, the
+//! attribute table, and the framed family payload — the scheme-suite
 //! registry and allowlists that gate proof-system and key-codec activation,
 //! the typed view layer over container contents, and the prover and verifier
 //! APIs for the supported proof families.
@@ -14,20 +15,43 @@
 //!
 //! ## The Multiproof container
 //!
-//! The `Multiproof` carries a proof-system codec, a comment, and an ordered
-//! set of typed attributes. Its sigil is the evidence sigil, and it encodes
-//! as
+//! The `Multiproof` carries a container header — the container version, the
+//! role of the container, the proof family its payload dispatches on, and
+//! the authorization purpose the pipeline gates on — a comment, an ordered
+//! set of typed attributes, and the framed family payload. Its sigil is the
+//! evidence sigil, and it encodes as
 //!
 //! ```text
-//! <evidence> ::= 0xd04001 <varuint proof-system codec> <varbytes comment>
-//!                <varuint num attributes> (<varuint attribute id> <varbytes attribute value>)+
+//! <evidence> ::= 0xd04001 <container version> <varuint role>
+//!                <varuint family> <varuint purpose> <varbytes comment>
+//!                <varuint num attributes>
+//!                (<varuint attribute id> <varbytes attribute value>)*
+//!                <varbytes family payload>
 //! ```
+//!
+//! The container version tag is [`multiproof::CONTAINER_VERSION`], and a
+//! container whose version field carries another value rejects at decode
+//! with [`MultiproofError::UnknownContainerVersion`] — legacy bytes cannot
+//! put the tag in that slot, so old containers reject cleanly. The
+//! container version and the header fields are the framing the prover and
+//! verifier bind the statement over; the canonical statement bytes are the
+//! proof-free container wire, and [`statement::canonical_statement`] emits
+//! them. The structurally null container is the zero placeholder, and its
+//! canonical encoding is the eleven octets
+//! `81 80 c1 06 40 00 00 00 00 00 00`.
+//!
+//! The role, family, and purpose types are [`role::Role`], [`role::Family`],
+//! and [`role::Purpose`]: the two built-in families and the two built-in
+//! purposes sit beside a site-local band beginning at [`role::SITE_LOCAL_BASE`],
+//! and ids in the reserved range between them reject at decode with
+//! [`MultiproofError::ReservedFamily`] and [`MultiproofError::ReservedPurpose`].
 //!
 //! The crate also defines the two script containers, which wrap wasm
 //! component bytes behind their own sigils — the prover script 0xd04000 and
 //! the verifier script 0xd04002 (see [`component::ProverScript`] and
-//! [`component::VerifierScript`]). The retired statement and relay sigils
-//! 0xd01330 and 0xd01331 no longer decode; they report
+//! [`component::VerifierScript`]). The retired statement, relay, and script
+//! sigils no longer decode as evidence: the evidence decoder reports
+//! 0xd01330, 0xd01331, 0xd04000, and 0xd04002 as
 //! [`MultiproofError::RemovedSigil`].
 //!
 //! The attribute ids and their value encodings are fixed by
@@ -37,17 +61,15 @@
 //! ### Building and decoding a Multiproof
 //!
 //! ```rust
-//! use multi_proof::Builder;
-//! use multi_codec::Codec;
+//! use multi_proof::{Builder, Family, Purpose, Role};
 //! use multi_sponge::SpongeMode;
 //!
-//! let mp = Builder::new(Codec::EddsaMsig)
+//! let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
 //!     .with_comment("example")
-//!     .with_proof_data(&[0u8; 64])
-//!     .with_proof_role(0)
 //!     .with_freshness(&[0u8; 32])
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(SpongeMode::ACTIVE)
+//!     .with_sponge_mode(SpongeMode::ACTIVE)
+//!     .with_payload(vec![0u8; 64])
 //!     .try_build()
 //!     .unwrap();
 //!
@@ -58,8 +80,6 @@
 //!
 //! ## Features
 //!
-//! - **`serde`** (default): serde serialization, human-readable via named
-//!   fields and binary via the canonical wire bytes
 //! - **`fips`**: SHA2-256 canonical script pin hashes and SHAKE256
 //!   transcript duplex instead of the blake3 and Keccak-f1600 defaults
 //! - **`compat`**: six classic signature codecs additionally authorized
@@ -79,23 +99,26 @@
 //!     ARE_BELONG_TO_US_BLAKE3, ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_SHA2_256,
 //!     ARE_BELONG_TO_US_WASM, AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder,
 //!     Candidate, CANONICAL_AUTH_PROVER, CANONICAL_AUTH_VERIFIER, CANONICAL_POP_PROVER,
-//!     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, COMPAT_SIG_CODECS, CreatedPop, Declaration,
-//!     DeclarationRun, DataView, DataKind, EncodedMultiproof, Error, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
-//!     FOR_GREAT_JUSTICE_SHA2_256, FOR_GREAT_JUSTICE_WASM, KEM_POP_CODECS, KvpPairs, KvpValue,
-//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
-//!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError, OneTimeProperty,
-//!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL, PositionContext, PrefixPolicy,
-//!     ProofKind, ProofRole, ProverScript, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SchemeClass,
-//!     SCHEME_SUITE_MAX, ScriptArtifact, ScriptContext, ScriptDescriptor, ScriptRole,
-//!     ScriptSelector, Slot, SIGN_MESSAGE_LABEL, SIGIL, SiteLocalInputs, SignStateGuard,
-//!     StatementKind, StatementView, TranscriptStep, Unselected, UpdateContext,
-//!     VERIFIER_SCRIPT_SIGIL, VerifierScript, VerifyResult, ViewBuilder, ViewKind,
-//!     authorize_authorization_role, authorize_key_publication_role, canonical_script, check_key,
-//!     check_path, create_authorization_pop, create_key_publication_pop, create_site_local_pop,
-//!     declaration_digest, declared_public_key, is_compat_signature_codec, is_kem_pop_codec,
-//!     is_pq_signature_codec, select_winner, sign_message_challenge, suite_for_key_codec,
-//!     suite_for_name, suite_for_proof_codec, update_position, verify_authorization_pop,
-//!     verify_declaration, verify_evidence, verify_key_publication_pop, verify_proof,
+//!     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, COMPAT_SIG_CODECS, CONTAINER_VERSION,
+//!     CreatedPop, Declaration, DeclarationRun, DataView, DataKind, EncodedMultiproof, Error,
+//!     Family, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH, FOR_GREAT_JUSTICE_SHA2_256,
+//!     FOR_GREAT_JUSTICE_WASM, KEM_POP_CODECS, KvpPairs, KvpValue, MAX_ATTRIBUTES,
+//!     MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
+//!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError,
+//!     OneTimeProperty, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL,
+//!     PositionContext, PrefixPolicy, ProverScript, Purpose, ROLE_NAME_MAX,
+//!     Role, SCHEME_SUITE_MAX, SchemeClass, ScriptArtifact, ScriptContext, ScriptDescriptor,
+//!     ScriptKind, ScriptRole, ScriptSelector, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE,
+//!     SiteLocalInputs, SignStateGuard, Slot, StatementKind, StatementView,
+//!     TranscriptStep, Unselected, UpdateContext, VERIFIER_SCRIPT_SIGIL,
+//!     VerifierScript, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
+//!     authorize_log_event, authorize_purpose, canonical_script, check_key, check_path,
+//!     create_authorization_pop, create_key_publication_pop, create_site_local_pop,
+//!     declaration_digest, declared_public_key, derive_freshness, is_compat_signature_codec,
+//!     is_kem_pop_codec, is_pq_signature_codec, null_link, select_winner, sign_message_challenge,
+//!     suite_for_key_codec, suite_for_name, suite_for_proof_codec, update_position,
+//!     verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
+//!     verify_proof,
 //! };
 //!
 //! fn assert_kind<K: ViewKind>(_: K) {}
@@ -105,14 +128,16 @@
 //! let _ = (verify_authorization_pop, verify_key_publication_pop);
 //! let _ = (suite_for_name, suite_for_key_codec, suite_for_proof_codec);
 //! let _ = (
-//!     authorize_authorization_role,
-//!     authorize_key_publication_role,
+//!     authorize_log_event,
+//!     authorize_key_publication,
+//!     authorize_purpose,
 //!     is_pq_signature_codec,
 //!     is_compat_signature_codec,
 //!     is_kem_pop_codec,
 //! );
 //! let _ = (verify_evidence, verify_declaration, verify_proof, sign_message_challenge);
 //! let _ = (check_path, check_key, update_position);
+//! let _ = (derive_freshness, null_link);
 //! // the declaration and winner-rules surface binds as items
 //! let _ = (declaration_digest, declared_public_key, select_winner);
 //! // the generic site-local entry point binds through its own signature
@@ -125,12 +150,14 @@
 //! // constants bind as values
 //! let _ = (
 //!     SIGIL,
+//!     CONTAINER_VERSION,
+//!     SITE_LOCAL_BASE,
 //!     MAX_ATTRIBUTES,
 //!     MAX_DECODED_SIZE,
 //!     PROOF_CODECS,
 //!     SIGN_MESSAGE_LABEL,
 //! );
-//! let _ = (ROLE_SITE_LOCAL_BASE, ROLE_NAME_MAX, SCHEME_SUITE_MAX);
+//! let _ = (SITE_LOCAL_BASE, ROLE_NAME_MAX, SCHEME_SUITE_MAX);
 //! let _ = (
 //!     PQ_ONLY_SIGIL_CODECS,
 //!     COMPAT_SIG_CODECS,
@@ -158,6 +185,16 @@
 //!     CANONICAL_POP_VERIFIER,
 //! );
 //!
+//! // the header enums bind as items
+//! let _ = (
+//!     Role::Verifier,
+//!     Role::Prover,
+//!     Family::SignedChallenge,
+//!     Family::Mpcith,
+//!     Purpose::LogEventAuthorization,
+//!     Purpose::KeyPublicationAuthorization,
+//! );
+//!
 //! // types bind through their size, markers through the view-kind bound,
 //! // view traits through object positions
 //! let _ = (
@@ -168,7 +205,9 @@
 //!     core::mem::size_of::<SignStateGuard>(),
 //!     core::mem::size_of::<SiteLocalInputs<'_>>(),
 //!     core::mem::size_of::<PositionContext>(),
-//!     core::mem::size_of::<ProofRole>(),
+//!     core::mem::size_of::<Role>(),
+//!     core::mem::size_of::<Family>(),
+//!     core::mem::size_of::<Purpose>(),
 //!     core::mem::size_of::<AttrId>(),
 //!     core::mem::size_of::<Error>(),
 //!     core::mem::size_of::<MultiproofError>(),
@@ -194,8 +233,8 @@
 //! let _ = (
 //!     PROVER_SCRIPT_SIGIL,
 //!     VERIFIER_SCRIPT_SIGIL,
-//!     canonical_script(ScriptRole::Prover, ProofKind::ProofOfPossession),
-//!     core::mem::size_of::<ProofKind>(),
+//!     canonical_script(ScriptRole::Prover, ScriptKind::ProofOfPossession),
+//!     core::mem::size_of::<ScriptKind>(),
 //!     core::mem::size_of::<ScriptArtifact>(),
 //!     core::mem::size_of::<ScriptRole>(),
 //!     core::mem::size_of::<ProverScript>(),
@@ -210,6 +249,17 @@
 //! let _: Option<Box<dyn AttrView>> = None;
 //! let _: Option<Box<dyn DataView>> = None;
 //! let _: Option<Box<dyn StatementView>> = None;
+//!
+//! // the builder builds a valid statement in one chain
+//! let mp = Builder::new(Role::Verifier, Family::SignedChallenge, Purpose::LogEventAuthorization)
+//!     .with_freshness(&[0u8; 32])
+//!     .with_scheme_suite("ml-dsa-65-v1")
+//!     .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+//!     .try_build()
+//!     .unwrap();
+//! assert_eq!(mp.role(), Role::Verifier);
+//! assert_eq!(mp.family(), Family::SignedChallenge);
+//! assert_eq!(mp.purpose(), Purpose::LogEventAuthorization);
 //!
 //! // the MPC-in-the-head engine sits behind the `mpcith` feature
 //! # #[cfg(feature = "mpcith")]
@@ -252,7 +302,7 @@
     clippy::needless_pass_by_value
 )]
 
-/// Codec allowlists with their predicates and the authorization policy
+/// Codec allowlists with their predicates and the purpose dispatch
 pub mod allowlist;
 
 /// The canonical script component bytes, their pinned digests, and the
@@ -289,7 +339,9 @@ pub mod declaration;
 /// the winner rules over competing evidence
 pub mod ladder;
 
-mod role;
+/// the container header enums, the site-local bands, and the statement
+/// rules of the container
+pub mod role;
 
 /// The signature proof family framing and stateful-key rules
 pub mod signature;
@@ -318,8 +370,9 @@ pub use error::{AttributesError, Error, MultiproofError};
 /// Multi-proof attribute ids
 pub use attribute::AttrId;
 
-/// Multi-proof proof roles with their table constants
-pub use role::{ProofRole, ROLE_NAME_MAX, ROLE_SITE_LOCAL_BASE, SCHEME_SUITE_MAX};
+/// the container header enums and their constants, with the statement-rule
+/// entry point
+pub use role::{Family, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX, SITE_LOCAL_BASE};
 
 /// the statement protocol verifier entry points, the stateful-key guard,
 /// and the ordered declaration run
@@ -347,7 +400,10 @@ pub use prover::{
 };
 
 /// the caller-supplied position context of the freshness derivation
-pub use freshness::PositionContext;
+pub use freshness::{PositionContext, derive_freshness};
+
+/// the canonical multihash encoding of the null link
+pub use role::null_link;
 
 /// the scheme-suite registry accessors shared by the prover and verifier
 pub use registry::{suite_for_key_codec, suite_for_name, suite_for_proof_codec};
@@ -366,10 +422,10 @@ pub use ladder::{Candidate, select_winner};
 /// the declared public key the statement family exposes for comparison
 pub use signature::declared_public_key;
 
-/// the codec allowlists and their role predicates
+/// the codec allowlists and their purpose predicates
 pub use allowlist::{
-    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
-    authorize_key_publication_role, is_compat_signature_codec, is_kem_pop_codec,
+    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_key_publication,
+    authorize_log_event, authorize_purpose, is_compat_signature_codec, is_kem_pop_codec,
     is_pq_signature_codec,
 };
 
@@ -382,7 +438,8 @@ pub use component::{
     CANONICAL_POP_VERIFIER, CANONICAL_SCRIPTS, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH,
     FOR_GREAT_JUSTICE_SHA2_256, FOR_GREAT_JUSTICE_WASM, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, PROVER_SCRIPT_SIGIL, ProverScript,
-    ScriptArtifact, ScriptRole, VERIFIER_SCRIPT_SIGIL, VerifierScript, canonical_script,
+    ScriptArtifact, ScriptKind, ScriptRole, VERIFIER_SCRIPT_SIGIL, VerifierScript,
+    canonical_script,
 };
 
 /// the MPC-in-the-head proof engine, behind the `mpcith` feature
@@ -400,24 +457,21 @@ pub use views::builder::{AttrKind, DataKind, StatementKind, Unselected, ViewBuil
 
 /// Multiproof type and functions
 pub use multiproof::{
-    Attributes, EncodedMultiproof, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof, ProofKind, SIGIL,
+    Attributes, CONTAINER_VERSION, EncodedMultiproof, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof,
+    SIGIL,
 };
-
-/// Serde serialization
-#[cfg(feature = "serde")]
-pub mod serde;
 
 /// Commonly used items
 ///
 /// ```
 /// use multi_proof::prelude::*;
+/// use multi_sponge::SpongeMode;
 ///
-/// let mp = Builder::new(Codec::EddsaMsig)
-///     .with_proof_data(&[0u8; 64])
-///     .with_proof_role(0)
+/// let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
 ///     .with_freshness(&[0u8; 32])
 ///     .with_scheme_suite("eddsa-msig-v1")
-///     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
+///     .with_sponge_mode(SpongeMode::ACTIVE)
+///     .with_payload(vec![0u8; 1])
 ///     .try_build()
 ///     .unwrap();
 /// ```

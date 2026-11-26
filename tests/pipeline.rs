@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The uniform evidence pipeline: [`verify_evidence`] verifies both evidence
-//! kinds against one proposed update event.
+//! purposes against one proposed update event.
 //!
 //! The positive cases create evidence through the native prover API for
-//! both kinds and verify it through the pipeline entry with a fresh
-//! stateful-key guard, cross-checking the legacy role-paired entry points
-//! for the same evidence and position. A hand-built statement stamps the
-//! six position attributes, whose values equal the `UpdateContext` fields
-//! the pipeline binds, so the freshness and path checks pass by equality.
+//! both purposes and verify it through the pipeline entry with a fresh
+//! stateful-key guard, cross-checking the legacy purpose-paired entry
+//! points for the same evidence and position. A hand-built statement
+//! stamps the six position attributes, whose values equal the
+//! `UpdateContext` fields the pipeline binds, so the freshness and path
+//! checks pass by equality.
 //!
 //! The negative cases pin the exact error text of a stale position at the
 //! freshness gate, a challenge that does not match the signature at the
 //! signature check, and a statement re-encoded to claim the sponge mode the
-//! build does not run: the transcript-mode attribute rides the wire as
-//! attribute 0x0B, and a claim of the other mode's byte rejects at decode.
+//! build does not run: the sponge-mode attribute rides the wire as
+//! attribute 0x0B, and a claim of the other mode's byte rejects at decode。
 //!
 //! The guard lifecycle follows `SignStateGuard`'s contract: a stateful
 //! codec consumes one leaf per verification, a replay through the same
@@ -26,13 +27,14 @@ use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, Builder as StatementBuilder, Multiproof, SIGIL, SignStateGuard, UpdateContext,
-    create_authorization_pop, create_key_publication_pop, sign_message_challenge, transcript,
-    verify_authorization_pop, verify_evidence, verify_key_publication_pop, verify_proof,
+    AttrId, Builder as StatementBuilder, Family, Multiproof, Purpose, Role, SIGIL, SignStateGuard,
+    UpdateContext, create_authorization_pop, create_key_publication_pop, null_link,
+    sign_message_challenge, transcript, verify_authorization_pop, verify_evidence,
+    verify_key_publication_pop, verify_proof,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto, Null as _, TryDecodeFrom};
-use multi_util::{Varbytes, Varuint};
+use multi_trait::{EncodeInto as _, TryDecodeFrom};
+use multi_util::{CodecInfo as _, Varbytes, Varuint};
 
 /// the key path the key-publication evidence of these tests binds
 const PATH: &str = "publish/demo";
@@ -44,23 +46,14 @@ fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     builder.try_build().expect("a sha2-256 multihash builds")
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .expect("a CID over a fixed multihash builds")
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"pipeline genesis entry"),
-        prev_cid: fixed_cid(b"pipeline previous entry"),
+        log_genesis_link: fixed_multihash(b"pipeline genesis entry"),
+        prev_link: fixed_multihash(b"pipeline previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"pipeline-subject".to_vec(),
@@ -105,9 +98,9 @@ fn update_context(position: &PositionContext, published_key: &[u8]) -> UpdateCon
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
@@ -138,12 +131,12 @@ fn signed_proof(secret: &Multikey, placeholder: &Multiproof) -> Vec<u8> {
 
 // -- positive cases: both kinds, end to end through verify_evidence
 
-/// the authorization kind (raw proof-role id 0) verifies end to end
+/// the authorization purpose verifies end to end
 ///
 /// The evidence carries no position attributes of its own, so the path
 /// binding compares its subject alone; the signature check runs last.
 #[test]
-fn test_authorization_kind_round_trip() {
+fn test_authorization_purpose_round_trip() {
     let (secret, public) = ml_dsa_keypair();
     let position = position();
     let pop = create_authorization_pop(&secret, "ml-dsa-65-v1", &position)
@@ -164,14 +157,14 @@ fn test_authorization_kind_round_trip() {
         .expect("the legacy authorization entry point accepts the evidence");
 }
 
-/// the proof-of-possession kind (raw proof-role id 1) verifies end to end
+/// the key-publication purpose verifies end to end
 ///
 /// The statement's context attribute is the event's key path and the event
 /// publishes the proven key, so both binding checks pass; the statement
 /// carries no position attributes, so the freshness digest binds the
 /// position through its derivation alone.
 #[test]
-fn test_key_publication_kind_round_trip() {
+fn test_key_publication_purpose_round_trip() {
     let (secret, public) = ml_dsa_keypair();
     let position = position();
     let pop = create_key_publication_pop(&secret, "ml-dsa-65-v1", PATH.as_bytes(), &position)
@@ -224,22 +217,25 @@ fn position_bound_builder(public: &Multikey, update: &UpdateContext) -> Statemen
     let freshness = update
         .derived_freshness()
         .expect("the position derives a freshness digest");
-    StatementBuilder::new(Codec::MlDsa65Msig)
-        .with_comment("pipeline statement")
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::MlDsa65Pub)
-        .with_public_key(&Vec::from(public.clone()))
-        .with_subject(&update.subject)
-        .with_context(update.published_path.as_bytes())
-        .with_freshness(&freshness)
-        .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .with_seq_no(update.seqno)
-        .with_prev_cid(&update.prev_cid)
-        .with_lipmaa_cid(&update.lipmaa_cid)
-        .with_genesis_cid(&update.log_genesis_cid)
-        .with_entry_version(update.entry_version)
-        .with_protocol_version(update.protocol_version)
+    StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_comment("pipeline statement")
+    .with_key_algorithm(public.codec())
+    .with_public_key(&Vec::from(public.clone()))
+    .with_subject(&update.subject)
+    .with_context(update.published_path.as_bytes())
+    .with_freshness(&freshness)
+    .with_scheme_suite("ml-dsa-65-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .with_seq_no(update.seqno)
+    .with_prev_link(&update.prev_link)
+    .with_lipmaa_link(&update.lipmaa_link)
+    .with_genesis_link(&update.log_genesis_link)
+    .with_entry_version(update.entry_version)
+    .with_protocol_version(update.protocol_version)
 }
 
 /// a fully position-bound statement verifies, and the legacy entry point
@@ -253,12 +249,12 @@ fn test_position_attributes_bind_the_update_context() {
     // the placeholder form derives the challenge from the proof-free
     // statement; the final statement rebuilds around the signature
     let placeholder = position_bound_builder(&public, &update)
-        .with_proof_data(&[0u8; 1])
+        .with_payload(vec![0u8; 1])
         .try_build()
         .expect("the placeholder statement builds");
     let proof = signed_proof(&secret, &placeholder);
     let statement = position_bound_builder(&public, &update)
-        .with_proof_data(proof.as_slice())
+        .with_payload(proof)
         .try_build()
         .expect("the signed statement builds");
 
@@ -364,24 +360,31 @@ fn test_challenge_mismatch_rejects_at_check_sig() {
 
 // -- transcript-mode binding
 
-/// re-encode a statement's wire with its transcript-mode attribute value
+/// re-encode a statement's wire with its sponge-mode attribute value
 /// replaced by `mode`
 ///
-/// The attribute table decodes in the canonical order it serializes in:
-/// sigil varint, proof-system codec varint, comment varbytes, attribute
-/// count varuint, and one id-varuint and value-varbytes pair per attribute.
-/// The 0x0B pair's value becomes the claimed mode; every other pair
-/// re-emits the bytes it read.
+/// The container decodes in the canonical order it serializes in: sigil
+/// varint, container version varint, the role, family, and purpose header
+/// varints, the comment varbytes, the attribute count varuint, one
+/// id-varuint and value-varbytes pair per attribute, and the framed
+/// family payload. The 0x0B pair's value becomes the claimed mode; every
+/// other byte re-emits the bytes it read.
 fn claimed_mode_wire(mp: &Multiproof, mode: u8) -> Vec<u8> {
     let wire: Vec<u8> = mp.clone().into();
     let (sigil, rest) = Codec::try_decode_from(wire.as_slice()).expect("the sigil decodes");
     assert_eq!(sigil, SIGIL, "the container opens with the evidence sigil");
-    let (codec, rest) = Codec::try_decode_from(rest).expect("the codec decodes");
+    let (version, rest) = Varuint::<u64>::try_decode_from(rest).expect("the version decodes");
+    let (role, rest) = Varuint::<u64>::try_decode_from(rest).expect("the role decodes");
+    let (family, rest) = Varuint::<u64>::try_decode_from(rest).expect("the family decodes");
+    let (purpose, rest) = Varuint::<u64>::try_decode_from(rest).expect("the purpose decodes");
     let (comment, rest) = Varbytes::try_decode_from(rest).expect("the comment decodes");
     let (count, mut rest) = Varuint::<usize>::try_decode_from(rest).expect("the count decodes");
 
     let mut out = Vec::from(sigil);
-    out.extend_from_slice(&Vec::from(codec));
+    out.extend_from_slice(&Vec::from(version));
+    out.extend_from_slice(&Vec::from(role));
+    out.extend_from_slice(&Vec::from(family));
+    out.extend_from_slice(&Vec::from(purpose));
     out.extend_from_slice(&Varbytes::new(comment.to_inner()).encode_into());
     out.extend_from_slice(&Vec::from(Varuint(*count)));
     for _ in 0..*count {
@@ -396,7 +399,8 @@ fn claimed_mode_wire(mp: &Multiproof, mode: u8) -> Vec<u8> {
         out.extend_from_slice(&Varbytes::new(value).encode_into());
         rest = next;
     }
-    assert!(rest.is_empty(), "the container decodes completely");
+    // the framed family payload re-emits its own bytes
+    out.extend_from_slice(rest);
     out
 }
 
@@ -422,7 +426,7 @@ fn test_other_transcript_mode_rejects() {
         Multiproof::try_from(flipped.as_slice()).expect_err("the other mode rejects at decode");
     assert_eq!(
         err.to_string(),
-        format!("statement transcript mode {other} does not match the active mode {active}")
+        format!("statement sponge mode {other} does not match the active mode {active}")
     );
 }
 

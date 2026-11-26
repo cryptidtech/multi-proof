@@ -4,22 +4,23 @@
 //!
 //! Every published statement names the scheme suite its proof-system codec
 //! pairs with. The registry answers, for a suite: which key codec it
-//! publishes, which proof-system codec its containers carry, how large a
-//! proof it accepts, and which proof roles its statements may carry. Each
-//! row also carries two classification fields, the scheme class and the
-//! one-time property: the class feeds the check positions of a governing
-//! declaration and the winner rules of the provenance-log protocol, and the
-//! one-time property marks the codecs whose proofs consume a one-time
-//! state position.
+//! publishes, which proof-system codec its containers carry, which
+//! container family the suite serves, how large a proof it accepts, and
+//! which purposes its statements may carry. Each row also carries two
+//! classification fields, the scheme class and the one-time property: the
+//! class feeds the check positions of a governing declaration and the
+//! winner rules of the provenance-log protocol, and the one-time property
+//! marks the codecs whose proofs consume a one-time state position.
 //!
 //! Suites the crate registers without implementing are
-//! [`registry::SuiteStatus::GatePending`] and fail closed at statement validation
+//! [`SuiteStatus::GatePending`] and fail closed at statement validation
 //! until their proof gate passes. The registry deliberately carries no
 //! Classic McEliece suite: key-recovery attacks now solve the TII McEliece
 //! challenges, and the scheme is cut from the statement protocol. Suite
 //! strings and key codecs pair one-to-one; the allowlists in
 //! [`crate::allowlist`] and the statement pairing rules build on this table.
 
+use crate::role::{Family, Purpose};
 use multi_codec::Codec;
 
 /// cap for suites whose maximum proof size is set at their future gate
@@ -55,42 +56,45 @@ pub enum SuiteStatus {
     GatePending,
 }
 
-/// the authorization policy of a suite's proofs for the authorization role
+/// the authorization policy of a suite's proofs for the
+/// log-event-authorization purpose
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthorizationPolicy {
-    /// proofs of this suite are never authorized to carry the authorization
-    /// role
+    /// proofs of this suite are never authorized to carry the
+    /// log-event-authorization purpose
     Never,
-    /// proofs of this suite may carry the authorization role
+    /// proofs of this suite may carry the log-event-authorization purpose
     Always,
-    /// proofs of this suite may carry the authorization role only when the
-    /// crate is built with the `compat` feature
+    /// proofs of this suite may carry the log-event-authorization purpose
+    /// only when the crate is built with the `compat` feature
     CompatFeature,
 }
 
-/// the proof roles a suite's statements may carry
+/// the purposes a suite's statements may carry
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuiteRoles {
-    /// the policy for the authorization proof role
-    pub authorization: AuthorizationPolicy,
-    /// whether proofs of this suite may carry the key-publication role
+    /// the policy for the log-event-authorization purpose
+    pub log_event_authorization: AuthorizationPolicy,
+    /// whether proofs of this suite may carry the
+    /// key-publication-authorization purpose
     pub key_publication: bool,
 }
 
 impl SuiteRoles {
-    /// whether the suite allows a proof role
+    /// whether the suite allows a purpose
     ///
-    /// `ProofRole::SiteLocal(_)` is always allowed: the registry constrains
-    /// the two protocol roles, and a site-local role is a site-local policy
-    /// question on top of the publishing act.
+    /// The registry constrains the two protocol purposes. A site-local
+    /// purpose is a site-local policy question on top of the publishing
+    /// act, and no built-in suite serves one: a consult that carries the
+    /// purpose against a built-in suite fails closed.
     #[must_use]
-    pub const fn allows(&self, role: crate::ProofRole) -> bool {
-        match role {
-            crate::ProofRole::Authorization => {
-                !matches!(self.authorization, AuthorizationPolicy::Never)
+    pub const fn allows(&self, purpose: Purpose) -> bool {
+        match purpose {
+            Purpose::LogEventAuthorization => {
+                !matches!(self.log_event_authorization, AuthorizationPolicy::Never)
             }
-            crate::ProofRole::KeyPublication => self.key_publication,
-            crate::ProofRole::SiteLocal(_) => true,
+            Purpose::KeyPublicationAuthorization => self.key_publication,
+            Purpose::SiteLocal(_) => false,
         }
     }
 }
@@ -183,7 +187,15 @@ pub struct SuiteRow {
     /// the proof-system codec of containers the implemented family produces,
     /// `None` for suites this round registers but does not implement
     pub proof_codec: Option<Codec>,
-    /// the roles the suite's proofs may carry
+    /// the container family the suite's statements carry
+    ///
+    /// The field joins the row to the container dispatch of the header: a
+    /// statement whose family differs from its suite's row rejects with
+    /// [`crate::MultiproofError::FamilyMismatch`]. The signature suites and
+    /// the XEdDSA suite carry the signed-challenge family, and the MPCitH
+    /// KEM suites carry the mpcith family.
+    pub family: Family,
+    /// the purposes the suite's statements may carry
     pub roles: SuiteRoles,
     /// the scheme class the suite classifies into
     pub class: SchemeClass,
@@ -207,8 +219,9 @@ const fn sig_row(
         suite,
         key_codec: codec,
         proof_codec: Some(codec),
+        family: Family::SignedChallenge,
         roles: SuiteRoles {
-            authorization: policy,
+            log_event_authorization: policy,
             key_publication: true,
         },
         class: SchemeClass::SingleSigner,
@@ -224,13 +237,17 @@ const fn sig_row(
 
 /// a gate-pending KEM suite row; it publishes its key codec but has no proof
 /// system implemented yet, so its proof codec is `None` and it fails closed
+///
+/// The MPCitH KEM suites carry the mpcith family: their gate release proves
+/// key generation through the MPC-in-the-head family.
 const fn kem_row(suite: &'static str, codec: Codec, cap: usize) -> SuiteRow {
     SuiteRow {
         suite,
         key_codec: codec,
         proof_codec: None,
+        family: Family::Mpcith,
         roles: SuiteRoles {
-            authorization: AuthorizationPolicy::Never,
+            log_event_authorization: AuthorizationPolicy::Never,
             key_publication: true,
         },
         class: SchemeClass::SingleSigner,
@@ -246,7 +263,9 @@ const fn kem_row(suite: &'static str, codec: Codec, cap: usize) -> SuiteRow {
 /// suites, the XEdDSA suite, and the 17 gate-pending KEM suites (ML-KEM,
 /// FrodoKEM, sntrup, and the X25519 hybrids). Suite strings and key codecs
 /// are globally unique. Gate-pending KEM rows fail closed: they have no
-/// proof system implemented this round.
+/// proof system implemented this round. The signature suites and the XEdDSA
+/// suite carry the signed-challenge family; the gate-pending KEM suites
+/// carry the mpcith family.
 #[allow(clippy::large_const_arrays)]
 pub const SCHEME_SUITES: [SuiteRow; 57] = [
     // post-quantum signature suites, cap 256 KiB, all protocol roles
@@ -492,8 +511,9 @@ pub const SCHEME_SUITES: [SuiteRow; 57] = [
         suite: "xeddsa-x25519-v1",
         key_codec: Codec::X25519Pub,
         proof_codec: Some(Codec::XeddsaMsig),
+        family: Family::SignedChallenge,
         roles: SuiteRoles {
-            authorization: AuthorizationPolicy::Never,
+            log_event_authorization: AuthorizationPolicy::Never,
             key_publication: true,
         },
         class: SchemeClass::SingleSigner,
@@ -648,6 +668,70 @@ mod tests {
     }
 
     #[test]
+    fn test_registry_rows_carry_their_spec_families() {
+        // the signature suites and the XEdDSA suite carry the
+        // signed-challenge family, and the gate-pending MPCitH KEM suites
+        // carry the mpcith family
+        for row in &SCHEME_SUITES {
+            let expected = if row.proof_codec.is_some() {
+                Family::SignedChallenge
+            } else {
+                Family::Mpcith
+            };
+            assert_eq!(
+                row.family, expected,
+                "suite {} carries family {}",
+                row.suite, row.family
+            );
+        }
+    }
+
+    #[test]
+    fn test_suite_roles_allow_the_protocol_purposes() {
+        // the PQ rows serve both protocol purposes; the XEdDSA row serves
+        // key publication only; a site-local purpose is a fail-closed
+        // consult against every built-in suite
+        let local = Purpose::SiteLocal(1 << 32);
+        for row in &SCHEME_SUITES {
+            if row.suite == "xeddsa-x25519-v1" {
+                assert!(!row.roles.allows(Purpose::LogEventAuthorization));
+                assert!(row.roles.allows(Purpose::KeyPublicationAuthorization));
+            } else if matches!(row.status, SuiteStatus::Active) {
+                assert!(row.roles.allows(Purpose::LogEventAuthorization));
+                assert!(row.roles.allows(Purpose::KeyPublicationAuthorization));
+            }
+            assert!(
+                !row.roles.allows(local),
+                "suite {} must not serve a site-local purpose",
+                row.suite
+            );
+        }
+    }
+
+    #[test]
+    fn test_compat_rows_carry_the_compat_policy() {
+        for suite in [
+            "eddsa-msig-v1",
+            "es256k-msig-v1",
+            "es256-msig-v1",
+            "es384-msig-v1",
+            "es521-msig-v1",
+            "rs256-msig-v1",
+        ] {
+            let row = suite_for_name(suite).unwrap();
+            assert_eq!(
+                row.roles.log_event_authorization,
+                AuthorizationPolicy::CompatFeature
+            );
+            assert!(
+                row.roles.key_publication,
+                "suite {} must serve key publication",
+                suite
+            );
+        }
+    }
+
+    #[test]
     fn test_registry_caps_complete_rejects_active_uncapped_row() {
         assert!(registry_caps_complete(&SCHEME_SUITES));
 
@@ -655,8 +739,9 @@ mod tests {
             suite: "synthetic-uncapped-active-v1",
             key_codec: Codec::MlDsa65Msig,
             proof_codec: Some(Codec::MlDsa65Msig),
+            family: Family::SignedChallenge,
             roles: SuiteRoles {
-                authorization: AuthorizationPolicy::Always,
+                log_event_authorization: AuthorizationPolicy::Always,
                 key_publication: true,
             },
             class: SchemeClass::SingleSigner,

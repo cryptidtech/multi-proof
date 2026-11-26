@@ -3,7 +3,7 @@
 //!
 //! A "view" is an abstract interface over the attributes and statement facts
 //! of a [`Multiproof`]. The traits cover statement attribute inspection
-//! ([`AttrView`]), proof payload and key data ([`DataView`]), and
+//! ([`AttrView`]), the family payload and key data ([`DataView`]), and
 //! statement mutation ([`StatementView`]).
 //!
 //! Construct views with [`crate::views::builder::ViewBuilder`]:
@@ -17,37 +17,36 @@
 //! in the [`builder`](crate::views::builder) module docs.
 //!
 //! ```
-//! use multi_codec::Codec;
-//! use multi_proof::{Builder, ProofRole, ViewBuilder};
+//! use multi_proof::{Builder, Family, Purpose, Role, ViewBuilder};
 //!
 //! # fn main() -> Result<(), multi_proof::Error> {
-//! let mp = Builder::new(Codec::EddsaMsig)
-//!     .with_proof_data(b"proof payload")
-//!     .with_proof_role(0)
+//! let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+//!     .with_payload(b"proof material".to_vec())
 //!     .with_freshness(&[0u8; 32])
 //!     .with_subject(b"subject identity")
-//!     .with_context(b"/published/path")
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
+//!     .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
 //!     .try_build()?;
 //!
 //! let attrs = ViewBuilder::new(&mp).attr().build()?;
-//! assert_eq!(attrs.role()?, ProofRole::Authorization);
+//! assert_eq!(attrs.role()?, Role::Prover);
+//! assert_eq!(attrs.family()?, Family::SignedChallenge);
+//! assert_eq!(attrs.purpose()?, Purpose::LogEventAuthorization);
 //! assert_eq!(attrs.subject()?, b"subject identity");
-//! assert_eq!(attrs.context()?, b"/published/path");
-//! assert_eq!(attrs.attribute_count(), 7);
+//! assert_eq!(attrs.attribute_count(), 4);
 //! # Ok(())
 //! # }
 //! ```
 
-use crate::{AttrId, Multiproof, ProofRole};
+use crate::role::{Family, Purpose, Role};
+use crate::{AttrId, Multiproof};
 use multi_codec::Codec;
 
 /// Built-in basic-attributes view implementation.
 pub(crate) mod attr;
 /// Builder-pattern construction of the view types.
 pub mod builder;
-/// Built-in proof-data view implementation.
+/// Built-in family-payload view implementation.
 pub(crate) mod data;
 /// Crate-internal per-kind view dispatch shared by view entry points.
 pub(crate) mod dispatch;
@@ -58,9 +57,10 @@ pub(crate) mod statement;
 ///
 /// The list holds the proof-system codecs of the proof families this crate
 /// implements itself: the post-quantum signature codecs registered for all
-/// roles (XMSS, ML-DSA, SLH-DSA, MAYO, Fn-DSA, and Lamport-Merkle), the six
-/// classic signature codecs the `compat` feature additionally admits for the
-/// authorization proof role, and the XEdDSA proof codec for X25519 keys.
+/// protocol purposes (XMSS, ML-DSA, SLH-DSA, MAYO, Fn-DSA, and
+/// Lamport-Merkle), the six classic signature codecs the `compat` feature
+/// additionally admits for the log-event-authorization purpose, and the
+/// XEdDSA proof codec for X25519 keys.
 ///
 /// View construction dispatches through this list: a container whose
 /// proof-system codec is listed builds every view kind through the built-in
@@ -68,7 +68,7 @@ pub(crate) mod statement;
 /// [`Codec::Identity`] systems included — falls through to the local
 /// factories registered for the kind. The statement protocol layer pairs
 /// listed codecs with their registered scheme suites and enforces the
-/// authorization policy on top of the list.
+/// purpose policy on top of the list.
 pub const PROOF_CODECS: [Codec; 40] = [
     Codec::XmssSha210256Msig,
     Codec::XmssSha216256Msig,
@@ -118,14 +118,20 @@ pub const PROOF_CODECS: [Codec; 40] = [
 ///
 /// trait for returning basic, general attributes about a Multiproof
 ///
-/// Every read names its miss: an attribute the statement does not carry
+/// The role, family, and purpose reads surface the container header
+/// directly: they are wire fields of the container, not attributes. Every
+/// attribute read names its miss: an attribute the statement does not carry
 /// reports [`crate::MultiproofError::MissingAttribute`]. A container built
 /// by [`crate::Builder`] or decoded from wire data always satisfies the
 /// statement rules, so only containers assembled by other means can report
 /// these misses.
 pub trait AttrView {
-    /// get the self-identifying proof role of the viewed Multiproof
-    fn role(&self) -> Result<ProofRole, crate::Error>;
+    /// the role of the container header
+    fn role(&self) -> Result<Role, crate::Error>;
+    /// the family of the container header
+    fn family(&self) -> Result<Family, crate::Error>;
+    /// the purpose of the container header
+    fn purpose(&self) -> Result<Purpose, crate::Error>;
     /// get the key codec of the proven public key
     fn key_algorithm(&self) -> Result<Codec, crate::Error>;
     /// get the registry-registered scheme-suite string
@@ -144,10 +150,13 @@ pub trait AttrView {
     fn attribute_count(&self) -> usize;
 }
 
-/// trait for viewing the proof payload and key data of a Multiproof
+/// trait for viewing the family payload and key data of a Multiproof
 pub trait DataView {
-    /// get the proof payload bytes of the viewed Multiproof
-    fn proof_data(&self) -> Result<&[u8], crate::Error>;
+    /// get the family payload bytes of the viewed Multiproof
+    ///
+    /// The proof material of a prover container, or the challenge program
+    /// and family policy material of a verifier container.
+    fn payload(&self) -> Result<&[u8], crate::Error>;
     /// get the proven public key decoded from its canonical `Multikey`
     /// wire form
     fn public_key(&self) -> Result<multi_key::Multikey, crate::Error>;
@@ -170,14 +179,14 @@ pub trait DataView {
 /// signs it again. The proof bytes of the original belong to the original
 /// statement only.
 pub trait StatementView {
-    /// set the self-identifying proof role of a copy of the viewed Multiproof
+    /// set the role of a copy of the viewed Multiproof's header
     ///
-    /// A site-local role keeps carrying the role name the statement already
-    /// has; a protocol role must not carry one. Conversions a statement
-    /// cannot make in one change — a protocol role gaining a site-local id
-    /// without a role name, a site-local role losing its name under a
-    /// protocol id — report the named statement error.
-    fn with_role(&self, role: ProofRole) -> Result<Multiproof, crate::Error>;
+    /// A site-local family keeps carrying the role name the statement
+    /// already has; a built-in family must not carry one. Conversions a
+    /// statement cannot make in one change — a built-in family gaining a
+    /// role name it does not have, a site-local family losing its name —
+    /// report the named statement error.
+    fn with_role(&self, role: Role) -> Result<Multiproof, crate::Error>;
     /// set the application context on a copy of the viewed Multiproof,
     /// replacing any context the statement carries
     fn with_context(&self, context: &[u8]) -> Result<Multiproof, crate::Error>;
@@ -190,7 +199,7 @@ pub trait StatementView {
     /// remove an attribute by id from a copy of the viewed Multiproof
     ///
     /// Removing an attribute the statement rules make mandatory for the
-    /// statement's role or proof-system codec reports the named error.
+    /// statement's purpose or family reports the named error.
     fn remove_attribute(&self, attr: AttrId) -> Result<Multiproof, crate::Error>;
 }
 
@@ -205,6 +214,7 @@ pub(crate) fn attribute_bytes(mp: &Multiproof, attr: AttrId) -> Result<&[u8], cr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Family as F, Purpose as P, Role as R};
     use multi_trait::Null as _;
 
     #[test]
@@ -221,13 +231,24 @@ mod tests {
 
     #[test]
     fn test_attribute_bytes_named_missing() {
-        let err = attribute_bytes(&Multiproof::null(), AttrId::ProofData).unwrap_err();
+        let err = attribute_bytes(&Multiproof::null(), AttrId::Subject).unwrap_err();
         assert!(matches!(
             err,
             crate::Error::Multiproof(crate::error::MultiproofError::MissingAttribute(
-                AttrId::ProofData
+                AttrId::Subject
             ))
         ));
         assert_eq!(err.kind(), "Multiproof");
+    }
+
+    #[test]
+    fn test_null_container_carries_default_header() {
+        // the null container is the zero placeholder: its header reads as
+        // the wire defaults, the verifier role, the signed-challenge
+        // family, and the log-event-authorization purpose
+        let null = Multiproof::null();
+        assert_eq!(null.role(), R::Verifier);
+        assert_eq!(null.family(), F::SignedChallenge);
+        assert_eq!(null.purpose(), P::LogEventAuthorization);
     }
 }

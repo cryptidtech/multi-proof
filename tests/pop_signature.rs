@@ -33,48 +33,38 @@
 
 use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
-use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, Builder as StatementBuilder, CreatedPop, Error, Multiproof, MultiproofError, ProofRole,
-    ROLE_SITE_LOCAL_BASE, SignStateGuard, UpdateContext, check_key, check_path,
-    create_authorization_pop, create_key_publication_pop, transcript, verify_authorization_pop,
-    verify_evidence, verify_key_publication_pop,
+    AttrId, Builder as StatementBuilder, CreatedPop, Error, Family, Multiproof, MultiproofError,
+    PositionContext, Purpose, Role, SignStateGuard, UpdateContext, check_key, check_path,
+    create_authorization_pop, create_key_publication_pop, null_link, transcript,
+    verify_authorization_pop, verify_evidence, verify_key_publication_pop,
 };
 #[cfg(feature = "compat")]
 use multi_sig::ViewBuilder as MultisigViewBuilder;
 use multi_sig::{Builder as MultisigBuilder, Multisig};
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto, Null as _, TryDecodeFrom};
-use multi_util::{CodecInfo, Varbytes, Varuint};
+use multi_trait::{EncodeInto, TryDecodeFrom};
+use multi_util::{Varbytes, Varuint};
 
 /// the application context the key-publication statements of these tests
 /// publish into
 const CONTEXT: &[u8] = b"pop-signature-context";
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position are
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"pop-signature genesis entry"),
-        prev_cid: fixed_cid(b"pop-signature previous entry"),
+        log_genesis_link: fixed_multihash(b"pop-signature genesis entry"),
+        prev_link: fixed_multihash(b"pop-signature previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"pop-signature-subject".to_vec(),
@@ -518,30 +508,25 @@ fn test_prover_rejects_classic_authorization() {
 
 // -- verifier rejection paths over crafted statements
 
-/// rebuild a statement around a new proof payload, keeping every other
+/// rebuild a statement around a new family payload, keeping every other
 /// container fact
-fn replace_proof_data(mp: &Multiproof, proof: &[u8]) -> Multiproof {
-    let mut builder = StatementBuilder::new(mp.codec()).with_comment(&mp.comment);
+fn replace_payload(mp: &Multiproof, proof: &[u8]) -> Multiproof {
+    let mut builder = StatementBuilder::new(mp.role(), mp.family(), mp.purpose())
+        .with_comment(mp.comment.as_str());
     for (id, value) in &mp.attributes {
-        if *id == AttrId::ProofData {
-            continue;
-        }
         builder = builder.with_attribute(*id, value.as_slice());
     }
     builder
-        .with_proof_data(proof)
+        .with_payload(proof.to_vec())
         .try_build()
         .expect("a statement re-assembled from a validated statement builds")
 }
 
-/// the proof payload of a statement, decoded as a Multisig
+/// the family payload of a statement, decoded as a Multisig
 fn proof_multisig(mp: &Multiproof) -> Multisig {
-    let bytes = mp
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("a statement carries its proof payload");
-    let (ms, rest) = Multisig::try_decode_from(bytes.as_slice())
-        .expect("a produced proof payload decodes as a Multisig");
+    let bytes = mp.payload();
+    let (ms, rest) =
+        Multisig::try_decode_from(bytes).expect("a produced proof payload decodes as a Multisig");
     assert!(rest.is_empty(), "the proof payload decodes completely");
     ms
 }
@@ -605,10 +590,10 @@ fn big_sub(minuend: &[u8; 32], subtrahend: &[u8]) -> [u8; 32] {
     out
 }
 
-/// a proof role presented to the wrong entry point rejects both ways, and
-/// the role check precedes every other rule
+/// a statement purpose presented to the wrong entry point rejects both
+/// ways, and the purpose check precedes every other rule
 #[test]
-fn test_role_mismatch_both_directions() {
+fn test_purpose_mismatch_both_directions() {
     let secret = fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]);
     let authorization = create_authorization_pop(&secret, "ml-dsa-65-v1", &position()).unwrap();
     let err = verify_key_publication_pop(&authorization.proof, &position(), None)
@@ -616,12 +601,12 @@ fn test_role_mismatch_both_directions() {
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::RoleMismatch {
-                expected: ProofRole::KeyPublication,
-                found: ProofRole::Authorization,
+            Error::Multiproof(MultiproofError::PurposeMismatch {
+                expected: Purpose::KeyPublicationAuthorization,
+                found: Purpose::LogEventAuthorization,
             })
         ),
-        "expected RoleMismatch, got {err:?}"
+        "expected PurposeMismatch, got {err:?}"
     );
 
     let publication =
@@ -631,12 +616,12 @@ fn test_role_mismatch_both_directions() {
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::RoleMismatch {
-                expected: ProofRole::Authorization,
-                found: ProofRole::KeyPublication,
+            Error::Multiproof(MultiproofError::PurposeMismatch {
+                expected: Purpose::LogEventAuthorization,
+                found: Purpose::KeyPublicationAuthorization,
             })
         ),
-        "expected RoleMismatch, got {err:?}"
+        "expected PurposeMismatch, got {err:?}"
     );
 }
 
@@ -653,7 +638,7 @@ fn test_codec_mismatch_proof_payload() {
         .with_signature_bytes(&[0u8; 64])
         .try_build()
         .expect("a synthetic multisig builds");
-    let statement = replace_proof_data(&pop.proof, &Vec::from(foreign));
+    let statement = replace_payload(&pop.proof, &Vec::from(foreign));
     let err = verify_key_publication_pop(&statement, &position(), None)
         .expect_err("a foreign-codec payload rejects");
     assert!(
@@ -680,18 +665,21 @@ fn test_codec_mismatch_key_pairing() {
     // ML-DSA-87 key: the statement rules hold, the algorithmic pairing does
     // not
     let mut transcript = transcript::statement_transcript(
-        &StatementBuilder::new(Codec::MlDsa65Msig)
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::MlDsa87Pub)
-            .with_public_key(&Vec::from(public_of(&published)))
-            .with_context(CONTEXT)
-            .with_subject(&position.subject)
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap(),
+        &StatementBuilder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(Codec::MlDsa87Pub)
+        .with_public_key(&Vec::from(public_of(&published)))
+        .with_context(CONTEXT)
+        .with_subject(&position.subject)
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("ml-dsa-65-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap(),
     )
     .unwrap();
     let mut challenge = [0u8; 32];
@@ -705,18 +693,21 @@ fn test_codec_mismatch_key_pairing() {
         .sign(&challenge, false, None)
         .unwrap();
 
-    let statement = StatementBuilder::new(Codec::MlDsa65Msig)
-        .with_proof_data(&Vec::from(cross_signature))
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::MlDsa87Pub)
-        .with_public_key(&Vec::from(public_of(&published)))
-        .with_context(CONTEXT)
-        .with_subject(&position.subject)
-        .with_freshness(&position.derive_freshness().unwrap())
-        .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect("the cross-family statement passes the statement rules");
+    let statement = StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(Vec::from(cross_signature))
+    .with_key_algorithm(Codec::MlDsa87Pub)
+    .with_public_key(&Vec::from(public_of(&published)))
+    .with_context(CONTEXT)
+    .with_subject(&position.subject)
+    .with_freshness(&position.derive_freshness().unwrap())
+    .with_scheme_suite("ml-dsa-65-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect("the cross-family statement passes the statement rules");
     let err = verify_key_publication_pop(&statement, &position, None)
         .expect_err("a payload that signs for another algorithm rejects");
     assert!(
@@ -751,22 +742,16 @@ fn test_trailing_proof_bytes_rejected() {
         &fixed_secret(Codec::MlDsa65Priv, &[0x07u8; 32]),
         "ml-dsa-65-v1",
     );
-    let canonical = pop
-        .proof
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("a statement carries its proof payload")
-        .clone();
+    let canonical = pop.proof.payload().to_vec();
     let mut trailing = canonical;
     trailing.extend_from_slice(b"junk");
-    let statement = replace_proof_data(&pop.proof, &trailing);
+    let statement = replace_payload(&pop.proof, &trailing);
     let err = verify_key_publication_pop(&statement, &position(), None)
         .expect_err("trailing payload bytes reject");
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
                 "trailing bytes after the proof signature object"
             ))
         ),
@@ -784,22 +769,16 @@ fn test_trailing_proof_bytes_rejected() {
 fn test_non_canonical_reencode_rejected() {
     let secret = lamport_secret();
     let pop = lamport_pop(&secret);
-    let canonical = pop
-        .proof
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("a statement carries its proof payload")
-        .clone();
+    let canonical = pop.proof.payload().to_vec();
     let swapped = swapped_pairs_wire(&canonical);
     assert_ne!(swapped, canonical, "the swapped pairs differ on the wire");
-    let statement = replace_proof_data(&pop.proof, &swapped);
+    let statement = replace_payload(&pop.proof, &swapped);
     let err = verify_key_publication_pop(&statement, &position(), None)
         .expect_err("a non-canonical payload rejects");
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
                 "the proof signature object does not canonically re-encode"
             ))
         ),
@@ -821,16 +800,16 @@ fn test_tampered_signature_byte_rejected() {
         .get_mut(&multi_sig::AttrId::SigData)
         .expect("a produced signature carries its signature data");
     sig_data[10] ^= 0x01;
-    let statement = replace_proof_data(&pop.proof, &Vec::from(ms));
+    let statement = replace_payload(&pop.proof, &Vec::from(ms));
     let err = verify_key_publication_pop(&statement, &position(), None)
         .expect_err("a tampered signature rejects");
     assert!(
         !matches!(
             err,
             Error::Multiproof(
-                MultiproofError::RoleMismatch { .. }
+                MultiproofError::PurposeMismatch { .. }
                     | MultiproofError::CodecMismatch { .. }
-                    | MultiproofError::InvalidAttribute(_, _)
+                    | MultiproofError::InvalidProofPayload(_)
             )
         ),
         "the tampered payload reached the cryptographic verify: {err:?}"
@@ -869,14 +848,13 @@ fn test_high_s_rejected() {
         flipped[32..].copy_from_slice(&high);
         flipped
     });
-    let statement = replace_proof_data(&pop.proof, &Vec::from(high_ms));
+    let statement = replace_payload(&pop.proof, &Vec::from(high_ms));
     let err = verify_key_publication_pop(&statement, &position(), None)
         .expect_err("a high-s signature rejects");
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
                 "signature s is not in the lower half of the curve order"
             ))
         ),
@@ -918,9 +896,9 @@ fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateCont
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
@@ -1081,9 +1059,9 @@ fn test_update_context_verification_compares_carried_position_values() {
     let update = update_record(&position, &published_key_of(&pop.proof));
     for id in [
         AttrId::SeqNo,
-        AttrId::PrevCid,
-        AttrId::LipmaaCid,
-        AttrId::GenesisCid,
+        AttrId::PrevLink,
+        AttrId::LipmaaLink,
+        AttrId::GenesisLink,
         AttrId::EntryVersion,
         AttrId::ProtocolVersion,
     ] {
@@ -1154,21 +1132,27 @@ fn test_update_context_authorization_binds_the_record() {
     );
 }
 
-/// The pipeline dispatches on the kind before any binding work: a
-/// site-local statement has no protocol kind, so the uniform entry rejects
-/// it before the codec allowlist, the freshness check, or the bindings.
+/// The pipeline dispatches on the purpose before any binding work: a
+/// site-local statement serves no built-in purpose, so the uniform entry
+/// rejects it fail-closed at the purpose consult, before the freshness
+/// check, the bindings, or any proof work.
 #[test]
-fn test_update_context_pipeline_rejects_an_unknown_kind() {
+fn test_update_context_pipeline_rejects_a_site_local_purpose() {
+    use multi_proof::{SITE_LOCAL_BASE, SITE_LOCAL_BASE as BASE};
+
     let position = position();
-    let mp = StatementBuilder::new(Codec::Identity)
-        .with_comment("site-local pipeline statement")
-        .with_proof_data(&[0x77u8; 16])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("publish-check")
-        .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let mp = StatementBuilder::new(
+        Role::Prover,
+        Family::SiteLocal(BASE),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_comment("site-local pipeline statement")
+    .with_payload(vec![0x77u8; 16])
+    .with_role_name("publish-check")
+    .with_algorithm_name("site-proof-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
 
     let update = update_record(
         &position,
@@ -1183,9 +1167,9 @@ fn test_update_context_pipeline_rejects_an_unknown_kind() {
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 7
+            Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::Identity))
         ),
-        "expected UnknownKind at the kind resolution, got {err:?}"
+        "expected the fail-closed purpose consult, got {err:?}"
     );
 }
 

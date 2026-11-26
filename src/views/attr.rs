@@ -2,14 +2,14 @@
 //! Built-in basic-attributes view over a `Multiproof`.
 //!
 //! The view reads the statement attributes common to every registered
-//! proof-system codec; a site-local proof system supplies its own view
-//! through a factory registered on the
-//! [`crate::views::builder::ViewBuilder`].
+//! proof-system codec and surfaces the container header directly; a
+//! site-local proof system supplies its own view through a factory
+//! registered on the [`crate::views::builder::ViewBuilder`].
 
 use crate::{
-    AttrId, AttrView, Error, Multiproof, ProofRole,
+    AttrId, AttrView, Error, Multiproof,
     error::MultiproofError,
-    role::{canonical_codec, canonical_varuint},
+    role::{Family, Purpose, Role, canonical_codec, canonical_varuint},
     views::attribute_bytes,
 };
 use multi_codec::Codec;
@@ -27,14 +27,16 @@ impl<'mp> TryFrom<&'mp Multiproof> for View<'mp> {
 }
 
 impl AttrView for View<'_> {
-    fn role(&self) -> Result<ProofRole, Error> {
-        let value = self
-            .mp
-            .attributes
-            .get(&AttrId::ProofRole)
-            .ok_or(MultiproofError::MissingAttribute(AttrId::ProofRole))?;
-        let raw = canonical_varuint(value, AttrId::ProofRole, "not a canonical varuint")?;
-        ProofRole::try_from_varuint(raw)
+    fn role(&self) -> Result<Role, Error> {
+        Ok(self.mp.role())
+    }
+
+    fn family(&self) -> Result<Family, Error> {
+        Ok(self.mp.family())
+    }
+
+    fn purpose(&self) -> Result<Purpose, Error> {
+        Ok(self.mp.purpose())
     }
 
     fn key_algorithm(&self) -> Result<Codec, Error> {

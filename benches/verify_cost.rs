@@ -9,8 +9,9 @@
 //! a fresh guard per run (the leaf-replay bookkeeping on top of the
 //! one-time-signature check), and a stateless `XEdDSA` evidence over an
 //! X25519 key (the Montgomery lift ahead of the strict signature check).
-//! The authorization group mirrors the proof-of-possession group with the
-//! codecs the authorization role authorizes, and the stateless ed25519
+//! The log-event-authorization group mirrors the key-publication group
+//! with the codecs the authorization purpose authorizes, and the
+//! stateless ed25519
 //! reference joins both groups under the `compat` feature. Every run
 //! verifies one built evidence against the proposed-update-event record of
 //! one pending entry, so each measurement covers the freshness gate, the
@@ -27,38 +28,29 @@ use multi_proof::{
     verify_evidence,
 };
 use multi_sponge::Multisponge;
-use multi_trait::Null as _;
 use std::hint::black_box;
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the event need
+/// a sha2-256 multihash over fixed bytes, as the links of the event carry
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed proposed-update-event record of the benches
 ///
 /// The record carries the bench subject and the position values of one
 /// pending entry, and it publishes the given key on the bench path. The
-/// proof-of-possession evidence binds the published key and the path; the
-/// authorization evidence binds the subject and the position values.
+/// key-publication evidence binds the published key and the path; the
+/// log-event-authorization evidence binds the subject and the position
+/// values.
 fn update_context(published_key: &Multikey) -> UpdateContext {
     UpdateContext {
         subject: b"verify-cost-subject".to_vec(),
         seqno: 42,
-        prev_cid: fixed_cid(b"verify-cost previous entry"),
-        lipmaa_cid: multi_cid::Cid::null(),
-        log_genesis_cid: fixed_cid(b"verify-cost genesis entry"),
+        prev_link: fixed_multihash(b"verify-cost previous entry"),
+        lipmaa_link: multi_proof::null_link(),
+        log_genesis_link: fixed_multihash(b"verify-cost genesis entry"),
         entry_version: 1,
         protocol_version: 1,
         published_key: Vec::from(published_key.clone()),
@@ -113,13 +105,13 @@ fn lamport_secret() -> Multikey {
 }
 
 /// benchmark the uniform `verify_evidence` pipeline over one evidence of a
-/// kind
+/// purpose
 ///
-/// The setup builds the proposed-update-event record and the kind's
-/// evidence through the native prover: a key-publication evidence for the
-/// proof-of-possession kind carries the event's context and binds the
-/// published key, and an authorization evidence binds the event's subject
-/// alone. Each run measures the full pipeline call over a fresh
+/// The setup builds the proposed-update-event record and the purpose's
+/// evidence through the native prover: a key-publication evidence carries
+/// the event's context and binds the
+/// published key, and a log-event-authorization evidence binds the event's
+/// subject alone. Each run measures the full pipeline call over a fresh
 /// [`SignStateGuard`]: a stateful key's leaf records live in the caller's
 /// guard, so one guard never verifies two runs, and a fresh guard per run
 /// keeps the replay rule out of the measurement the same way a live
@@ -273,10 +265,10 @@ fn bench_transcript_duplex(c: &mut Criterion) {
     group.finish();
 }
 
-// the verification-cost benches of the build: the authorization group
-// mirrors the proof-of-possession group with the codecs the authorization
-// role authorizes, and the classic ed25519 reference joins both groups
-// under the `compat` feature
+// the verification-cost benches of the build: the key-publication group
+// mirrors the log-event-authorization group with the codecs the
+// authorization purpose authorizes, and the classic ed25519 reference
+// joins both groups under the `compat` feature
 #[cfg(feature = "compat")]
 criterion_group!(
     verify_cost,

@@ -56,7 +56,7 @@
 //! rejected guard consumes no check.
 //!
 //! The record's values also enter the freshness derivation: the derivation
-//! of `src/freshness.rs` in its version 2 frames them as its two appended
+//! of `src/freshness.rs` in its version 3 frames them as its two appended
 //! inputs, so the evidence's freshness attribute binds them the same way a
 //! re-trace binds every statement fact.
 //!
@@ -133,8 +133,8 @@
 //! use multi_key::{Builder as MultikeyBuilder, ViewBuilder as MultikeyViewBuilder};
 //! use multi_proof::freshness::PositionContext;
 //! use multi_proof::host::{ScriptContext, KvpValue, VerifyResult, update_position};
+//! use multi_proof::role::null_link;
 //! use multi_proof::{create_key_publication_pop, verifier};
-//! use multi_trait::Null as _;
 //!
 //! // the caller's proposed update event: the position record the script
 //! // surface carries
@@ -143,10 +143,10 @@
 //!     .try_build()
 //!     .unwrap();
 //! let position = PositionContext {
-//!     log_genesis_cid: multi_cid::Cid::null(),
-//!     prev_cid: multi_cid::Cid::null(),
+//!     log_genesis_link: null_link(),
+//!     prev_link: null_link(),
 //!     seqno: 42,
-//!     lipmaa_cid: multi_cid::Cid::null(),
+//!     lipmaa_link: null_link(),
 //!     entry_version: 1,
 //!     protocol_version: 1,
 //!     subject: b"doc-subject".to_vec(),
@@ -155,12 +155,15 @@
 //! };
 //! let pop = create_key_publication_pop(&secret, "ml-dsa-65-v1", b"doc/path", &position)
 //!     .unwrap();
+//! let prev_link = Vec::from(&position.prev_link);
+//! let lipmaa_link = Vec::from(&position.lipmaa_link);
+//! let log_genesis_link = Vec::from(&position.log_genesis_link);
 //! let update = update_position(
 //!     &position.subject,
 //!     position.seqno,
-//!     &Vec::from(position.prev_cid.clone()),
-//!     &Vec::from(position.lipmaa_cid.clone()),
-//!     &Vec::from(position.log_genesis_cid.clone()),
+//!     &prev_link,
+//!     &lipmaa_link,
+//!     &log_genesis_link,
 //!     position.entry_version,
 //!     position.protocol_version,
 //!     &Vec::from(pop.proof.attributes.get(&multi_proof::AttrId::PublicKey)
@@ -215,18 +218,16 @@
 //! ```
 
 use crate::declaration::Declaration;
-use crate::error::MultiproofError;
 use crate::freshness;
+use crate::role::Purpose;
 use crate::transcript::{DOMAIN, STEP_LABELS};
 use crate::xeddsa::{SPECIALIZATION_LABELS, specialization_steps};
-use crate::{AttrId, Error, Multiproof, ProofRole, verifier};
-use multi_cid::Cid;
+use crate::{AttrId, Error, Multiproof, verifier};
 use multi_codec::Codec;
 use multi_hash::{Builder as HashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
 use multi_sponge::Multisponge;
-use multi_trait::TryDecodeFrom;
 use multi_util::CodecInfo;
 use std::collections::BTreeMap;
 use std::mem;
@@ -1031,28 +1032,19 @@ impl ScriptContext {
 
     /// decode a multiproof evidence container without verifying it
     ///
-    /// The operation reports the container's kind as its protocol role,
-    /// site-local values included: the raw wire ids 0 and 1 keep their
-    /// protocol meaning, and a raw id outside the protocols reports its
-    /// value as a site-local role. Failure carries the reason the bytes do
-    /// not decode, the container carries no proof role, or the proof role
-    /// is not the canonical varuint of its value.
+    /// The operation reports the container's purpose, site-local values
+    /// included: the raw wire ids 0 and 1 keep their protocol meaning, and
+    /// a raw id from the site-local band reports its own value. Failure
+    /// carries the reason the bytes do not decode. The purpose is a header
+    /// field of the container, so no attribute read sits between the
+    /// decode and the report.
     ///
     /// # Errors
     ///
     /// Carries a short ASCII reason when the container does not decode.
-    pub fn evidence_decode(&self, bytes: &[u8]) -> Result<ProofRole, String> {
+    pub fn evidence_decode(&self, bytes: &[u8]) -> Result<Purpose, String> {
         let multiproof = Multiproof::try_from(bytes).map_err(|error| error.to_string())?;
-        let raw = crate::role::canonical_varuint::<u64>(
-            multiproof
-                .attributes
-                .get(&AttrId::ProofRole)
-                .ok_or_else(|| "the container carries no proof role".to_string())?,
-            AttrId::ProofRole,
-            "the proof role is not a canonical varuint",
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(ProofRole::from(raw.to_inner()))
+        Ok(multiproof.purpose())
     }
 
     /// run the statement gate of an evidence against a position
@@ -1366,7 +1358,7 @@ fn gate(evidence: &[u8], position: &crate::update::UpdateContext) -> Result<(), 
 /// This is the conversion the host runs for `evidence-validate`,
 /// `evidence-check-freshness`, `evidence-check-path`, `evidence-check-key`,
 /// `check-sig`, and `check-evidence`: the record arrives as bare fields of
-/// the WIT type, and the CID fields decode here as the canonical binary
+/// the WIT type, and the link fields decode here as the canonical multihash
 /// encodings a record of no trailing bytes carries. The trailing
 /// `log_vlad` and `update_content` fields carry the host-owned values the
 /// composing host derives from its pending entry; the host stores both
@@ -1378,16 +1370,16 @@ fn gate(evidence: &[u8], position: &crate::update::UpdateContext) -> Result<(), 
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::InvalidAttribute`] for a CID field that does
+/// Reports [`MultiproofError::InvalidAttribute`] for a link field that does
 /// not decode canonically: the named attribute is the decode's id, and the
 /// reason names the violation.
 #[allow(clippy::too_many_arguments)] // the signature is the WIT update-position record itself
 pub fn update_position(
     subject: &[u8],
     seqno: u64,
-    prev_cid: &[u8],
-    lipmaa_cid: &[u8],
-    log_genesis_cid: &[u8],
+    prev_link: &[u8],
+    lipmaa_link: &[u8],
+    log_genesis_link: &[u8],
     entry_version: u64,
     protocol_version: u64,
     published_key: &[u8],
@@ -1398,9 +1390,9 @@ pub fn update_position(
     Ok(crate::update::UpdateContext {
         subject: subject.to_vec(),
         seqno,
-        prev_cid: decode_position_cid(AttrId::PrevCid, prev_cid)?,
-        lipmaa_cid: decode_position_cid(AttrId::LipmaaCid, lipmaa_cid)?,
-        log_genesis_cid: decode_position_cid(AttrId::GenesisCid, log_genesis_cid)?,
+        prev_link: decode_position_link(AttrId::PrevLink, prev_link)?,
+        lipmaa_link: decode_position_link(AttrId::LipmaaLink, lipmaa_link)?,
+        log_genesis_link: decode_position_link(AttrId::GenesisLink, log_genesis_link)?,
         entry_version,
         protocol_version,
         published_key: published_key.to_vec(),
@@ -1410,19 +1402,13 @@ pub fn update_position(
     })
 }
 
-/// decode one canonical CID field of a `update-position` record
+/// decode one canonical multihash field of an `update-position` record
 ///
-/// The streaming decode splits the record's bytes and the canonical check
-/// requires the decode to consume all of them, so a value that carries its
-/// CID in a padded or extended encoding never binds.
-fn decode_position_cid(id: AttrId, bytes: &[u8]) -> Result<Cid, Error> {
-    const NOT_A_CID: &str = "is not a canonical CID";
-    let (cid, tail) = Cid::try_decode_from(bytes)
-        .map_err(|_| MultiproofError::InvalidAttribute(id, NOT_A_CID))?;
-    if !tail.is_empty() {
-        return Err(MultiproofError::InvalidAttribute(id, NOT_A_CID).into());
-    }
-    Ok(cid)
+/// The canonical-multihash rule requires the decode to consume all of the
+/// field's bytes and the multihash encoding to re-encode to its own bytes,
+/// so a link that carries padding or an alternative framing never binds.
+fn decode_position_link(id: AttrId, bytes: &[u8]) -> Result<Multihash, Error> {
+    crate::role::canonical_multihash(&bytes.to_vec(), id)
 }
 
 /// a current or proposed key-value key-value pair map of the script caller
@@ -1433,10 +1419,11 @@ mod tests {
     use super::*;
     use crate::Builder;
     use crate::declaration::Slot;
+    use crate::error::MultiproofError;
     use crate::registry::SchemeClass;
+    use crate::role::null_link;
     use multi_sig::Builder as MultisigBuilder;
     use multi_sponge::SpongeMode;
-    use multi_trait::{EncodeInto as _, Null as _};
 
     /// the host-owned log vlad the host tests share: the host fixture and
     /// the record fixtures carry the same values, so every position-taking
@@ -1467,7 +1454,7 @@ mod tests {
         // single-signer class: the publication evidence the check-evidence
         // tests feed rides it
         let declaration = Declaration::from_slots([Slot::admitting(
-            [ProofRole::KeyPublication.id()],
+            [Purpose::KeyPublicationAuthorization.id()],
             [SchemeClass::SingleSigner],
             false,
         )
@@ -1516,10 +1503,10 @@ mod tests {
     /// the fixed position context of the host tests
     fn position() -> freshness::PositionContext {
         freshness::PositionContext {
-            log_genesis_cid: Cid::null(),
-            prev_cid: Cid::null(),
+            log_genesis_link: null_link(),
+            prev_link: null_link(),
             seqno: 42,
-            lipmaa_cid: Cid::null(),
+            lipmaa_link: null_link(),
             entry_version: 1,
             protocol_version: 1,
             subject: b"host-subject".to_vec(),
@@ -1534,9 +1521,9 @@ mod tests {
         let update = crate::update::UpdateContext {
             subject: b"host-subject".to_vec(),
             seqno: 42,
-            prev_cid: Cid::null(),
-            lipmaa_cid: Cid::null(),
-            log_genesis_cid: Cid::null(),
+            prev_link: null_link(),
+            lipmaa_link: null_link(),
+            log_genesis_link: null_link(),
             entry_version: 1,
             protocol_version: 1,
             published_key: Vec::from(public.clone()),
@@ -1911,9 +1898,9 @@ mod tests {
                     &crate::update::UpdateContext {
                         subject: b"host-subject".to_vec(),
                         seqno: 42,
-                        prev_cid: Cid::null(),
-                        lipmaa_cid: Cid::null(),
-                        log_genesis_cid: Cid::null(),
+                        prev_link: null_link(),
+                        lipmaa_link: null_link(),
+                        log_genesis_link: null_link(),
                         entry_version: 1,
                         protocol_version: 1,
                         published_key: b"opaque".to_vec(),
@@ -2015,12 +2002,12 @@ mod tests {
     // -- the evidence operations ------------------------------------------
 
     #[test]
-    fn test_evidence_decode_reports_the_kind() {
+    fn test_evidence_decode_reports_the_purpose() {
         let host = host();
         let (evidence, _) = publication();
         assert_eq!(
             host.evidence_decode(&evidence),
-            Ok(ProofRole::KeyPublication)
+            Ok(Purpose::KeyPublicationAuthorization)
         );
         // junk decodes nowhere
         assert!(host.evidence_decode(b"junk").is_err());
@@ -2302,9 +2289,9 @@ mod tests {
         let built = update_position(
             &update.subject,
             update.seqno,
-            &update.prev_cid.encode_into(),
-            &update.lipmaa_cid.encode_into(),
-            &update.log_genesis_cid.encode_into(),
+            &Vec::from(&update.prev_link),
+            &Vec::from(&update.lipmaa_link),
+            &Vec::from(&update.log_genesis_link),
             update.entry_version,
             update.protocol_version,
             &update.published_key,
@@ -2315,13 +2302,13 @@ mod tests {
         .unwrap();
         assert_eq!(built, update);
 
-        // a CID field that does not decode canonically rejects
+        // a link field that does not decode canonically rejects
         let err = update_position(
             &update.subject,
             update.seqno,
             b"junk",
-            &update.lipmaa_cid.encode_into(),
-            &update.log_genesis_cid.encode_into(),
+            &Vec::from(&update.lipmaa_link),
+            &Vec::from(&update.log_genesis_link),
             update.entry_version,
             update.protocol_version,
             &update.published_key,
@@ -2332,16 +2319,16 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::PrevCid, _))
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::PrevLink, _))
         ));
 
-        // the other CID fields name their own attribute
+        // the other link fields name their own attribute
         let err = update_position(
             &update.subject,
             update.seqno,
-            &update.prev_cid.encode_into(),
+            &Vec::from(&update.prev_link),
             b"junk",
-            &update.log_genesis_cid.encode_into(),
+            &Vec::from(&update.log_genesis_link),
             update.entry_version,
             update.protocol_version,
             &update.published_key,
@@ -2352,13 +2339,13 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::LipmaaCid, _))
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::LipmaaLink, _))
         ));
         let err = update_position(
             &update.subject,
             update.seqno,
-            &update.prev_cid.encode_into(),
-            &update.lipmaa_cid.encode_into(),
+            &Vec::from(&update.prev_link),
+            &Vec::from(&update.lipmaa_link),
             b"junk",
             update.entry_version,
             update.protocol_version,
@@ -2370,18 +2357,18 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::GenesisCid, _))
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::GenesisLink, _))
         ));
 
-        // a CID field that decodes with trailing bytes rejects the same way
-        let mut padded = update.prev_cid.encode_into();
+        // a link field that decodes with trailing bytes rejects the same way
+        let mut padded = Vec::from(&update.prev_link);
         padded.push(0x00);
         let err = update_position(
             &update.subject,
             update.seqno,
             &padded,
-            &update.lipmaa_cid.encode_into(),
-            &update.log_genesis_cid.encode_into(),
+            &Vec::from(&update.lipmaa_link),
+            &Vec::from(&update.log_genesis_link),
             update.entry_version,
             update.protocol_version,
             &update.published_key,
@@ -2392,7 +2379,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::PrevCid, _))
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::PrevLink, _))
         ));
     }
 
@@ -2422,7 +2409,7 @@ mod tests {
         }
     }
 
-    // -- the proof-role raw mapping ---------------------------------------
+    // -- the purpose raw mapping ------------------------------------------
 
     #[test]
     fn test_evidence_decode_maps_the_raw_ids() {
@@ -2430,30 +2417,33 @@ mod tests {
         // reports itself
         let mut host = host();
         host.transcript_init("wacc-pop");
-        // an authorization-kind evidence decodes as the authorization role
-        let (secret, public) = ml_dsa_65_keypair();
+        // a log-event-authorization evidence decodes as the authorization
+        // purpose
+        let (secret, _public) = ml_dsa_65_keypair();
         let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position()).unwrap();
         assert_eq!(
             host.evidence_decode(&Vec::from(pop.proof)),
-            Ok(ProofRole::Authorization)
+            Ok(Purpose::LogEventAuthorization)
         );
 
-        // the statement builder writes the kind through the proof-role
-        // attribute: a site-local raw id decodes as a site-local role
-        let statement = Builder::new(Codec::MlDsa65Msig)
-            .with_proof_data(&[0u8; 8])
-            .with_proof_role(crate::ROLE_SITE_LOCAL_BASE)
-            .with_role_name("host unit role")
-            .with_key_algorithm(Codec::MlDsa65Pub)
-            .with_public_key(&Vec::from(public.clone()))
-            .with_freshness(&position().derive_freshness().unwrap())
-            .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        // the purpose rides the container header: a site-local raw id
+        // decodes as a site-local purpose, and the site-local family
+        // statement names its role through the role-name attribute
+        let statement = Builder::new(
+            crate::role::Role::Prover,
+            crate::role::Family::SiteLocal(crate::SITE_LOCAL_BASE),
+            Purpose::SiteLocal(crate::SITE_LOCAL_BASE),
+        )
+        .with_payload(vec![0u8; 8])
+        .with_role_name("host unit role")
+        .with_algorithm_name("host-example-v1")
+        .with_freshness(&position().derive_freshness().unwrap())
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         assert_eq!(
             host.evidence_decode(&Vec::from(statement)),
-            Ok(ProofRole::SiteLocal(crate::ROLE_SITE_LOCAL_BASE))
+            Ok(Purpose::SiteLocal(crate::SITE_LOCAL_BASE))
         );
     }
 }

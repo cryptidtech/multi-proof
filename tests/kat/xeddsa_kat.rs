@@ -54,7 +54,7 @@ use multi_proof::{
     AttrId, Multiproof, create_key_publication_pop, transcript, verify_key_publication_pop, xeddsa,
 };
 use multi_sig::{Multisig, ViewBuilder as MultisigViewBuilder};
-use multi_trait::{Null as _, TryDecodeFrom};
+use multi_trait::TryDecodeFrom;
 use multi_util::CodecInfo as _;
 use sha2::{Digest, Sha512};
 
@@ -87,7 +87,7 @@ const ALICE_U: [u8; 32] = [
 /// the sign-message challenge, all hex
 type Row = (&'static str, &'static str, &'static str, &'static str);
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder =
         multi_hash::Builder::new(Codec::Sha2256).expect("a sha2-256 multihash builder opens");
@@ -95,23 +95,14 @@ fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     builder.try_build().expect("a sha2-256 multihash builds")
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .expect("a fixed cid builds")
-}
-
 /// the fixed position context of the committed vectors: real genesis and
-/// predecessor CIDs, a non-lipmaa position, and a fixed subject
+/// predecessor links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"kat-xeddsa genesis entry"),
-        prev_cid: fixed_cid(b"kat-xeddsa previous entry"),
+        log_genesis_link: fixed_multihash(b"kat-xeddsa genesis entry"),
+        prev_link: fixed_multihash(b"kat-xeddsa previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: multi_proof::null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"kat-xeddsa-subject".to_vec(),
@@ -169,7 +160,7 @@ mod kat {
     pub const XEDDSA: Row = (
         // REGEN-EXCLUDED: XEdDSA signs with a fresh nonce, so
         // the wire is one representative signature product
-        "8180c106b2a6c0060009004ab924b2a6c00600010040e74229351b724114d8746c59234c602d49bb88de76562c2ea64dd1bda441127b9c5f3d209e332da1343709b30e177c84ad7b3a3c1baee4b030e28f94ff59850f0101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e74657874082095136897b338eb2b1589912a7d9412dc463b2358404ea8733a1e05bd0c25319209107865646473612d7832353531392d76310b0100",
+        "8180c1064001000100070302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e746578740820690137fe149cf8f456079e089a487a5a1e2589ca0dd96e59ffcc5141149578f609107865646473612d7832353531392d76310b01004ab924b2a6c00600010040dce39b588f20dce63e90c7d73f084dadd3013c7b32957a7b0b3bfaae683e58b7601c6f40588db8a091a9c08fcba724550f4e96ddb41a6c489538156593cd170c",
         // KAT-REGEN-BEGIN mode0-montgomery-u
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
         // KAT-REGEN-END mode0-montgomery-u
@@ -177,7 +168,7 @@ mod kat {
         "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
         // KAT-REGEN-END mode0-edwards-lift
         // KAT-REGEN-BEGIN mode0-family-challenge
-        "a03a193c5b7f4b3f7d3417b29c5d22731d478df188f919de5f99e503d84364f4",
+        "d25ef72c5ad871432c40ddeb8052df76b63005c803d7bd528eed680719e1996e",
         // KAT-REGEN-END mode0-family-challenge
     );
 }
@@ -190,7 +181,7 @@ mod kat {
     pub const XEDDSA: Row = (
         // REGEN-EXCLUDED: XEdDSA signs with a fresh nonce, so
         // the wire is one representative signature product
-        "8180c106b2a6c0060009004ab924b2a6c00600010040ab30616e8303d2b09d76c1d3712d32bac573f36402a10bfe1429b88228f529b1fecc75012ffe7e136cc4d88bff0353929dca3f1761af6465fa44cc5075131f0b0101010302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e74657874082095136897b338eb2b1589912a7d9412dc463b2358404ea8733a1e05bd0c25319209107865646473612d7832353531392d76310b0101",
+        "8180c1064001000100070302ec010428ba24ec01000101208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a05126b61742d7865646473612d7375626a65637407126b61742d7865646473612d636f6e746578740820690137fe149cf8f456079e089a487a5a1e2589ca0dd96e59ffcc5141149578f609107865646473612d7832353531392d76310b01014ab924b2a6c0060001004045feff8bc26f175568b625c535dead91b5f18037b021f10b853e08282b5c1edead9e2b1aca9bd397d6ae7edd6bdea3d4d68acbf27e13c261a3d0b41485dba707",
         // KAT-REGEN-BEGIN mode1-montgomery-u
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
         // KAT-REGEN-END mode1-montgomery-u
@@ -198,7 +189,7 @@ mod kat {
         "8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d9884f",
         // KAT-REGEN-END mode1-edwards-lift
         // KAT-REGEN-BEGIN mode1-family-challenge
-        "dd24729ca77a7134b4b2152df2e5338e69c2c440ca9a761da38f6fe67e49f204",
+        "ed890eac4f60e10ac5d2e863a7862af2a0f39d2f50563bfae2328dcf9599e3dd",
         // KAT-REGEN-END mode1-family-challenge
     );
 }
@@ -217,7 +208,6 @@ fn test_row_reproduces_the_committed_facts() {
     let (name, row) = TABLE[0];
     let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
         .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
-
     // the statement publishes the committed Montgomery coordinate
     let u = statement_u(&pop.proof);
     assert_eq!(
@@ -288,11 +278,7 @@ fn test_committed_signature_satisfies_the_verification_equation() {
     );
 
     // the committed payload decodes to a 64-byte R || s body
-    let attr = statement
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("the statement carries its proof payload");
-    let (ms, rest) = Multisig::try_decode_from(attr.as_slice())
+    let (ms, rest) = Multisig::try_decode_from(statement.payload())
         .expect("the committed payload decodes as a Multisig");
     assert!(
         rest.is_empty(),
@@ -341,7 +327,6 @@ fn test_family_challenge_diverges_from_base() {
     let (name, row) = TABLE[0];
     let pop = create_key_publication_pop(&alice_secret(), SUITE, CONTEXT, &position())
         .unwrap_or_else(|err| panic!("{name}: the key-publication prover succeeds: {err:?}"));
-
     let mut base =
         transcript::statement_transcript(&pop.proof).expect("a statement transcript opens");
     let mut base_challenge = [0u8; 32];

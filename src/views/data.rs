@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Built-in proof-data view over a `Multiproof`.
+//! Built-in family-payload view over a `Multiproof`.
 //!
-//! The view reads the proof payload and decodes the proven public key from
+//! The view reads the family payload and decodes the proven public key from
 //! its canonical `Multikey` wire form; a site-local proof system supplies
 //! its own view through a factory registered on the
 //! [`crate::views::builder::ViewBuilder`].
@@ -21,8 +21,8 @@ impl<'mp> TryFrom<&'mp Multiproof> for View<'mp> {
 }
 
 impl DataView for View<'_> {
-    fn proof_data(&self) -> Result<&[u8], Error> {
-        attribute_bytes(self.mp, AttrId::ProofData)
+    fn payload(&self) -> Result<&[u8], Error> {
+        Ok(self.mp.payload())
     }
 
     fn public_key(&self) -> Result<multi_key::Multikey, Error> {

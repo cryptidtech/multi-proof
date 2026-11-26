@@ -2,8 +2,8 @@
 
 //! The key-publication gate of the statement protocol's codec allowlists.
 //!
-//! The gate consults `multi_proof::allowlist::authorize_key_publication_role`
-//! before any prover or verifier work for the key-publication role: the
+//! The gate consults `multi_proof::allowlist::authorize_key_publication`
+//! before any prover or verifier work for the key-publication purpose: the
 //! `XEdDSA` codec and the post-quantum signature codecs publish in every
 //! build, the six classic codecs only when the crate builds with the
 //! `compat` feature, and every other codec reports
@@ -11,19 +11,19 @@
 //! predicate itself, the end-to-end round trips of one codec class the
 //! gate admits in every configuration, and the fail-closed paths without
 //! the `compat` feature: the prover's and verifier's classic rejection,
-//! the gate's precedence over the freshness rule, and the role check's
+//! the gate's precedence over the freshness rule, and the purpose check's
 //! precedence over the gate.
 //!
 //! A registry-mirror test walks every active row of the scheme-suite
-//! registry, so the predicate and the registry's key-publication role
+//! registry, so the predicate and the registry's key-publication
 //! logic cannot drift apart, and a containment test walks the reverse
 //! direction: every codec of the checked lists — the post-quantum list,
 //! the compat list, and the `XEdDSA` codec — resolves to an active
-//! registered suite whose key-publication role flag allows the statement.
+//! registered suite whose key-publication flag allows the statement.
 //! The authorization gate stays outside the publication exemption: the
 //! `XEdDSA` codec rejects the authorization consult with
 //! `MultiproofError::NonPqAuthorization`, and the registered
-//! `xeddsa-x25519-v1` role table rejects an authorization-role statement
+//! `xeddsa-x25519-v1` purpose table rejects an authorization statement
 //! at the build with `MultiproofError::RoleNotAllowed`.
 //!
 //! The binding negatives pin how a publication evidence binds the proposed
@@ -44,19 +44,17 @@ use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::Multiproof;
 use multi_proof::allowlist::{
-    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_authorization_role,
-    authorize_key_publication_role, is_compat_signature_codec, is_pq_signature_codec,
+    COMPAT_SIG_CODECS, KEM_POP_CODECS, PQ_ONLY_SIGIL_CODECS, authorize_key_publication,
+    authorize_purpose, is_compat_signature_codec, is_pq_signature_codec,
 };
-use multi_proof::freshness::PositionContext;
 use multi_proof::registry::{SCHEME_SUITES, SuiteStatus, suite_for_proof_codec};
 use multi_proof::{
-    ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_WASM, Builder as StatementBuilder, Error,
-    MultiproofError, PrefixPolicy, ProofKind, ProofRole, ScriptDescriptor, ScriptRole,
-    ScriptSelector, SignStateGuard, UpdateContext, canonical_script, check_key, check_path,
-    create_key_publication_pop, verify_evidence, verify_key_publication_pop,
+    ARE_BELONG_TO_US_HASH, ARE_BELONG_TO_US_WASM, Builder as StatementBuilder, Error, Family,
+    MultiproofError, PositionContext, PrefixPolicy, Purpose, Role, ScriptDescriptor, ScriptKind,
+    ScriptRole, ScriptSelector, SignStateGuard, UpdateContext, canonical_script, check_key,
+    check_path, create_key_publication_pop, null_link, verify_evidence, verify_key_publication_pop,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::Null as _;
 
 /// the key path the publication statements of these tests publish into
 const PATH: &str = "key-publication-gate-context";
@@ -80,30 +78,22 @@ const ALICE_U: [u8; 32] = [
     0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
 ];
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position
+/// carry
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"key-publication-gate genesis entry"),
-        prev_cid: fixed_cid(b"key-publication-gate previous entry"),
+        log_genesis_link: fixed_multihash(b"key-publication-gate genesis entry"),
+        prev_link: fixed_multihash(b"key-publication-gate previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"key-publication-gate-subject".to_vec(),
@@ -174,9 +164,9 @@ fn update_context() -> UpdateContext {
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: alice_public(),
@@ -202,12 +192,12 @@ fn publication_statement() -> Multiproof {
 fn test_predicate_accepts_the_pq_list_and_xeddsa() {
     for codec in PQ_ONLY_SIGIL_CODECS {
         assert!(
-            authorize_key_publication_role(codec).is_ok(),
+            authorize_key_publication(codec).is_ok(),
             "{codec:?} must stay a publication codec of every build"
         );
     }
     assert!(
-        authorize_key_publication_role(Codec::XeddsaMsig).is_ok(),
+        authorize_key_publication(Codec::XeddsaMsig).is_ok(),
         "the XEdDSA codec bypasses the publication gate in every build"
     );
 }
@@ -218,7 +208,7 @@ fn test_predicate_accepts_the_pq_list_and_xeddsa() {
 #[test]
 fn test_predicate_rejects_the_kem_list_and_the_identity_codec() {
     for codec in KEM_POP_CODECS {
-        let err = authorize_key_publication_role(codec)
+        let err = authorize_key_publication(codec)
             .expect_err("a KEM key codec is not a publication proof codec");
         assert!(
             matches!(
@@ -229,7 +219,7 @@ fn test_predicate_rejects_the_kem_list_and_the_identity_codec() {
             "{codec:?} must report NonPqKeyPublication, got {err:?}"
         );
     }
-    let err = authorize_key_publication_role(Codec::Identity)
+    let err = authorize_key_publication(Codec::Identity)
         .expect_err("the identity codec has no built-in publication family");
     assert!(
         matches!(
@@ -301,19 +291,22 @@ fn test_classic_publication_round_trip_ed25519() {
 #[cfg(not(feature = "compat"))]
 fn ed25519_publication_statement(freshness: &[u8; 32]) -> Multiproof {
     let key_wire = Vec::from(ed25519_public_key());
-    StatementBuilder::new(Codec::EddsaMsig)
-        .with_comment("key-publication-gate unit statement")
-        .with_proof_data(&[0u8; 64])
-        .with_proof_role(ProofRole::KeyPublication.id())
-        .with_key_algorithm(Codec::Ed25519Pub)
-        .with_public_key(&key_wire)
-        .with_context(CONTEXT)
-        .with_subject(&position().subject)
-        .with_freshness(freshness)
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect("a classic key-publication statement builds in every build")
+    StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_comment("key-publication-gate unit statement")
+    .with_payload(vec![0u8; 64])
+    .with_key_algorithm(Codec::Ed25519Pub)
+    .with_public_key(&key_wire)
+    .with_context(CONTEXT)
+    .with_subject(&position().subject)
+    .with_freshness(freshness)
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect("a classic key-publication statement builds in every build")
 }
 
 /// the prover declines a classic publication without the `compat` feature
@@ -365,37 +358,40 @@ fn test_gate_precedes_the_freshness_rule() {
     );
 }
 
-/// the role check precedes the gate: a classic statement of the
-/// authorization role through the key-publication entry point reports the
-/// role error, not the publication gate error
+/// the purpose check precedes the gate: a classic statement of the
+/// authorization purpose through the key-publication entry point reports
+/// the purpose error, not the publication gate error
 #[cfg(not(feature = "compat"))]
 #[test]
-fn test_role_mismatch_precedes_the_gate() {
+fn test_purpose_mismatch_precedes_the_gate() {
     let key_wire = Vec::from(ed25519_public_key());
-    let statement = StatementBuilder::new(Codec::EddsaMsig)
-        .with_comment("key-publication-gate unit statement")
-        .with_proof_data(&[0u8; 64])
-        .with_proof_role(ProofRole::Authorization.id())
-        .with_key_algorithm(Codec::Ed25519Pub)
-        .with_public_key(&key_wire)
-        .with_key_purpose(0)
-        .with_subject(&position().subject)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect("a classic authorization statement builds in every build");
+    let statement = StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("key-publication-gate unit statement")
+    .with_payload(vec![0u8; 64])
+    .with_key_algorithm(Codec::Ed25519Pub)
+    .with_public_key(&key_wire)
+    .with_key_purpose(0)
+    .with_subject(&position().subject)
+    .with_freshness(&position().derive_freshness().unwrap())
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect("a classic authorization statement builds in every build");
     let err = verify_key_publication_pop(&statement, &position(), None)
-        .expect_err("a wrong-role statement reports the role error");
+        .expect_err("a wrong-purpose statement reports the purpose error");
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::RoleMismatch {
-                expected: ProofRole::KeyPublication,
-                found: ProofRole::Authorization,
+            Error::Multiproof(MultiproofError::PurposeMismatch {
+                expected: Purpose::KeyPublicationAuthorization,
+                found: Purpose::LogEventAuthorization,
             })
         ),
-        "expected RoleMismatch, got {err:?}"
+        "expected PurposeMismatch, got {err:?}"
     );
 }
 
@@ -417,22 +413,22 @@ fn test_predicate_mirrors_the_registry_publication_roles() {
         let suite = row.suite;
         if is_pq_signature_codec(codec) || codec == Codec::XeddsaMsig {
             assert!(
-                authorize_key_publication_role(codec).is_ok(),
+                authorize_key_publication(codec).is_ok(),
                 "{suite}: {codec:?} must publish in every build"
             );
         } else if is_compat_signature_codec(codec) {
             #[cfg(feature = "compat")]
             assert!(
-                authorize_key_publication_role(codec).is_ok(),
+                authorize_key_publication(codec).is_ok(),
                 "{suite}: the compat feature must admit {codec:?} for publication"
             );
             #[cfg(not(feature = "compat"))]
             assert!(
-                authorize_key_publication_role(codec).is_err(),
+                authorize_key_publication(codec).is_err(),
                 "{suite}: {codec:?} must publish only under the compat feature"
             );
         } else {
-            let err = authorize_key_publication_role(codec)
+            let err = authorize_key_publication(codec)
                 .expect_err("an active proof codec outside the checked lists rejects");
             assert!(
                 matches!(
@@ -475,7 +471,7 @@ fn test_admitted_codecs_resolve_to_active_publication_rows() {
 /// rejects the authorization statement itself at the build
 #[test]
 fn test_authorization_gate_rejects_xeddsa() {
-    let err = authorize_authorization_role(Codec::XeddsaMsig)
+    let err = authorize_purpose(Purpose::LogEventAuthorization, Codec::XeddsaMsig)
         .expect_err("an XEdDSA authorization consult rejects closed");
     assert!(
         matches!(
@@ -486,24 +482,27 @@ fn test_authorization_gate_rejects_xeddsa() {
     );
 
     let key = x25519_pub(&ALICE_U);
-    let err = StatementBuilder::new(Codec::XeddsaMsig)
-        .with_comment("key-publication-gate unit statement")
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(ProofRole::Authorization.id())
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&Vec::from(key))
-        .with_key_purpose(0)
-        .with_subject(&position().subject)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_scheme_suite(XEDDSA_SUITE)
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect_err("the xeddsa role table rejects an authorization statement");
-    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+    let err = StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("key-publication-gate unit statement")
+    .with_payload(vec![0u8; 1])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(&Vec::from(key))
+    .with_key_purpose(0)
+    .with_subject(&position().subject)
+    .with_freshness(&position().derive_freshness().unwrap())
+    .with_scheme_suite(XEDDSA_SUITE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect_err("the xeddsa purpose table rejects an authorization statement");
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, purpose }) = err else {
         panic!("expected RoleNotAllowed, got {err:?}")
     };
     assert_eq!(suite, XEDDSA_SUITE);
-    assert_eq!(role, ProofRole::Authorization);
+    assert_eq!(purpose, Purpose::LogEventAuthorization);
 }
 
 // -- the binding negatives through the uniform pipeline
@@ -601,7 +600,7 @@ fn publication_policy() -> PrefixPolicy {
 /// the canonical proof-of-possession verifier descriptor: the committed
 /// artifact's bytes and its active pin digest
 fn canonical_pop_verifier() -> ScriptDescriptor {
-    canonical_script(ScriptRole::Verifier, ProofKind::ProofOfPossession).descriptor()
+    canonical_script(ScriptRole::Verifier, ScriptKind::ProofOfPossession).descriptor()
 }
 
 /// The publication path's delegated entry selects its own script for the

@@ -2,20 +2,23 @@
 //! Edge case tests for multi-proof
 #![allow(clippy::explicit_iter_loop)]
 
-use multi_codec::Codec;
 use multi_key::mk::SIGIL as MULTIKEY_SIGIL;
 use multi_proof::{
-    AttrId, AttributesError, Builder, Error, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof,
-    MultiproofError, ROLE_SITE_LOCAL_BASE, SIGIL,
+    AttrId, AttributesError, Builder, Error, Family, MAX_ATTRIBUTES, MAX_DECODED_SIZE, Multiproof,
+    MultiproofError, Purpose, Role, SIGIL, SITE_LOCAL_BASE,
 };
-use multi_trait::{EncodeInto, Null};
+use multi_trait::{EncodeInto as _, Null};
 use multi_util::{Varbytes, Varuint};
 
-/// A wire header for a crafted container: multiproof sigil, proof-system
-/// codec, comment bytes, and the attribute count.
-fn crafted_header(codec: Codec, comment: &[u8], count: usize) -> Vec<u8> {
+/// A wire header for a crafted container: the multiproof sigil, the
+/// container version, the role, family, and purpose header fields, the
+/// comment bytes, and the attribute count.
+fn crafted_header(purpose: Purpose, comment: &[u8], count: usize) -> Vec<u8> {
     let mut v = Vec::from(SIGIL);
-    v.append(&mut Vec::from(codec));
+    v.append(&mut Vec::from(Varuint(multi_proof::CONTAINER_VERSION)));
+    v.append(&mut Vec::from(Varuint(Role::Prover.id())));
+    v.append(&mut Vec::from(Varuint(Family::SignedChallenge.id())));
+    v.append(&mut Vec::from(Varuint(purpose.id())));
     v.append(&mut Varbytes::new(comment.to_vec()).encode_into());
     v.append(&mut Varuint(count).encode_into());
     v
@@ -46,7 +49,6 @@ fn test_send_sync() {
 #[test]
 fn test_wrong_sigil_rejected() {
     let mut bad: Vec<u8> = Vec::from(MULTIKEY_SIGIL);
-    bad.append(&mut Vec::from(Codec::EddsaMsig));
     bad.append(&mut Varbytes::new(Vec::new()).encode_into());
     bad.append(&mut Varuint(0usize).encode_into());
 
@@ -58,28 +60,28 @@ fn test_wrong_sigil_rejected() {
     assert_eq!(err.kind(), "Multiproof");
 }
 
-/// a complete authorization statement builder: proof-role 0 with every
-/// mandatory attribute of the role set
-fn authorization(codec: Codec) -> Builder {
+/// a complete authorization statement builder over the eddsa-msig codec,
+/// with a one-byte family payload and every mandatory attribute of the
+/// purpose set
+fn authorization() -> Builder {
     let mut freshness = [0u8; 32];
     freshness[0] = 0xF0;
-    Builder::new(codec)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&freshness)
-        .with_scheme_suite(
-            multi_proof::registry::suite_for_proof_codec(codec)
-                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
-                .suite,
-        )
-        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 1])
+    .with_freshness(&freshness)
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
 }
 
-/// Dropping the last byte of a container truncates the final attribute
-/// frame behind its length claim: the decode is rejected, not short-read.
+/// Dropping the last byte of a container truncates the final frame behind
+/// its length claim: the decode is rejected, not short-read.
 #[test]
 fn test_truncated_data_rejected() {
-    let mp = authorization(Codec::EddsaMsig)
+    let mp = authorization()
         .with_comment("hello world")
         .try_build()
         .unwrap();
@@ -88,9 +90,9 @@ fn test_truncated_data_rejected() {
     let truncated = &wire[..wire.len() - 1];
     match Multiproof::try_from(truncated).unwrap_err() {
         Error::Multiutil(multi_util::Error::InsufficientData { expected, actual }) => {
-            // the final attribute frame is the two-byte transcript-mode
-            // varbytes; dropping one byte leaves the length claim behind
-            // the truncated payload
+            // the final frame is the two-byte family payload: the one-byte
+            // varuint length claim followed by the payload byte; dropping
+            // one byte leaves the length claim behind
             assert_eq!(expected, 1);
             assert_eq!(actual, 0);
         }
@@ -106,7 +108,7 @@ fn test_malformed_varint_rejected() {
     assert!(Multiproof::try_from(invalid.as_slice()).is_err());
 
     // a continuation byte with no terminator right behind the sigil also
-    // fails the proof-system codec decode
+    // fails the container version decode
     let mut bad = Vec::from(SIGIL);
     bad.push(0x80);
     assert!(Multiproof::try_from(bad.as_slice()).is_err());
@@ -117,7 +119,7 @@ fn test_malformed_varint_rejected() {
 fn test_empty_bytes_rejected() {
     let err = Multiproof::try_from(&[][..]).unwrap_err();
     assert!(
-        matches!(err, Error::Multicodec(_)),
+        matches!(err, Error::Multiproof(MultiproofError::MissingSigil)),
         "unexpected error: {err:?}"
     );
 }
@@ -126,7 +128,7 @@ fn test_empty_bytes_rejected() {
 /// attribute value.
 #[test]
 fn test_unknown_attribute_id_rejected() {
-    let mut bad = crafted_header(Codec::EddsaMsig, &[], 1);
+    let mut bad = crafted_header(Purpose::LogEventAuthorization, &[], 1);
     bad.push(0x12); // first id past the known attribute table
     bad.append(&mut Varbytes::new(vec![1, 2, 3]).encode_into());
 
@@ -144,38 +146,43 @@ fn test_unknown_attribute_id_rejected() {
 /// The same attribute id declared twice is rejected as a duplicate.
 #[test]
 fn test_duplicate_attribute_id_rejected() {
-    let mut bad = crafted_header(Codec::EddsaMsig, &[], 2);
-    bad.append(&mut Vec::from(AttrId::ProofData));
+    let mut bad = crafted_header(Purpose::LogEventAuthorization, &[], 2);
+    bad.push(AttrId::Subject.code());
     bad.append(&mut Varbytes::new(vec![0xA5u8; 8]).encode_into());
-    bad.append(&mut Vec::from(AttrId::ProofData));
+    bad.push(AttrId::Subject.code());
     bad.append(&mut Varbytes::new(vec![0xA5u8; 8]).encode_into());
 
     let err = Multiproof::try_from(bad.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::DuplicateAttribute(0x00))
+            Error::Multiproof(MultiproofError::DuplicateAttribute(0x05))
         ),
         "unexpected error: {err:?}"
     );
 }
 
-/// The proof-role attribute declared twice is rejected by the same generic
-/// duplicate check; canonical attribute order is irrelevant to it.
+/// The duplicate check is order-blind: a descending, non-canonical pair
+/// stream that repeats an id rejects with the same generic duplicate
+/// error.
 #[test]
-fn test_duplicate_proof_role_rejected() {
-    let role_value: Vec<u8> = Vec::from(Varuint(0u64));
-    let mut bad = crafted_header(Codec::EddsaMsig, &[], 2);
-    bad.append(&mut Vec::from(AttrId::ProofRole));
-    bad.append(&mut Varbytes::new(role_value.clone()).encode_into());
-    bad.append(&mut Vec::from(AttrId::ProofRole));
-    bad.append(&mut Varbytes::new(role_value).encode_into());
+fn test_duplicate_attribute_in_non_canonical_order_rejected() {
+    // the pairs arrive out of id order: 0x11, 0x07, 0x11
+    let mut bad = crafted_header(Purpose::LogEventAuthorization, &[], 3);
+    for (id, value) in [
+        (AttrId::ProtocolVersion.code(), Vec::from(Varuint(1u64))),
+        (AttrId::Context.code(), b"path".to_vec()),
+        (AttrId::ProtocolVersion.code(), Vec::from(Varuint(1u64))),
+    ] {
+        bad.push(id);
+        bad.append(&mut Varbytes::new(value).encode_into());
+    }
 
     let err = Multiproof::try_from(bad.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::DuplicateAttribute(0x01))
+            Error::Multiproof(MultiproofError::DuplicateAttribute(0x11))
         ),
         "unexpected error: {err:?}"
     );
@@ -185,7 +192,7 @@ fn test_duplicate_proof_role_rejected() {
 /// attribute is decoded.
 #[test]
 fn test_too_many_attributes_rejected() {
-    let bad = crafted_header(Codec::EddsaMsig, &[], MAX_ATTRIBUTES + 1);
+    let bad = crafted_header(Purpose::LogEventAuthorization, &[], MAX_ATTRIBUTES + 1);
 
     match Multiproof::try_from(bad.as_slice()).unwrap_err() {
         Error::Multiproof(MultiproofError::TooManyAttributes(n, max)) => {
@@ -201,7 +208,7 @@ fn test_too_many_attributes_rejected() {
 #[test]
 fn test_attribute_value_over_cap_rejected() {
     let claim = 17 * 1024 * 1024;
-    let mut bad = crafted_header(Codec::EddsaMsig, &[], 1);
+    let mut bad = crafted_header(Purpose::LogEventAuthorization, &[], 1);
     bad.append(&mut Vec::from(AttrId::Subject));
     bad.append(&mut Varuint::<usize>(claim).encode_into());
     // the claim exceeds the per-attribute cap, so no payload follows
@@ -220,7 +227,7 @@ fn test_attribute_value_over_cap_rejected() {
 #[test]
 fn test_attribute_value_insufficient_data_rejected() {
     let claim = 4 * 1024 * 1024;
-    let mut bad = crafted_header(Codec::EddsaMsig, &[], 1);
+    let mut bad = crafted_header(Purpose::LogEventAuthorization, &[], 1);
     bad.append(&mut Vec::from(AttrId::Context));
     bad.append(&mut Varuint::<usize>(claim).encode_into());
     bad.extend_from_slice(&[0x42u8; 16]);
@@ -238,23 +245,26 @@ fn test_attribute_value_insufficient_data_rejected() {
 /// size cap; the decode of the real container is rejected at the second
 /// attribute instead of finishing.
 ///
-/// The container is site-local: a protocol-role statement would hit the
-/// per-suite proof cap at build time first, and the container rule under
+/// The container is site-local: a built-in statement would hit the
+/// per-suite payload cap at build time first, and the container rule under
 /// test is the decode-size accounting of the wire itself.
 #[test]
 fn test_total_decoded_size_cap_rejected() {
     let half = vec![0xA5u8; 8 * 1024 * 1024];
     let spill = vec![0x5Au8; 8 * 1024 * 1024 + 1024];
 
-    let mp = Builder::new(Codec::Identity)
-        .with_proof_data(&half)
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("site")
-        .with_algorithm_name("total-size-cap")
-        .with_attribute(AttrId::Context, &spill)
-        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let mp = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 7),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7),
+    )
+    .with_payload(half)
+    .with_role_name("site")
+    .with_algorithm_name("total-size-cap")
+    .with_attribute(AttrId::Context, &spill)
+    .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let wire: Vec<u8> = mp.into();
 
     let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
@@ -275,30 +285,36 @@ fn test_total_decoded_size_cap_rejected() {
 /// error.
 #[test]
 fn test_non_utf8_comment_rejected() {
-    let bad = crafted_header(Codec::EddsaMsig, &[0xC3, 0x28], 0);
+    let bad = crafted_header(Purpose::LogEventAuthorization, &[0xC3, 0x28], 0);
 
     let err = Multiproof::try_from(bad.as_slice()).unwrap_err();
     assert!(matches!(err, Error::Utf8(_)), "unexpected error: {err:?}");
     assert_eq!(err.kind(), "Utf8");
 }
 
-/// The builder rejects a statement that carries no proof-data attribute
-/// and one that carries an empty one.
+/// The structurally null container is the zero placeholder of the
+/// container space: its comment, attributes, and family payload are all
+/// empty, its decode skips the statement rules, and it round trips through
+/// the wire unchanged, still null.
 #[test]
-fn test_builder_missing_and_empty_proof_data() {
-    let err = Builder::new(Codec::EddsaMsig).try_build().unwrap_err();
-    assert!(
-        matches!(err, Error::Multiproof(MultiproofError::MissingProofData)),
-        "unexpected error: {err:?}"
-    );
-    assert_eq!(err.kind(), "Multiproof");
+fn test_empty_builder_builds_the_structurally_null_container() {
+    let null_mp = Multiproof::null();
+    assert_eq!(null_mp, Multiproof::default());
 
-    let err = Builder::new(Codec::Identity)
-        .with_proof_data(&[])
-        .try_build()
-        .unwrap_err();
+    let bytes: Vec<u8> = null_mp.clone().into();
+    assert_eq!(bytes.len(), 11);
+    let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, null_mp);
+    assert!(decoded.is_null());
+
+    // a container of the same header shape with a framed payload stops
+    // being the zero place while every mandatory attribute stays absent:
+    // the decode owes the full statement rules and rejects named
+    let mut shaped_wire = crafted_header(Purpose::LogEventAuthorization, &[], 0);
+    shaped_wire.append(&mut Varbytes::new(vec![0x42u8]).encode_into());
+    let err = Multiproof::try_from(shaped_wire.as_slice()).unwrap_err();
     assert!(
-        matches!(err, Error::Multiproof(MultiproofError::MissingProofData)),
+        matches!(err, Error::Multiproof(MultiproofError::MissingAttribute(_))),
         "unexpected error: {err:?}"
     );
 }
@@ -346,8 +362,6 @@ fn test_retired_sigils_rejected() {
 /// `eddsa-msig-v1` suite, in canonical order
 fn complete_authorization_pairs() -> Vec<(u8, Vec<u8>)> {
     vec![
-        (0x00, vec![1, 2, 3]),
-        (0x01, Vec::from(Varuint(0u64))),
         (0x08, vec![0u8; 32]),
         (0x09, b"eddsa-msig-v1".to_vec()),
         (
@@ -358,23 +372,25 @@ fn complete_authorization_pairs() -> Vec<(u8, Vec<u8>)> {
 }
 
 /// a container wire over a complete authorization base plus one attribute
-/// pair of `id` and `value`
+/// pair of `id` and `value`, closed with a framed one-byte family payload
 fn wire_with_one_position_pair(id: u8, value: Vec<u8>) -> Vec<u8> {
     let mut attrs = complete_authorization_pairs();
     attrs.push((id, value));
-    let mut bytes = crafted_header(Codec::EddsaMsig, &[], attrs.len());
+    let mut bytes = crafted_header(Purpose::LogEventAuthorization, &[], attrs.len());
     for (pair_id, pair_value) in &attrs {
         bytes.push(*pair_id);
         bytes.append(&mut Varbytes::new(pair_value.clone()).encode_into());
     }
+    bytes.append(&mut Varbytes::new(vec![0x42u8]).encode_into());
     bytes
 }
 
 /// The position attribute value shapes reject closed at the statement
 /// rules: a sequence number that carries trailing bytes is the named
 /// invalid-attribute error, an overlong varuint never decodes at all and
-/// surfaces as the transparent multiutil error, and a predecessor CID
-/// value that is not a CID is the named invalid-attribute error.
+/// surfaces as the transparent multiutil error, and a predecessor link
+/// value that is not a canonical multihash is the named invalid-attribute
+/// error.
 #[test]
 fn test_position_attribute_value_shapes() {
     // a seq-no value that is a canonical varuint with a trailing byte
@@ -395,58 +411,53 @@ fn test_position_attribute_value_shapes() {
         .unwrap_err();
     assert_eq!(err.kind(), "Multiutil");
 
-    // a lipmaa value that is not a CID is the named invalid-attribute error
+    // a lipmaa value that is not a canonical multihash is the named
+    // invalid-attribute error
     let err = Multiproof::try_from(wire_with_one_position_pair(0x0E, vec![0xDE, 0xAD]).as_slice())
         .unwrap_err();
     assert!(
         matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::LipmaaCid, _))
+            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::LipmaaLink, _))
         ),
         "unexpected error: {err:?}"
     );
 }
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
-    let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
+    let mut builder = multi_hash::Builder::new(multi_codec::Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// Zero position values are canonical statement facts: a site-local
 /// container built at the log start carries the zero sequence number, the
-/// zero entry and protocol versions, and the null CID lipmaa link, every
-/// one of them in canonical one-byte wire form, and the container
-/// roundtrips through the wire unchanged.
+/// zero entry and protocol versions, and the null lipmaa link, every one
+/// of them in canonical one-byte wire form, and the container roundtrips
+/// through the wire unchanged.
 #[test]
 fn test_zero_position_values_are_canonical() {
-    let genesis = fixed_cid(b"zero position genesis entry");
-    let prev = fixed_cid(b"zero position previous entry");
-    let built = Builder::new(Codec::Identity)
-        .with_comment("zero position")
-        .with_proof_data(&[0x5Au8; 32])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("site")
-        .with_algorithm_name("zero-position-v1")
-        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
-        .with_seq_no(0)
-        .with_prev_cid(&prev)
-        .with_lipmaa_cid(&multi_cid::Cid::null())
-        .with_genesis_cid(&genesis)
-        .with_entry_version(0)
-        .with_protocol_version(0)
-        .try_build()
-        .unwrap();
+    let genesis = fixed_multihash(b"zero position genesis entry");
+    let prev = fixed_multihash(b"zero position previous entry");
+    let built = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 7),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7),
+    )
+    .with_comment("zero position")
+    .with_payload(vec![0x5Au8; 32])
+    .with_role_name("site")
+    .with_algorithm_name("zero-position-v1")
+    .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+    .with_seq_no(0)
+    .with_prev_link(&prev)
+    .with_lipmaa_link(&multi_proof::null_link())
+    .with_genesis_link(&genesis)
+    .with_entry_version(0)
+    .with_protocol_version(0)
+    .try_build()
+    .unwrap();
 
     // the zero values ride the canonical one-byte varuint form
     assert_eq!(
@@ -462,16 +473,16 @@ fn test_zero_position_values_are_canonical() {
         &Vec::from(Varuint(0u64))
     );
     assert_eq!(
-        built.attributes.get(&AttrId::LipmaaCid).unwrap(),
-        &multi_cid::Cid::null().encode_into()
+        built.attributes.get(&AttrId::LipmaaLink).unwrap(),
+        &Vec::from(&multi_proof::null_link())
     );
     assert_eq!(
-        built.attributes.get(&AttrId::GenesisCid).unwrap(),
-        &genesis.encode_into()
+        built.attributes.get(&AttrId::GenesisLink).unwrap(),
+        &Vec::from(&genesis)
     );
     assert_eq!(
-        built.attributes.get(&AttrId::PrevCid).unwrap(),
-        &prev.encode_into()
+        built.attributes.get(&AttrId::PrevLink).unwrap(),
+        &Vec::from(&prev)
     );
 
     // the wire roundtrips the canonical form of the content

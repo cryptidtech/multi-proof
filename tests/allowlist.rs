@@ -5,7 +5,7 @@
 //! against the committed script artifacts.
 
 use multi_proof::{
-    CANONICAL_AUTH_VERIFIER, CANONICAL_POP_VERIFIER, PrefixPolicy, ProofKind, ScriptDescriptor,
+    CANONICAL_AUTH_VERIFIER, CANONICAL_POP_VERIFIER, PrefixPolicy, ScriptDescriptor, ScriptKind,
     ScriptRole, ScriptSelector, canonical_script,
 };
 
@@ -29,7 +29,7 @@ fn stand_in_descriptor(tag: u8) -> ScriptDescriptor {
 fn select_with_fallback(
     selector: &dyn ScriptSelector,
     key_path: &str,
-    kind: ProofKind,
+    kind: ScriptKind,
 ) -> ScriptDescriptor {
     selector
         .select(key_path)
@@ -103,7 +103,7 @@ fn test_empty_policy_selects_nothing() {
     }
     // the fallthrough: the default descriptor serves the consult that
     // selects nothing
-    let descriptor = select_with_fallback(&policy, "ops/keys/new", ProofKind::Authorization);
+    let descriptor = select_with_fallback(&policy, "ops/keys/new", ScriptKind::Authorization);
     assert_eq!(descriptor, CANONICAL_AUTH_VERIFIER.descriptor());
 }
 
@@ -119,12 +119,12 @@ fn test_delegated_prefix_overrides_the_default() {
     let delegations = [
         (
             DELEGATED_AUTH_PREFIX,
-            ProofKind::Authorization,
+            ScriptKind::Authorization,
             stand_in_descriptor(1),
         ),
         (
             DELEGATED_POP_PREFIX,
-            ProofKind::ProofOfPossession,
+            ScriptKind::ProofOfPossession,
             stand_in_descriptor(2),
         ),
     ];
@@ -136,17 +136,17 @@ fn test_delegated_prefix_overrides_the_default() {
 
     // the fallback serves each kind its own canonical verifier
     assert_eq!(
-        select_with_fallback(&policy, "unmanaged/keys/a", ProofKind::Authorization),
+        select_with_fallback(&policy, "unmanaged/keys/a", ScriptKind::Authorization),
         CANONICAL_AUTH_VERIFIER.descriptor()
     );
     assert_eq!(
-        select_with_fallback(&policy, "unmanaged/keys/b", ProofKind::ProofOfPossession),
+        select_with_fallback(&policy, "unmanaged/keys/b", ScriptKind::ProofOfPossession),
         CANONICAL_POP_VERIFIER.descriptor()
     );
 }
 
 /// the canonical fallback of one kind
-fn canonical_default(kind: ProofKind) -> ScriptDescriptor {
+fn canonical_default(kind: ScriptKind) -> ScriptDescriptor {
     canonical_script(ScriptRole::Verifier, kind).descriptor()
 }
 
@@ -181,8 +181,8 @@ fn test_selector_dispatches_through_a_trait_object() {
 #[test]
 fn test_default_descriptors_pin_the_committed_artifacts() {
     for (kind, artifact) in [
-        (ProofKind::Authorization, &CANONICAL_AUTH_VERIFIER),
-        (ProofKind::ProofOfPossession, &CANONICAL_POP_VERIFIER),
+        (ScriptKind::Authorization, &CANONICAL_AUTH_VERIFIER),
+        (ScriptKind::ProofOfPossession, &CANONICAL_POP_VERIFIER),
     ] {
         let descriptor = canonical_default(kind);
         assert_eq!(
@@ -213,9 +213,9 @@ fn test_default_descriptors_pin_the_committed_artifacts() {
 }
 
 /// the active pin constant of the canonical verifier's bytes
-const fn active_hash_constant(kind: ProofKind) -> [u8; 32] {
+const fn active_hash_constant(kind: ScriptKind) -> [u8; 32] {
     match kind {
-        ProofKind::Authorization => multi_proof::MOVE_EVERY_ZIG_HASH,
-        ProofKind::ProofOfPossession => multi_proof::ARE_BELONG_TO_US_HASH,
+        ScriptKind::Authorization => multi_proof::MOVE_EVERY_ZIG_HASH,
+        ScriptKind::ProofOfPossession => multi_proof::ARE_BELONG_TO_US_HASH,
     }
 }

@@ -24,30 +24,19 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use multi_cid::Cid;
 use multi_codec::Codec;
 use multi_proof::freshness::{PositionContext, check_freshness, derive_freshness};
-use multi_trait::Null;
 
 mod kat_regen;
 
 /// the source file this target splices through [`regen_table`]
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kat/freshness.rs");
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the vectors need
+/// a sha2-256 multihash over fixed bytes, as the links of the vectors need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
-}
-
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
 }
 
 /// the base context of the vectors: a real genesis entry, a real
@@ -55,10 +44,10 @@ fn fixed_cid(data: &[u8]) -> Cid {
 /// host-owned values a composing log carries alongside the entry
 fn base_context() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"kat genesis entry"),
-        prev_cid: fixed_cid(b"kat previous entry"),
+        log_genesis_link: fixed_multihash(b"kat genesis entry"),
+        prev_link: fixed_multihash(b"kat previous entry"),
         seqno: 42,
-        lipmaa_cid: Cid::null(),
+        lipmaa_link: multi_proof::null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"kat-log-subject".to_vec(),
@@ -72,54 +61,54 @@ fn base_context() -> PositionContext {
 /// Each entry names the position context its digest answers: the base
 /// entry, each single-field move of the base entry over the committed and
 /// the host-owned values alike, and the genesis entry whose genesis and
-/// predecessor CIDs are both the null CID.
+/// predecessor links are both the null link.
 const KAT: [(&str, &str); 8] = [
     // KAT-REGEN-BEGIN entry
     (
         "entry",
-        "226bf6d3fc6e2b6d01ca500dc09993ca89c9f81c6da4a2fe923031bcbbdb358c",
+        "b895e9d1ff63a831b6ee7d23647b562f9991e9d50c964a4fe967a48abdfb8210",
     ),
     // KAT-REGEN-END entry
     // KAT-REGEN-BEGIN entry-seqno-moved
     (
         "entry-seqno-moved",
-        "f4b5ae3f071166959437afca38e57b3f9e465eab02a49980203ee832528a5037",
+        "3fdeb9b1ed06d9b3fa73c2ee0046c337ef04499b88b3e58f53feebf07716026a",
     ),
     // KAT-REGEN-END entry-seqno-moved
     // KAT-REGEN-BEGIN entry-predecessor-moved
     (
         "entry-predecessor-moved",
-        "f1f6394f68068c8d5b1c6172a2459769df1a56fbe98d3c46ee137d017833f751",
+        "03a710af3f52f59145eac3ee6ad013915f97891ce45678ca97e77364d2b24437",
     ),
     // KAT-REGEN-END entry-predecessor-moved
     // KAT-REGEN-BEGIN entry-lipmaa-linked
     (
         "entry-lipmaa-linked",
-        "24536d24a373abf4e0514fa78e3a8385bf15d2d3ecebc6ba825166b289034af8",
+        "49c527b8bbaf035c3f29a088a519181061d6944b069dde9733ebdcbf12c8a042",
     ),
     // KAT-REGEN-END entry-lipmaa-linked
     // KAT-REGEN-BEGIN entry-subject-moved
     (
         "entry-subject-moved",
-        "dd46a943756006faa110c5e6115e9b62b2eeea0b94a4190ab1f3e9c48d4d768f",
+        "bc79d6dea63e3a594fa169b33a8c7bebca65c3d63cb8d4a87c5da75746f11aba",
     ),
     // KAT-REGEN-END entry-subject-moved
     // KAT-REGEN-BEGIN genesis-entry
     (
         "genesis-entry",
-        "ba7d9e890210c5cc4741b805d289a38e0733de806035af7650d7b05587476f79",
+        "09842fb057cd84923f0ccb47a0ed14fab4e660acd7107029d942fa4e9c51a83b",
     ),
     // KAT-REGEN-END genesis-entry
     // KAT-REGEN-BEGIN entry-vlad-moved
     (
         "entry-vlad-moved",
-        "d0d0c329ec3263bc771820f867912d0b0ca7f5733cca081c1544318ffc5288d2",
+        "1d25b871b96a42b55f0784409310d06e2d9e6a929e968bd6e89d6fb122c5f389",
     ),
     // KAT-REGEN-END entry-vlad-moved
     // KAT-REGEN-BEGIN entry-content-moved
     (
         "entry-content-moved",
-        "79bccd4c87a0f15cf4f5cdf866c2ebce72d9568ba386caf8a55721b2ea0fabdc",
+        "351b04a39c06174f077c120ecd2cb249a8d72c2ebc83c3e56c3e2011f9e4bc62",
     ),
     // KAT-REGEN-END entry-content-moved
 ];
@@ -139,19 +128,19 @@ fn kat_contexts() -> Vec<PositionContext> {
             ..base_context()
         },
         PositionContext {
-            prev_cid: fixed_cid(b"other previous entry"),
+            prev_link: fixed_multihash(b"other previous entry"),
             ..base_context()
         },
         PositionContext {
-            lipmaa_cid: fixed_cid(b"kat lipmaa link"),
+            lipmaa_link: fixed_multihash(b"kat lipmaa link"),
             ..base_context()
         },
         entry_subject_moved,
         PositionContext {
-            log_genesis_cid: Cid::null(),
-            prev_cid: Cid::null(),
+            log_genesis_link: multi_proof::null_link(),
+            prev_link: multi_proof::null_link(),
             seqno: 1,
-            lipmaa_cid: Cid::null(),
+            lipmaa_link: multi_proof::null_link(),
             entry_version: 1,
             protocol_version: 1,
             subject: b"kat-log-subject".to_vec(),
@@ -225,14 +214,17 @@ fn test_statement_binds_the_committed_freshness() {
     kat_regen::maybe_regen(regen_table);
     let ctx = base_context();
     let digest = ctx.derive_freshness().unwrap();
-    let mp = multi_proof::Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 32])
-        .with_proof_role(0)
-        .with_freshness(&digest)
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let mp = multi_proof::Builder::new(
+        multi_proof::Role::Prover,
+        multi_proof::Family::SignedChallenge,
+        multi_proof::Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 32])
+    .with_freshness(&digest)
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     check_freshness(&mp, &ctx).unwrap();
 
     // the genesis-entry digest answers a different position, so the
@@ -243,14 +235,17 @@ fn test_statement_binds_the_committed_freshness() {
         .collect::<Vec<u8>>()
         .try_into()
         .unwrap();
-    let mp_wrong = multi_proof::Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 32])
-        .with_proof_role(0)
-        .with_freshness(&genesis)
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let mp_wrong = multi_proof::Builder::new(
+        multi_proof::Role::Prover,
+        multi_proof::Family::SignedChallenge,
+        multi_proof::Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 32])
+    .with_freshness(&genesis)
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let err = check_freshness(&mp_wrong, &ctx).unwrap_err();
     assert!(matches!(
         err,

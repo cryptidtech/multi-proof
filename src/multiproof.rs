@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+use crate::role::{Family, Purpose, Role};
 use crate::{AttrId, Error, error::MultiproofError};
 use multi_base::Base;
 use multi_codec::Codec;
@@ -9,10 +10,11 @@ use std::{collections::BTreeMap, fmt};
 /// the multicodec sigil of the multiproof evidence container
 ///
 /// The evidence container is the self-describing statement object: it
-/// carries the ordered attribute table, the proof payload, the kind
-/// identifier (the proof-role attribute), and the position attributes the
-/// freshness derivation binds. The retired statement sigil `0xd01330`
-/// rejects at decode with [`MultiproofError::RemovedSigil`].
+/// carries the container header — the role, the family, and the purpose —
+/// the ordered attribute table, and the framed family payload. The
+/// retired statement sigil `0xd01330`, the retired relay sigil `0xd01331`,
+/// and the retired script container sigils `0xd04000` and `0xd04002`
+/// reject at decode with [`MultiproofError::RemovedSigil`].
 pub const SIGIL: Codec = Codec::MultiproofEvidence;
 
 /// the raw varuint values of the retired container sigils
@@ -21,6 +23,15 @@ pub const SIGIL: Codec = Codec::MultiproofEvidence;
 /// decoder can no longer name them; their varint bytes map to
 /// [`MultiproofError::RemovedSigil`] instead of an unknown-code error.
 const REMOVED_SIGILS: [u64; 2] = [0xd0_1330, 0xd0_1331];
+
+/// the raw varuint values of the script container sigils the program
+/// container redesign retired
+///
+/// The evidence decoder reports them as
+/// [`MultiproofError::RemovedSigil`] like the retired statement and relay
+/// sigils; the script container decoder of the component module keeps its
+/// own sigil check until its removal.
+const REMOVED_SCRIPT_SIGILS: [u64; 2] = [0xd0_4000, 0xd0_4002];
 
 /// decode the container sigil that opens the wire bytes
 ///
@@ -46,52 +57,55 @@ pub(crate) fn decode_container_sigil(bytes: &[u8]) -> Result<(Codec, &[u8]), Err
     })
 }
 
-/// the evidence kind the proof-role attribute carries
+/// decode the evidence sigil that opens a multiproof container
 ///
-/// The evidence container self-describes its kind through the proof-role
-/// attribute (id 0x01): raw id 0 is authorization and raw id 1 is
-/// proof-of-possession, keeping the current meaning of the two raw ids. The
-/// uniform verification pipeline and every script export dispatch on the
-/// kind; a site-local role or any other raw id has no kind, and every
-/// kind-consuming surface rejects it with [`MultiproofError::UnknownKind`].
-#[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
-pub enum ProofKind {
-    /// the authorization kind (raw id 0)
-    Authorization,
-    /// the proof-of-possession kind (raw id 1)
-    ProofOfPossession,
-}
-
-impl ProofKind {
-    /// the raw id the proof-role attribute carries
-    #[must_use]
-    pub const fn id(&self) -> u64 {
-        match self {
-            Self::Authorization => 0,
-            Self::ProofOfPossession => 1,
+/// The first wire step of the container decoder. The retired script
+/// container sigils reject as removed sigils the same way the retired
+/// statement and relay sigils do; every other value that is not the
+/// evidence sigil — a removed sigil of another container, an unparseable
+/// varint, or an unknown code — rejects as [`MultiproofError::MissingSigil`],
+/// because an input whose first varuint is not a sigil the implementation
+/// knows encodes no object.
+///
+/// # Errors
+///
+/// Returns [`MultiproofError::RemovedSigil`] for the retired container
+/// sigils, and [`MultiproofError::MissingSigil`] for every other leading
+/// varuint.
+fn decode_evidence_sigil(bytes: &[u8]) -> Result<(Codec, &[u8]), Error> {
+    if let Ok((raw, _)) = Varuint::<u64>::try_decode_from(bytes) {
+        let inner = raw.to_inner();
+        if REMOVED_SIGILS.contains(&inner) || REMOVED_SCRIPT_SIGILS.contains(&inner) {
+            return Err(MultiproofError::RemovedSigil(inner).into());
         }
     }
-
-    /// the proof role the kind rides as
-    ///
-    /// Raw id 0 is the authorization role and raw id 1 is the
-    /// key-publication role, the statement role that publishes a key by
-    /// proving possession of it.
-    #[must_use]
-    pub const fn role(&self) -> crate::ProofRole {
-        match self {
-            Self::Authorization => crate::ProofRole::Authorization,
-            Self::ProofOfPossession => crate::ProofRole::KeyPublication,
-        }
-    }
+    Codec::try_decode_from(bytes)
+        .map_err(|_| MultiproofError::MissingSigil.into())
+        .and_then(|(sigil, rest)| {
+            if sigil == SIGIL {
+                Ok((sigil, rest))
+            } else {
+                Err(MultiproofError::MissingSigil.into())
+            }
+        })
 }
+
+/// the container version that separates this container form from every
+/// earlier one
+///
+/// The container version is not a codec row: it is the internal layout tag
+/// the header carries behind the evidence sigil. A container whose version
+/// field is another value rejects at decode with
+/// [`MultiproofError::UnknownContainerVersion`], which is what makes the
+/// retired 0.3.0 byte form reject at decode.
+pub const CONTAINER_VERSION: u64 = 64;
 
 /// Maximum number of attributes a single decoded [`Multiproof`] will accept.
 ///
-/// Every legitimate multiproof carries at most a handful of attributes (proof
-/// payload, role, key material, …). The 256 ceiling comfortably covers every
-/// codec this crate emits while bounding the work a crafted input can force
-/// the decoder to perform (mitigates CWE-400).
+/// Every legitimate multiproof carries at most a handful of attributes (key
+/// material, position values, …). The 256 ceiling comfortably covers every
+/// statement this crate emits while bounding the work a crafted input can
+/// force the decoder to perform (mitigates CWE-400).
 pub const MAX_ATTRIBUTES: usize = 256;
 
 /// Maximum total decoded size (in bytes) a single [`Multiproof`] will accept
@@ -99,9 +113,10 @@ pub const MAX_ATTRIBUTES: usize = 256;
 ///
 /// The 16 MiB ceiling comfortably exceeds every legitimate multiproof payload
 /// in this stack while bounding the worst-case allocation an attacker can
-/// trigger with a crafted length prefix. Each `Varbytes` attribute payload is
-/// also individually capped by `multi_util::varbytes::DEFAULT_MAX` via the
-/// `Varbytes::try_decode_from` path. Mitigates CWE-400.
+/// trigger with a crafted length prefix. Each `Varbytes` attribute payload and
+/// the family payload are also individually capped by
+/// `multi_util::varbytes::DEFAULT_MAX` via the `Varbytes::try_decode_from`
+/// path. Mitigates CWE-400.
 pub const MAX_DECODED_SIZE: usize = 16 * 1024 * 1024;
 
 /// A base encoded Multiproof structure
@@ -110,25 +125,143 @@ pub type EncodedMultiproof = BaseEncoded<Multiproof>;
 /// The Multiproof attributes type
 pub type Attributes = BTreeMap<AttrId, Vec<u8>>;
 
-/// The main evidence structure: a proof-system codec, a comment, and the
-/// attributes carrying the proof's facts.
+/// The main evidence structure: the role, family, and purpose header, a
+/// comment, the attributes carrying the statement's facts, and the framed
+/// family payload.
 ///
-/// The codec names the proof system that produced the proof payload (the
-/// `proof-data` attribute); the sigil codec on the wire is always
-/// [`SIGIL`] ([`Codec::MultiproofEvidence`]). Attributes sort canonically
-/// by [`AttrId`], so the encoding is a canonical form of the content. The
-/// container carries public evidence only — no secret material ever enters
-/// a `Multiproof` — so equality is the derived structural comparison and no
-/// constant-time equality exists. The kind identifier of the evidence is
-/// the proof-role attribute, read by [`Multiproof::kind`].
+/// The header names the side the container is for, the proof family the
+/// payload dispatches on, and the authorization semantics the pipeline and
+/// the allowlists dispatch on. The proof-system codec is not a header
+/// field: a statement of a built-in family resolves its proof system
+/// through the `scheme-suite` attribute, and a statement of a site-local
+/// family carries no built-in proof-system codec at all. Attributes sort
+/// canonically by [`AttrId`], so the encoding is a canonical form of the
+/// content. The container carries public evidence only — no secret
+/// material ever enters a `Multiproof` — so equality is the derived
+/// structural comparison and no constant-time equality exists.
+///
+/// A prover container's family payload carries the proof material; a
+/// verifier container's family payload carries the challenge program the
+/// executor runs and the family policy material. The role of a container
+/// is a wire property of the container, not a statement attribute.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct Multiproof {
-    /// proof-system codec
-    pub(crate) codec: Codec,
+    /// the side of the proof the container is for
+    pub(crate) role: Role,
+    /// the proof family the container dispatches on
+    pub(crate) family: Family,
+    /// the authorization semantics the container carries
+    pub(crate) purpose: Purpose,
     /// the comment for the proof
     pub comment: String,
-    /// proof attributes, sorted by id
+    /// statement attributes, sorted by id
     pub attributes: Attributes,
+    /// the framed family payload: the proof material of a prover
+    /// container, the challenge program and family policy material of a
+    /// verifier container
+    pub(crate) payload: Vec<u8>,
+}
+
+impl Multiproof {
+    /// the role of the container
+    #[must_use]
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+
+    /// the proof family the container dispatches on
+    #[must_use]
+    pub const fn family(&self) -> Family {
+        self.family
+    }
+
+    /// the authorization semantics the container carries
+    #[must_use]
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    /// the framed family payload
+    ///
+    /// The proof material of a prover container, or the challenge program
+    /// and family policy material of a verifier container.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// the multicodec of the statement's proof-system codec
+    ///
+    /// A built-in family resolves the codec through the suite the
+    /// `scheme-suite` attribute names; a site-local family carries
+    /// [`Codec::Identity`], the open dispatch code the site-local view
+    /// factories key on. The codec names how the family payload verifies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MultiproofError::MissingAttribute`] when the container
+    /// carries no scheme-suite attribute, and
+    /// [`MultiproofError::UnsupportedSuite`] when the attribute names no
+    /// registered suite or a suite whose proof gate has not passed.
+    pub fn proof_codec(&self) -> Result<Codec, Error> {
+        if self.family.is_site_local() {
+            return Ok(Codec::Identity);
+        }
+        let suite_value = self
+            .attributes
+            .get(&AttrId::SchemeSuite)
+            .ok_or(MultiproofError::MissingAttribute(AttrId::SchemeSuite))?;
+        let suite = String::from_utf8(suite_value.clone())?;
+        let row = crate::registry::suite_for_name(&suite)
+            .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.clone()))?;
+        row.proof_codec
+            .ok_or_else(|| MultiproofError::UnsupportedSuite(suite).into())
+    }
+
+    /// replace the family payload and revalidate the full rule set
+    ///
+    /// The completion step of the prover flow: the prover builds the
+    /// placeholder statement, derives its challenge over the proof-free
+    /// framing, produces the proof material, and completes the statement
+    /// — and a completed statement is valid by construction, because the
+    /// completion revalidates the full rule set against the new payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns every statement-rule error [`Multiproof::validate_statement`]
+    /// reports, including the per-suite proof cap the completed payload
+    /// must fit.
+    pub fn set_payload(&mut self, payload: Vec<u8>) -> Result<(), Error> {
+        self.payload = payload;
+        self.validate_statement()
+    }
+
+    /// validate the statement rules of this container
+    ///
+    /// Every non-null evidence container must satisfy the cross-attribute
+    /// statement rules: the mandatory attributes of the container's purpose
+    /// and family, the role-name and algorithm-name rules of the family,
+    /// the sponge mode of the statement, and for a built-in family the
+    /// registry pairing of the scheme suite with the family and purpose
+    /// plus the per-suite proof cap of the family payload. Decode and the
+    /// builder enforce the same rules, so a `Multiproof` obtained from
+    /// either path is already valid; this method exists for containers
+    /// handed over from other sources and for verifiers that (re)validate
+    /// before trusting.
+    ///
+    /// The structurally null container is the zero placeholder, not a
+    /// statement: decoding exempts it from the rules, because the zero
+    /// value round-trips the wire.
+    ///
+    /// # Errors
+    ///
+    /// Returns every statement-rule error as a named variant, or as its
+    /// transparent sibling error when the rule is about a byte value the
+    /// rule checks (UTF-8 role names, codec and varuint encodings, and any
+    /// `Multikey` payload the public-key attribute carries).
+    pub fn validate_statement(&self) -> Result<(), Error> {
+        crate::role::validate_statement(self)
+    }
 }
 
 impl CodecInfo for Multiproof {
@@ -137,9 +270,14 @@ impl CodecInfo for Multiproof {
         SIGIL
     }
 
-    /// Returns the proof-system codec for the Multiproof
+    /// Returns the multicodec of the statement's proof-system codec
+    ///
+    /// The proof-system codec resolves through the scheme-suite attribute;
+    /// the fallible resolution lives in [`Multiproof::proof_codec`], this
+    /// trait method reports [`Codec::Identity`] for a statement that
+    /// carries no resolvable suite.
     fn codec(&self) -> Codec {
-        self.codec
+        self.proof_codec().unwrap_or(Codec::Identity)
     }
 }
 
@@ -155,62 +293,36 @@ impl EncodingInfo for Multiproof {
     }
 }
 
-impl Multiproof {
-    /// validate the statement rules of this container
+impl fmt::Debug for Multiproof {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "{:?} - role {} - family {} - purpose {} - Attributes: {} - payload {} octets",
+            SIGIL,
+            self.role,
+            self.family,
+            self.purpose,
+            self.attributes.len(),
+            self.payload.len()
+        )
+    }
+}
+
+impl Null for Multiproof {
+    /// returns the null multiproof
     ///
-    /// Every non-null evidence container must satisfy the cross-attribute
-    /// statement rules: a known proof role with consistent role naming, a
-    /// non-empty proof payload, the mandatory attributes of the statement's
-    /// role and proof-system codec, and a public-key attribute that decodes
-    /// as a `Multikey` matching the key-algorithm attribute. Decode and the
-    /// builder enforce the same rules, so a `Multiproof` obtained from
-    /// either path is already valid; this method exists for containers
-    /// handed over from other sources and for verifiers that (re)validate
-    /// before trusting.
-    ///
-    /// The structurally null container is the zero placeholder, not a
-    /// statement: validating it reports the missing proof payload. Decode
-    /// exempts it instead, because the zero value round-trips the wire.
-    ///
-    /// # Errors
-    ///
-    /// Returns every statement-rule error as a named variant, or as its
-    /// transparent sibling error when the rule is about a byte value the
-    /// rule checks (UTF-8 role names, codec and varuint encodings, and any
-    /// `Multikey` payload the public-key attribute carries).
-    pub fn validate_statement(&self) -> Result<(), Error> {
-        crate::role::validate_statement(self)
+    /// The null value is the container with the evidence sigil, the
+    /// container version, the verifier role, the signed-challenge family,
+    /// the log-event-authorization purpose, an empty comment, zero
+    /// attributes, and an empty family payload — its canonical encoding is
+    /// the eleven octets `81 80 c1 06 40 00 00 00 00 00 00`.
+    fn null() -> Self {
+        Self::default()
     }
 
-    /// the evidence kind this container carries
-    ///
-    /// The kind identifier is the proof-role attribute (id 0x01): raw id 0
-    /// is [`ProofKind::Authorization`] and raw id 1 is
-    /// [`ProofKind::ProofOfPossession`]. The value must ride as a canonical
-    /// varuint, since no alternative encoding decodes into a kind its bytes
-    /// do not say.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MultiproofError::MissingAttribute`] when the container
-    /// carries no proof-role attribute, and
-    /// [`MultiproofError::UnknownKind`] when the attribute value is
-    /// neither kind — a site-local role included.
-    pub fn kind(&self) -> Result<ProofKind, Error> {
-        let value = self
-            .attributes
-            .get(&AttrId::ProofRole)
-            .ok_or(MultiproofError::MissingAttribute(AttrId::ProofRole))?;
-        let raw = crate::role::canonical_varuint::<u64>(
-            value,
-            AttrId::ProofRole,
-            "not a canonical varuint",
-        )?;
-        match raw.to_inner() {
-            0 => Ok(ProofKind::Authorization),
-            1 => Ok(ProofKind::ProofOfPossession),
-            other => Err(MultiproofError::UnknownKind(other).into()),
-        }
+    /// returns whether this multiproof is null
+    fn is_null(&self) -> bool {
+        *self == Self::null()
     }
 }
 
@@ -219,8 +331,12 @@ impl From<Multiproof> for Vec<u8> {
         let mut v = Self::default();
         // add in the sigil
         v.append(&mut SIGIL.into());
-        // add in the proof-system codec
-        v.append(&mut mp.codec.into());
+        // add in the container version
+        v.append(&mut Vec::from(Varuint(CONTAINER_VERSION)));
+        // add in the role, family, and purpose of the header
+        v.append(&mut Vec::from(Varuint(mp.role.id())));
+        v.append(&mut Vec::from(Varuint(mp.family.id())));
+        v.append(&mut Varuint(mp.purpose.id()).into());
         // add in the comment
         v.append(&mut Varbytes::new(mp.comment.as_bytes().to_vec()).into());
         // add in the number of attributes
@@ -230,6 +346,8 @@ impl From<Multiproof> for Vec<u8> {
             v.append(&mut (*id).into());
             v.append(&mut Varbytes::new(attr.clone()).into());
         });
+        // add in the framed family payload
+        v.append(&mut Varbytes::new(mp.payload.clone()).into());
         v
     }
 }
@@ -260,13 +378,22 @@ impl TryDecodeFrom<'_> for Multiproof {
         // Track total consumed bytes to enforce MAX_DECODED_SIZE (CWE-400).
         let start_len = bytes.len();
 
-        // decode the sigil; a retired sigil varint reports its removal
-        let (sigil, ptr) = decode_container_sigil(bytes)?;
-        if sigil != SIGIL {
-            return Err(MultiproofError::MissingSigil.into());
+        // decode the sigil; a retired container sigil reports its removal,
+        // and every other non-evidence leading varuint is a missing sigil
+        let (_, ptr) = decode_evidence_sigil(bytes)?;
+        // decode the container version: the layout tag of this container form
+        let (version, ptr) = Varuint::<u64>::try_decode_from(ptr)?;
+        let inner = version.to_inner();
+        if inner != CONTAINER_VERSION {
+            return Err(MultiproofError::UnknownContainerVersion(inner).into());
         }
-        // decode the proof-system codec
-        let (codec, ptr) = Codec::try_decode_from(ptr)?;
+        // decode the role, family, and purpose of the header
+        let (role, ptr) = Varuint::<u64>::try_decode_from(ptr)?;
+        let role = Role::try_from_varuint(role)?;
+        let (family, ptr) = Varuint::<u64>::try_decode_from(ptr)?;
+        let family = Family::try_from_varuint(family)?;
+        let (purpose, ptr) = Varuint::<u64>::try_decode_from(ptr)?;
+        let purpose = Purpose::try_from_varuint(purpose)?;
         // decode the comment
         let (comment, ptr) = Varbytes::try_decode_from(ptr)?;
         let comment = String::from_utf8(comment.to_inner())?;
@@ -302,340 +429,149 @@ impl TryDecodeFrom<'_> for Multiproof {
             }
             p = ptr;
         }
+        // decode the framed family payload
+        let (payload, ptr) = Varbytes::try_decode_from(p)?;
+        if start_len - ptr.len() > MAX_DECODED_SIZE {
+            return Err(MultiproofError::InputTooLarge {
+                claimed: start_len - ptr.len(),
+                max: MAX_DECODED_SIZE,
+            }
+            .into());
+        }
         let decoded = Self {
-            codec,
+            role,
+            family,
+            purpose,
             comment,
             attributes,
+            payload: payload.to_inner(),
         };
         // the structurally null container is the zero placeholder and not a
         // statement; everything else must satisfy the statement rules
         if !decoded.is_null() {
             crate::role::validate_statement(&decoded)?;
         }
-        Ok((decoded, p))
-    }
-}
-
-impl Null for Multiproof {
-    /// returns the null multiproof
-    fn null() -> Self {
-        Self::default()
-    }
-
-    /// returns whether this multiproof is null
-    fn is_null(&self) -> bool {
-        *self == Self::null()
-    }
-}
-
-impl fmt::Debug for Multiproof {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "{:?} - {:?} - Attributes: {}",
-            SIGIL,
-            self.codec(),
-            self.attributes.len()
-        )
+        Ok((decoded, ptr))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Builder;
     use multi_sponge::SpongeMode;
-    use multi_trait::EncodeInto;
 
-    #[test]
-    fn test_default_is_null() {
-        let mp1 = Multiproof::null();
-        assert!(mp1.is_null());
-        assert_eq!(mp1, Multiproof::default());
-        let mp2 = Multiproof::null();
-        assert_eq!(mp1, mp2);
+    /// a prover statement in the ml-dsa-65 suite, the shape of the spec's
+    /// signature authorization example
+    fn sample() -> Multiproof {
+        crate::Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_subject(b"kat-subject")
+        .with_freshness(&[0x42u8; 32])
+        .with_scheme_suite("ml-dsa-65-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .with_payload(vec![0u8; 1])
+        .try_build()
+        .unwrap()
     }
 
     #[test]
-    fn test_debug() {
-        let b = format!("{:?}", Multiproof::default());
-        assert!(b.contains("multiproof"));
+    fn test_null_roundtrip() {
+        let null = Multiproof::null();
+        assert!(null.is_null());
+        let bytes = Vec::from(null.clone());
+        // the canonical encoding of the null value is the eleven documented
+        // octets
+        assert_eq!(
+            bytes,
+            vec![
+                0x81u8, 0x80, 0xc1, 0x06, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+            ]
+        );
+        let (decoded, rest) = Multiproof::try_decode_from(&bytes).unwrap();
+        assert_eq!(rest, []);
+        assert!(decoded.is_null());
     }
 
     #[test]
-    fn test_codec_info() {
-        assert_eq!(Multiproof::preferred_codec(), SIGIL);
-        assert_eq!(SIGIL, Codec::MultiproofEvidence);
-        assert_eq!(SIGIL.code(), 0xd0_4001);
-        let mp = Multiproof::default();
-        assert_eq!(mp.codec(), Codec::Identity);
+    fn test_header_roundtrip() {
+        let mp = sample();
+        let bytes = Vec::from(mp.clone());
+        let (decoded, rest) = Multiproof::try_decode_from(&bytes).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(decoded, mp);
+        assert_eq!(decoded.role(), Role::Prover);
+        assert_eq!(decoded.family(), Family::SignedChallenge);
+        assert_eq!(decoded.purpose(), Purpose::LogEventAuthorization);
+        assert_eq!(decoded.payload(), &[0u8; 1]);
     }
 
     #[test]
-    fn test_empty_encoding() {
-        // null multiproof: sigil varint, identity codec, empty comment, 0 attributes
-        let bytes: Vec<u8> = Multiproof::default().into();
-        let (mp, rest) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
-        assert!(mp.is_null());
-        let empty: &[u8] = &[];
-        assert_eq!(rest, empty);
-
-        // a complete authorization statement: the last attribute on the wire
-        // is the transcript mode, and the canonical form re-decodes to the
-        // built container
-        let built = Builder::new(Codec::EddsaMsig)
-            .with_comment("hello")
-            .with_proof_data(&[1u8; 32])
-            .with_proof_role(0)
-            .with_freshness(&[1u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
-        let bytes: Vec<u8> = built.clone().into();
-        let (mp, rest) = Multiproof::try_decode_from(bytes.as_slice()).unwrap();
-        assert!(!mp.is_null());
-        assert_eq!(mp, built);
-        let empty: &[u8] = &[];
-        assert_eq!(rest, empty);
-    }
-
-    /// a fixed CID over a sha2-256 multihash of the given bytes
-    fn test_cid(data: &[u8]) -> multi_cid::Cid {
-        let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
-        builder.update(data);
-        let hash = builder.try_build().unwrap();
-        multi_cid::cid::Builder::new(Codec::Cidv1)
-            .with_target_codec(Codec::MultiproofEvidence)
-            .with_hash(&hash)
-            .try_build()
-            .unwrap()
-    }
-
-    /// a bare container with only a proof-role attribute value
-    fn container_with_proof_role(role: u64) -> Multiproof {
-        Multiproof {
-            codec: Codec::Identity,
-            comment: String::new(),
-            attributes: BTreeMap::from([(AttrId::ProofRole, Vec::from(Varuint(role)))]),
-        }
-    }
-
-    #[test]
-    fn test_kind_reads_the_evidence_kind() {
-        // raw id 0 is the authorization kind, raw id 1 the
-        // proof-of-possession kind
-        let auth = container_with_proof_role(0);
-        assert_eq!(auth.kind().unwrap(), ProofKind::Authorization);
-        let pop = container_with_proof_role(1);
-        assert_eq!(pop.kind().unwrap(), ProofKind::ProofOfPossession);
-        assert_eq!(ProofKind::Authorization.id(), 0);
-        assert_eq!(ProofKind::Authorization.role().id(), 0);
-        assert_eq!(ProofKind::ProofOfPossession.role().id(), 1);
-
-        // the kind rides the proof-role attribute as a canonical varuint, so
-        // a non-canonical value reports the value error, not a kind
-        let mut sloppy = container_with_proof_role(0);
-        sloppy.attributes.insert(AttrId::ProofRole, vec![0, 0]);
-        let err = sloppy.kind().unwrap_err();
-        assert!(matches!(
-            err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofRole, _))
-        ));
-
-        // any other role value has no kind, a site-local role included
-        for raw in [
-            2u64,
-            4,
-            crate::ROLE_SITE_LOCAL_BASE,
-            crate::ROLE_SITE_LOCAL_BASE + 7,
-        ] {
-            let err = container_with_proof_role(raw).kind().unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    Error::Multiproof(MultiproofError::UnknownKind(got)) if got == raw
-                ),
-                "unexpected error for {raw}: {err:?}"
-            );
-        }
-
-        // a container without the proof-role attribute reports the absence
-        let err = Multiproof::null().kind().unwrap_err();
-        assert!(matches!(
-            err,
-            Error::Multiproof(MultiproofError::MissingAttribute(AttrId::ProofRole))
-        ));
-    }
-
-    #[test]
-    fn test_removed_sigils_report_their_removal() {
-        // the varint bytes of the retired statement and relay sigils map to
-        // the named removal error, not to an unknown-code error
-        for raw in [0xd0_1330u64, 0xd0_1331] {
-            let mut wire = Vec::from(Varuint(raw));
-            wire.extend_from_slice(&[0x01, 0x02]);
-            let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+    fn test_retired_sigils_reject_as_removed() {
+        for raw in [0xd0_1330u64, 0xd0_1331, 0xd0_4000, 0xd0_4002] {
+            let mut bytes = Vec::from(Varuint(raw));
+            bytes.extend_from_slice(&[0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            let err = Multiproof::try_decode_from(&bytes).unwrap_err();
             assert!(
                 matches!(
                     err,
                     Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
                 ),
-                "unexpected error for {raw:x}: {err:?}"
+                "sigil 0x{raw:x} reports as removed"
             );
-            assert_eq!(err.kind(), "Multiproof");
         }
-
-        // an unknown code that is not a retired sigil keeps the transparent
-        // multicodec error
-        let mut wire = Vec::from(Varuint(0xff00_ff00u64));
-        wire.extend_from_slice(&[0x01, 0x02]);
-        let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
-        assert!(
-            !matches!(err, Error::Multiproof(MultiproofError::RemovedSigil(_))),
-            "unexpected removal error: {err:?}"
-        );
     }
 
     #[test]
-    fn test_position_attributes_round_trip_and_order() {
-        let genesis_cid = test_cid(b"test genesis entry");
-        let prev_cid = test_cid(b"test previous entry");
-        let lipmaa_cid = multi_cid::Cid::null();
-        let mp = Builder::new(Codec::Identity)
-            .with_proof_data(&[1u8; 8])
-            .with_proof_role(0)
-            .with_freshness(&[2u8; 32])
-            .with_algorithm_name("test")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .with_seq_no(42)
-            .with_prev_cid(&prev_cid)
-            .with_lipmaa_cid(&lipmaa_cid)
-            .with_genesis_cid(&genesis_cid)
-            .with_entry_version(1)
-            .with_protocol_version(2)
-            .try_build()
-            .unwrap();
-
-        // the position attributes sort after every statement fact and in
-        // ascending id order, so the attribute table serializes canonically
-        let ids: Vec<u8> = mp.attributes.keys().map(AttrId::code).collect();
-        let mut sorted = ids.clone();
-        sorted.sort_unstable();
-        assert_eq!(ids, sorted);
-        assert_eq!(*ids.last().unwrap(), AttrId::ProtocolVersion.code());
-
-        // the wire round-trips the canonical encodings of the typed helpers
-        let bytes: Vec<u8> = mp.clone().into();
-        let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
-        assert_eq!(decoded, mp);
-        assert_eq!(
-            decoded.attributes.get(&AttrId::SeqNo).unwrap(),
-            &Vec::from(Varuint(42u64))
-        );
-        assert_eq!(
-            decoded.attributes.get(&AttrId::PrevCid).unwrap(),
-            &prev_cid.encode_into()
-        );
-        assert_eq!(
-            decoded.attributes.get(&AttrId::LipmaaCid).unwrap(),
-            &lipmaa_cid.encode_into()
-        );
-        assert_eq!(
-            decoded.attributes.get(&AttrId::GenesisCid).unwrap(),
-            &genesis_cid.encode_into()
-        );
-        assert_eq!(
-            decoded.attributes.get(&AttrId::EntryVersion).unwrap(),
-            &Vec::from(Varuint(1u64))
-        );
-        assert_eq!(
-            decoded.attributes.get(&AttrId::ProtocolVersion).unwrap(),
-            &Vec::from(Varuint(2u64))
-        );
-    }
-
-    /// craft raw container wire: the evidence sigil, an `Identity` codec to
-    /// stay registry-free, an empty comment, and the attribute pairs
-    fn wire(attrs: &[(u8, Vec<u8>)]) -> Vec<u8> {
-        use multi_trait::EncodeInto;
-        let mut v: Vec<u8> = Vec::new();
-        v.append(&mut Vec::from(SIGIL));
-        v.append(&mut Vec::from(Codec::Identity));
-        v.append(&mut Varbytes::new(Vec::new()).encode_into());
-        v.append(&mut Vec::from(Varuint(attrs.len())));
-        for (id, value) in attrs {
-            v.push(*id);
-            v.append(&mut Varbytes::new(value.clone()).encode_into());
-        }
-        v
-    }
-
-    /// the shared valid prefix of the rejection fixtures: proof payload,
-    /// proof role 0, freshness, algorithm name, transcript mode
-    fn rejection_fixture(extra: &[(u8, Vec<u8>)]) -> Vec<u8> {
-        let mut attrs: Vec<(u8, Vec<u8>)> = vec![
-            (0x00, vec![1, 2, 3]),
-            (0x01, Vec::from(Varuint(0u64))),
-            (0x08, vec![0u8; 32]),
-            (0x0A, b"test".to_vec()),
-        ];
-        attrs.extend_from_slice(extra);
-        attrs.push((0x0B, Vec::from(Varuint(SpongeMode::ACTIVE.as_u8()))));
-        wire(&attrs)
+    fn test_unknown_leading_varuint_rejects_as_missing_sigil() {
+        // a leading varuint no codec names and no retired sigil carries
+        let bytes = vec![0xfau8, 0xf9, 0xf8, 0xf7, 0x00];
+        let err = Multiproof::try_decode_from(&bytes).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::MissingSigil)
+        ));
     }
 
     #[test]
-    fn test_invalid_position_values_rejected() {
-        // a seq-no value that is not a canonical, complete varuint
-        let err =
-            Multiproof::try_from(rejection_fixture([(0x0C, vec![1, 2])].as_slice()).as_slice())
-                .unwrap_err();
+    fn test_unknown_version_rejects() {
+        let mut bytes = Vec::from(SIGIL);
+        bytes.push(65); // not the container version
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        let err = Multiproof::try_decode_from(&bytes).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::SeqNo, _))
-        ),);
-        assert_eq!(err.kind(), "Multiproof");
-
-        // an entry-version value that decodes with trailing bytes behind
-        // the canonical varuint
-        let err = Multiproof::try_from(
-            rejection_fixture([(0x10, vec![0xff, 0x01, 0x00])].as_slice()).as_slice(),
-        )
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::EntryVersion, _))
+            Error::Multiproof(MultiproofError::UnknownContainerVersion(65))
         ));
+    }
 
-        // a non-minimal varuint does not decode at all and surfaces as the
-        // transparent multiutil error, not the named attribute error: the
-        // varuint decoder itself rejects overlong encodings
-        let err = Multiproof::try_from(
-            rejection_fixture([(0x10, vec![0x80, 0x00])].as_slice()).as_slice(),
-        )
-        .unwrap_err();
-        assert_eq!(err.kind(), "Multiutil");
-
-        // a prev-cid value that does not decode as a CID
-        let err = Multiproof::try_from(
-            rejection_fixture([(0x0D, vec![0xde, 0xad])].as_slice()).as_slice(),
-        )
-        .unwrap_err();
+    #[test]
+    fn test_reserved_header_ids_reject() {
+        // a reserved family id between the built-ins and the site-local band
+        let mut bytes = Vec::from(SIGIL);
+        bytes.extend_from_slice(&[0x40, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        let err = Multiproof::try_decode_from(&bytes).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::PrevCid, _))
+            Error::Multiproof(MultiproofError::ReservedFamily(5))
         ));
-
-        // a genesis-cid value that decodes with trailing bytes behind it
-        let cid_bytes = test_cid(b"trailing bytes probe").encode_into();
-        let mut sloppy = cid_bytes.clone();
-        sloppy.push(0x00);
-        let err = Multiproof::try_from(rejection_fixture([(0x0F, sloppy)].as_slice()).as_slice())
-            .unwrap_err();
+        // a reserved purpose id the same way
+        let mut bytes = Vec::from(SIGIL);
+        bytes.extend_from_slice(&[0x40, 0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00]);
+        let err = Multiproof::try_decode_from(&bytes).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::GenesisCid, _))
+            Error::Multiproof(MultiproofError::ReservedPurpose(5))
+        ));
+        // a reserved role id
+        let mut bytes = Vec::from(SIGIL);
+        bytes.extend_from_slice(&[0x40, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        let err = Multiproof::try_decode_from(&bytes).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Multiproof(MultiproofError::ReservedRole(5))
         ));
     }
 }

@@ -9,20 +9,21 @@
 //!
 //! 1. `protocol` — the domain separator bytes
 //! 2. `version` — the protocol version as a canonical varuint
-//! 3. `transcript-mode` — the active sponge mode's wire id
+//! 3. `sponge-mode` — the active sponge mode's wire id as a varuint
 //! 4. `proof-codec` — the statement's proof-system codec encoding
-//! 5. `proof-role` — the proof-role attribute value
+//! 5. `proof-role` — the varuint octets of the container header's role
+//!     field
 //! 6. `key-algorithm` — the key-algorithm attribute value
 //! 7. `public-key` — the public-key attribute value
 //! 8. `subject` — the subject attribute value
 //! 9. `key-purpose` — the key-purpose attribute value
 //! 10. `context` — the context attribute value
 //! 11. `attributes` — [`crate::statement::canonical_attributes`], which
-//!     skips the proof-data attribute
+//!     excludes the family payload
 //! 12. `freshness` — the freshness attribute value
 //! 13. `scheme-suite` — the scheme-suite attribute value
 //! 14. `statement` — [`crate::statement::canonical_statement`], which
-//!     follows the container wire production with the proof-data attribute
+//!     follows the container wire production with the family payload
 //!     excluded
 //!
 //! No other label is absorbed between these steps and the first
@@ -52,7 +53,7 @@
 //!
 //! ## Mode binding
 //!
-//! The `transcript-mode` step absorbs the mode id this build runs, and the
+//! The `sponge-mode` step absorbs the mode id this build runs, and the
 //! statement must claim the same mode: statement validation rejects a
 //! statement bound to the other mode before any absorb or challenge, since
 //! every challenge value diverges between modes. A proof built in one mode
@@ -66,7 +67,7 @@ use multi_util::{CodecInfo, Varuint};
 pub const DOMAIN: &[u8] = b"wacc-pop";
 
 /// the protocol version bound into the transcript as a varuint
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = 2;
 
 /// the canonical labels of the protocol's fourteen base absorb steps, in
 /// absorb order
@@ -79,7 +80,7 @@ pub const PROTOCOL_VERSION: u64 = 1;
 pub const STEP_LABELS: [&[u8]; 14] = [
     b"protocol",
     b"version",
-    b"transcript-mode",
+    b"sponge-mode",
     b"proof-codec",
     b"proof-role",
     b"key-algorithm",
@@ -99,7 +100,7 @@ pub type StepBytes = (&'static [u8], Vec<u8>);
 /// build the statement transcript of a multiproof
 ///
 /// Validates the statement first — the container rules, the registry
-/// pairing, the per-suite proof cap, and the active transcript mode — and
+/// pairing, the per-suite proof cap, and the statement sponge mode — and
 /// then absorbs the fourteen protocol steps in order. The absorbed history
 /// binds the proof-free statement: the proof payload never enters it. Prover
 /// and verifier call the same function, so both sides replay one absorb
@@ -110,24 +111,24 @@ pub type StepBytes = (&'static [u8], Vec<u8>);
 ///
 /// Returns the statement-rule errors of `Multiproof::validate_statement`,
 /// including [`crate::MultiproofError::SpongeModeMismatch`] when the
-/// statement claims a mode other than [`SpongeMode::ACTIVE`], and
-/// [`crate::MultiproofError::UnknownSchemeSuite`] when the scheme-suite
-/// attribute does not pair with the statement's codec. See the statement
-/// rules for the complete rejection set.
+/// statement claims a mode other than [`SpongeMode::ACTIVE`], and the
+/// registry-pairing errors [`crate::MultiproofError::UnsupportedSuite`],
+/// [`crate::MultiproofError::FamilyMismatch`], and
+/// [`crate::MultiproofError::RoleNotAllowed`] when the scheme-suite
+/// attribute does not pair with the statement's family and purpose. See
+/// the statement rules for the complete rejection set.
 ///
 /// # Examples
 ///
 /// ```
-/// use multi_codec::Codec;
-/// use multi_proof::{Builder, transcript};
+/// use multi_proof::{Builder, Family, Purpose, Role, transcript};
 /// use multi_sponge::SpongeMode;
 ///
-/// let mp = Builder::new(Codec::EddsaMsig)
-///     .with_proof_data(&[0x42u8; 32])
-///     .with_proof_role(0)
+/// let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+///     .with_payload(vec![0x42u8; 32])
 ///     .with_freshness(&[0u8; 32])
 ///     .with_scheme_suite("eddsa-msig-v1")
-///     .with_transcript_mode(SpongeMode::ACTIVE)
+///     .with_sponge_mode(SpongeMode::ACTIVE)
 ///     .try_build()
 ///     .unwrap();
 ///
@@ -169,7 +170,9 @@ pub fn statement_steps(mp: &Multiproof) -> Vec<StepBytes> {
             Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
         ),
         (STEP_LABELS[3], Vec::from(mp.codec())),
-        (STEP_LABELS[4], attr_value(mp, AttrId::ProofRole).to_vec()),
+        // the protocol-role step binds the container header's role field:
+        // the varuint octets the wire carries, not an attribute value
+        (STEP_LABELS[4], Vec::from(Varuint(mp.role().id()))),
         (
             STEP_LABELS[5],
             attr_value(mp, AttrId::KeyAlgorithm).to_vec(),
@@ -214,19 +217,22 @@ fn attr_value(mp: &Multiproof, id: AttrId) -> &[u8] {
 mod tests {
     use super::*;
     use crate::Builder;
-    use multi_codec::Codec;
+    use crate::{Family, Purpose, Role};
 
     fn sample() -> Multiproof {
-        Builder::new(Codec::EddsaMsig)
-            .with_comment("transcript tests")
-            .with_proof_data(&[0x42u8; 32])
-            .with_proof_role(0)
-            .with_subject(b"subject-bytes")
-            .with_freshness(&[7u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap()
+        Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment("transcript tests")
+        .with_payload(vec![0x42u8; 32])
+        .with_subject(b"subject-bytes")
+        .with_freshness(&[7u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap()
     }
 
     #[test]
@@ -247,16 +253,19 @@ mod tests {
     fn test_statement_change_diverges() {
         // a changed statement field moves every derived challenge
         let mp = sample();
-        let changed = Builder::new(Codec::EddsaMsig)
-            .with_comment("transcript tests")
-            .with_proof_data(&[0x42u8; 32])
-            .with_proof_role(0)
-            .with_subject(b"other-subject")
-            .with_freshness(&[7u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let changed = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment("transcript tests")
+        .with_payload(vec![0x42u8; 32])
+        .with_subject(b"other-subject")
+        .with_freshness(&[7u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let mut a = statement_transcript(&mp).unwrap();
         let mut b = statement_transcript(&changed).unwrap();
         let mut ca = [0u8; 32];
@@ -267,26 +276,32 @@ mod tests {
     }
 
     #[test]
-    fn test_proof_data_never_moves_a_challenge() {
+    fn test_family_payload_never_moves_a_challenge() {
         // the absorbed history binds the proof-free statement, so two
-        // statements that differ only in their proof data derive identical
-        // challenges under every label
-        let base = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&[0x42u8; 32])
-            .with_proof_role(0)
-            .with_freshness(&[7u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
-        let other = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&[0xC7u8; 2048])
-            .with_proof_role(0)
-            .with_freshness(&[7u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        // statements that differ only in their family payload derive
+        // identical challenges under every label
+        let base = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_payload(vec![0x42u8; 32])
+        .with_freshness(&[7u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
+        let other = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_payload(vec![0xC7u8; 2048])
+        .with_freshness(&[7u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let mut a = statement_transcript(&base).unwrap();
         let mut b = statement_transcript(&other).unwrap();
         let mut ca = [0u8; 32];
@@ -295,14 +310,17 @@ mod tests {
         b.challenge_bytes(b"sign-message", &mut cb).unwrap();
         assert_eq!(ca, cb);
         // a statement fact still moves the challenge
-        let changed = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&[0x42u8; 32])
-            .with_proof_role(0)
-            .with_freshness(&[8u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let changed = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_payload(vec![0x42u8; 32])
+        .with_freshness(&[8u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let mut c = statement_transcript(&changed).unwrap();
         let mut cc = [0u8; 32];
         c.challenge_bytes(b"sign-message", &mut cc).unwrap();
@@ -324,7 +342,7 @@ mod tests {
         expected.challenge_bytes(b"pin", &mut ce).unwrap();
         replay.challenge_bytes(b"pin", &mut cr).unwrap();
         assert_eq!(ce, cr);
-        assert_eq!(Vec::from(Varuint(PROTOCOL_VERSION)), vec![1u8]);
+        assert_eq!(Vec::from(Varuint(PROTOCOL_VERSION)), vec![2u8]);
     }
 
     #[test]

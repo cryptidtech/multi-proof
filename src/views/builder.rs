@@ -13,21 +13,20 @@
 //! The three steps for a built-in proof family:
 //!
 //! ```
-//! use multi_codec::Codec;
 //! use multi_proof::views::builder::ViewBuilder;
-//! use multi_proof::{AttrView, Builder, ProofRole};
+//! use multi_proof::{AttrView, Builder, Family, Purpose, Role};
 //!
-//! let mp = Builder::new(Codec::EddsaMsig)
-//!     .with_proof_data(&[0u8; 64])
-//!     .with_proof_role(0)
+//! let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+//!     .with_payload(b"proof material".to_vec())
 //!     .with_freshness(&[0u8; 32])
 //!     .with_scheme_suite("eddsa-msig-v1")
-//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
+//!     .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
 //!     .try_build()
 //!     .unwrap();
 //!
 //! let attrs = ViewBuilder::new(&mp).attr().build().unwrap();
-//! assert_eq!(attrs.role().unwrap(), ProofRole::Authorization);
+//! assert_eq!(attrs.role().unwrap(), Role::Prover);
+//! assert_eq!(attrs.purpose().unwrap(), Purpose::LogEventAuthorization);
 //! ```
 //!
 //! A site-local proof system stores [`multi_codec::Codec::Identity`] as its
@@ -40,18 +39,21 @@
 //! use multi_codec::Codec;
 //! use multi_proof::views::builder::ViewBuilder;
 //! use multi_proof::{
-//!     AttrId, AttrView, Builder, Error, MultiproofError, ProofRole,
-//!     ROLE_SITE_LOCAL_BASE,
+//!     AttrId, AttrView, Builder, Error, Family, MultiproofError, Purpose, Role,
+//!     SITE_LOCAL_BASE,
 //! };
 //!
-//! let mp = Builder::new(Codec::Identity)
-//!     .with_proof_data(b"site-local proof payload")
-//!     .with_proof_role(ROLE_SITE_LOCAL_BASE)
-//!     .with_role_name("example")
-//!     .with_algorithm_name("example-protocol")
-//!     .with_transcript_mode(multi_sponge::SpongeMode::ACTIVE)
-//!     .try_build()
-//!     .unwrap();
+//! let mp = Builder::new(
+//!     Role::Prover,
+//!     Family::SiteLocal(SITE_LOCAL_BASE),
+//!     Purpose::SiteLocal(SITE_LOCAL_BASE + 1),
+//! )
+//! .with_payload(b"site-local proof payload".to_vec())
+//! .with_role_name("example")
+//! .with_algorithm_name("example-protocol")
+//! .with_sponge_mode(multi_sponge::SpongeMode::ACTIVE)
+//! .try_build()
+//! .unwrap();
 //!
 //! // the site-local view the factory serves: it reads its own facts from
 //! // the container, and the attributes of other protocols stay absent
@@ -60,8 +62,16 @@
 //! }
 //!
 //! impl AttrView for SiteLocalAttr {
-//!     fn role(&self) -> Result<ProofRole, Error> {
-//!         Ok(ProofRole::SiteLocal(ROLE_SITE_LOCAL_BASE))
+//!     fn role(&self) -> Result<Role, Error> {
+//!         Ok(Role::Prover)
+//!     }
+//!
+//!     fn family(&self) -> Result<Family, Error> {
+//!         Ok(Family::SiteLocal(SITE_LOCAL_BASE))
+//!     }
+//!
+//!     fn purpose(&self) -> Result<Purpose, Error> {
+//!         Ok(Purpose::SiteLocal(SITE_LOCAL_BASE + 1))
 //!     }
 //!
 //!     fn key_algorithm(&self) -> Result<Codec, Error> {
@@ -116,10 +126,8 @@
 //!     .build()
 //!     .unwrap();
 //!
-//! assert_eq!(
-//!     view.role().unwrap(),
-//!     ProofRole::SiteLocal(ROLE_SITE_LOCAL_BASE)
-//! );
+//! assert_eq!(view.role().unwrap(), Role::Prover);
+//! assert_eq!(view.family().unwrap(), Family::SiteLocal(SITE_LOCAL_BASE));
 //! assert_eq!(view.subject().unwrap(), b"example-protocol");
 //! ```
 //!

@@ -1,65 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Proof-role integration tests: the role table, the site-local id base,
-//! the reserved band, and the role-name pairing rules.
+//! Container-header integration tests: the role, family, and purpose
+//! tables, the site-local id bands, the reserved bands, and the role-name
+//! pairing rules of the statement.
 
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, Builder, CANONICAL_SCRIPTS, Error, Multiproof, MultiproofError, ProofKind, ProofRole,
-    ROLE_SITE_LOCAL_BASE, ScriptRole, canonical_script,
+    AttrId, Builder, CANONICAL_SCRIPTS, Error, Family, Multiproof, MultiproofError, Purpose, Role,
+    SITE_LOCAL_BASE, ScriptKind, ScriptRole, canonical_script,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::TryDecodeFrom;
 use multi_util::Varuint;
 
 /// the last id of the reserved band, one below the site-local base
-const RESERVED_LAST: u64 = ROLE_SITE_LOCAL_BASE - 1;
+const RESERVED_LAST: u64 = SITE_LOCAL_BASE - 1;
 
 /// the first id of the site-local range
-const SITE_LOCAL_FIRST: u64 = ROLE_SITE_LOCAL_BASE;
+const SITE_LOCAL_FIRST: u64 = SITE_LOCAL_BASE;
+
+/// the site-local family id the name-pairing statements carry
+const SITE_LOCAL_FAMILY: u64 = SITE_LOCAL_FIRST + 11;
 
 /// a complete site-local statement builder minus the role-name attribute,
 /// for the builder path of the site-local role-name rule
 fn site_local_builder_without_name() -> Builder {
-    Builder::new(Codec::Identity)
-        .with_proof_data(&[0x77u8; 16])
-        .with_proof_role(SITE_LOCAL_FIRST + 11)
-        .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_FAMILY),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_payload(vec![0x77u8; 16])
+    .with_algorithm_name("site-proof-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
-/// a complete site-local statement builder: the site-local role id carries
-/// its role name, the `Identity` codec carries its algorithm name
+/// a complete site-local statement builder: the site-local family carries
+/// its role name and its algorithm name
 fn site_local_statement() -> Builder {
-    Builder::new(Codec::Identity)
-        .with_proof_data(&[0x77u8; 16])
-        .with_proof_role(SITE_LOCAL_FIRST + 11)
-        .with_role_name("publish-check")
-        .with_algorithm_name("site-proof-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_FAMILY),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_payload(vec![0x77u8; 16])
+    .with_role_name("publish-check")
+    .with_algorithm_name("site-proof-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete key-publication statement builder: a real X25519 public key
 /// with the key algorithm naming its codec
 fn key_publication_statement() -> Builder {
-    Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&[0xA5u8; 32])
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&x25519_pub_multikey())
-        .with_context(&b"path"[..])
-        .with_freshness(&[0u8; 32])
-        .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_payload(vec![0xA5u8; 32])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(&x25519_pub_multikey())
+    .with_context(&b"path"[..])
+    .with_freshness(&[0u8; 32])
+    .with_scheme_suite("xeddsa-x25519-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete authorization statement builder
 fn authorization_statement() -> Builder {
-    Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 16])
-        .with_proof_role(0)
-        .with_freshness(&[0x11u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 16])
+    .with_freshness(&[0x11u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// a deterministic X25519 public key in canonical `Multikey` wire form,
@@ -75,75 +90,122 @@ fn x25519_pub_multikey() -> Vec<u8> {
     conv.to_public_key().unwrap().into()
 }
 
-/// Every protocol role id maps to its named variant and every site-local id
-/// maps to `SiteLocal` carrying the raw id; `id()` is the inverse.
+/// Every protocol role id maps to its named variant and `id()` is the
+/// inverse; the role space has no site-local band, so every other id
+/// rejects.
 #[test]
 fn test_role_table_ids() {
-    let role = ProofRole::try_from_varuint(Varuint(0)).unwrap();
-    assert_eq!(role, ProofRole::Authorization);
-    assert_eq!(role.id(), 0);
-    assert!(!role.is_site_local());
-
-    let role = ProofRole::try_from_varuint(Varuint(1)).unwrap();
-    assert_eq!(role, ProofRole::KeyPublication);
-    assert_eq!(role.id(), 1);
-    assert!(!role.is_site_local());
-
-    let role = ProofRole::try_from_varuint(Varuint(SITE_LOCAL_FIRST)).unwrap();
-    assert_eq!(role, ProofRole::SiteLocal(SITE_LOCAL_FIRST));
-    assert_eq!(role.id(), SITE_LOCAL_FIRST);
-    assert!(role.is_site_local());
-
-    for offset in [0u64, 1, 11, u64::from(u32::MAX), 1u64 << 40] {
-        let role = ProofRole::try_from_varuint(Varuint(SITE_LOCAL_FIRST + offset)).unwrap();
-        assert_eq!(role, ProofRole::SiteLocal(SITE_LOCAL_FIRST + offset));
-        assert_eq!(role.id(), SITE_LOCAL_FIRST + offset);
-        assert!(role.is_site_local());
+    assert_eq!(Role::Verifier.id(), 0);
+    assert_eq!(Role::Prover.id(), 1);
+    assert_eq!(Role::try_from_varuint(Varuint(0)).unwrap(), Role::Verifier);
+    assert_eq!(Role::try_from_varuint(Varuint(1)).unwrap(), Role::Prover);
+    for id in [2u64, 7, SITE_LOCAL_FIRST, SITE_LOCAL_FIRST + 11] {
+        let err = Role::try_from_varuint(Varuint(id)).unwrap_err();
+        assert!(
+            matches!(err, Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == id),
+            "unexpected error for id {id}: {err:?}"
+        );
     }
 }
 
-/// The reserved band edges: the id one below the base rejects with
-/// `ReservedRole`, the base itself and every id above it are site-local.
+/// The family and purpose tables map their two built-in ids to the named
+/// variants and every site-local id above the base maps to `SiteLocal`
+/// carrying the raw id; `id()` is the inverse.
 #[test]
-fn test_role_band_boundaries() {
+fn test_family_and_purpose_tables() {
+    assert_eq!(
+        Family::try_from_varuint(Varuint(0)).unwrap(),
+        Family::SignedChallenge
+    );
+    assert_eq!(
+        Family::try_from_varuint(Varuint(1)).unwrap(),
+        Family::Mpcith
+    );
+    assert_eq!(
+        Purpose::try_from_varuint(Varuint(0)).unwrap(),
+        Purpose::LogEventAuthorization
+    );
+    assert_eq!(
+        Purpose::try_from_varuint(Varuint(1)).unwrap(),
+        Purpose::KeyPublicationAuthorization
+    );
+
+    let family = Family::try_from_varuint(Varuint(SITE_LOCAL_FIRST)).unwrap();
+    assert_eq!(family, Family::SiteLocal(SITE_LOCAL_FIRST));
+    assert_eq!(family.id(), SITE_LOCAL_FIRST);
+    assert!(family.is_site_local());
+    assert!(!Family::SignedChallenge.is_site_local());
+    assert!(!Family::Mpcith.is_site_local());
+
+    let purpose = Purpose::try_from_varuint(Varuint(SITE_LOCAL_FIRST)).unwrap();
+    assert_eq!(purpose, Purpose::SiteLocal(SITE_LOCAL_FIRST));
+    assert_eq!(purpose.id(), SITE_LOCAL_FIRST);
+    assert!(purpose.is_site_local());
+    assert!(!Purpose::LogEventAuthorization.is_site_local());
+
+    for offset in [0u64, 1, 11, u64::from(u32::MAX), 1u64 << 40] {
+        let family = Family::try_from_varuint(Varuint(SITE_LOCAL_FIRST + offset)).unwrap();
+        assert_eq!(family, Family::SiteLocal(SITE_LOCAL_FIRST + offset));
+        assert_eq!(family.id(), SITE_LOCAL_FIRST + offset);
+        assert!(family.is_site_local());
+        let purpose = Purpose::try_from_varuint(Varuint(SITE_LOCAL_FIRST + offset)).unwrap();
+        assert_eq!(purpose.id(), SITE_LOCAL_FIRST + offset);
+        assert!(purpose.is_site_local());
+    }
+}
+
+/// The reserved band edges: the id one below the base rejects with its own
+/// reserved error, the base itself and every id above it are site-local.
+#[test]
+fn test_band_boundaries() {
     for id in [RESERVED_LAST - 1, RESERVED_LAST] {
-        let err = ProofRole::try_from_varuint(Varuint(id)).unwrap_err();
+        let err = Family::try_from_varuint(Varuint(id)).unwrap_err();
         assert!(
-            matches!(err, Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == id),
+            matches!(err, Error::Multiproof(MultiproofError::ReservedFamily(rid)) if rid == id),
             "unexpected error: {err:?}"
         );
         assert_eq!(err.kind(), "Multiproof");
+        let err = Purpose::try_from_varuint(Varuint(id)).unwrap_err();
+        assert!(
+            matches!(err, Error::Multiproof(MultiproofError::ReservedPurpose(rid)) if rid == id),
+            "unexpected error: {err:?}"
+        );
     }
     for id in [SITE_LOCAL_FIRST, SITE_LOCAL_FIRST + 1] {
-        let role = ProofRole::try_from_varuint(Varuint(id)).unwrap();
-        assert_eq!(role.id(), id);
-        assert!(role.is_site_local());
+        let family = Family::try_from_varuint(Varuint(id)).unwrap();
+        assert_eq!(family.id(), id);
+        assert!(family.is_site_local());
+        let purpose = Purpose::try_from_varuint(Varuint(id)).unwrap();
+        assert_eq!(purpose.id(), id);
+        assert!(purpose.is_site_local());
     }
-    assert_eq!(
-        ProofRole::try_from_varuint(Varuint(0)).unwrap(),
-        ProofRole::Authorization
-    );
-    assert_eq!(
-        ProofRole::try_from_varuint(Varuint(1)).unwrap(),
-        ProofRole::KeyPublication
-    );
 }
 
-/// A sweep over the reserved band: every id between the protocol ids and
-/// the site-local base rejects with its own `ReservedRole`.
+/// A sweep over the reserved band: every id between the built-in ids and
+/// the site-local base rejects with its own reserved error.
 #[test]
 fn test_reserved_band_sweep() {
     for id in 2..=64u64 {
-        let err = ProofRole::try_from_varuint(Varuint(id)).unwrap_err();
-        assert!(matches!(err, Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == id));
+        let err = Family::try_from_varuint(Varuint(id)).unwrap_err();
+        assert!(
+            matches!(err, Error::Multiproof(MultiproofError::ReservedFamily(rid)) if rid == id)
+        );
+        let err = Purpose::try_from_varuint(Varuint(id)).unwrap_err();
+        assert!(
+            matches!(err, Error::Multiproof(MultiproofError::ReservedPurpose(rid)) if rid == id)
+        );
     }
-    let err = ProofRole::try_from_varuint(Varuint(RESERVED_LAST - 2)).unwrap_err();
+    let err = Family::try_from_varuint(Varuint(RESERVED_LAST - 2)).unwrap_err();
     assert!(
-        matches!(err, Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == RESERVED_LAST - 2)
+        matches!(err, Error::Multiproof(MultiproofError::ReservedFamily(rid)) if rid == RESERVED_LAST - 2)
+    );
+    let err = Purpose::try_from_varuint(Varuint(RESERVED_LAST - 2)).unwrap_err();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::ReservedPurpose(rid)) if rid == RESERVED_LAST - 2)
     );
 }
 
-/// `From<u64>` is the lossless raw mapping: `id()` of the mapped role
+/// `From<u64>` is the lossless raw mapping: `id()` of the mapped value
 /// reproduces the input id exactly, including ids of the reserved band,
 /// which only statement validation rejects.
 #[test]
@@ -157,48 +219,67 @@ fn test_from_u64_is_lossless() {
         SITE_LOCAL_FIRST,
         SITE_LOCAL_FIRST + 12345,
     ] {
-        let role = ProofRole::from(id);
-        assert_eq!(role.id(), id);
+        let family = Family::from(id);
+        assert_eq!(family.id(), id);
+        let purpose = Purpose::from(id);
+        assert_eq!(purpose.id(), id);
     }
     // reserved ids remain raw values, not site-local ones: the reserved
     // band sits below the site-local base
-    assert!(!ProofRole::from(RESERVED_LAST).is_site_local());
-    assert!(!ProofRole::from(3).is_site_local());
-    assert!(ProofRole::from(SITE_LOCAL_FIRST).is_site_local());
+    assert!(!Family::from(RESERVED_LAST).is_site_local());
+    assert!(!Family::from(3).is_site_local());
+    assert!(Family::from(SITE_LOCAL_FIRST).is_site_local());
+    assert!(!Purpose::from(RESERVED_LAST).is_site_local());
+    assert!(!Purpose::from(3).is_site_local());
+    assert!(Purpose::from(SITE_LOCAL_FIRST).is_site_local());
 }
 
-/// The display strings of the role table.
+/// The display strings of the role, family, and purpose tables.
 #[test]
-fn test_role_display() {
-    assert_eq!(ProofRole::Authorization.to_string(), "authorization");
-    assert_eq!(ProofRole::KeyPublication.to_string(), "key-publication");
+fn test_header_display() {
+    assert_eq!(Role::Verifier.to_string(), "verifier");
+    assert_eq!(Role::Prover.to_string(), "prover");
+    assert_eq!(Family::SignedChallenge.to_string(), "signed-challenge");
+    assert_eq!(Family::Mpcith.to_string(), "mpcith");
     assert_eq!(
-        ProofRole::SiteLocal(SITE_LOCAL_FIRST).to_string(),
+        Family::SiteLocal(SITE_LOCAL_FIRST).to_string(),
+        format!("site-local({SITE_LOCAL_FIRST})")
+    );
+    assert_eq!(
+        Purpose::LogEventAuthorization.to_string(),
+        "log-event-authorization"
+    );
+    assert_eq!(
+        Purpose::KeyPublicationAuthorization.to_string(),
+        "key-publication-authorization"
+    );
+    assert_eq!(
+        Purpose::SiteLocal(SITE_LOCAL_FIRST).to_string(),
         format!("site-local({SITE_LOCAL_FIRST})")
     );
 }
 
 /// A complete site-local statement roundtrips through the wire format and
-/// its role attribute decodes back to the site-local id.
+/// its header family, purpose, and role fields decode back unchanged.
 #[test]
-fn test_site_local_role_wire_roundtrip() {
+fn test_site_local_header_wire_roundtrip() {
     let mp = site_local_statement().try_build().unwrap();
     let bytes: Vec<u8> = mp.clone().into();
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
     assert_eq!(decoded, mp);
-
-    let value = decoded.attributes.get(&AttrId::ProofRole).unwrap();
-    let (role, _) = Varuint::<u64>::try_decode_from(value.as_slice()).unwrap();
-    let role = ProofRole::try_from_varuint(role).unwrap();
-    assert_eq!(role, ProofRole::SiteLocal(SITE_LOCAL_FIRST + 11));
-    assert!(role.is_site_local());
+    assert_eq!(decoded.family(), Family::SiteLocal(SITE_LOCAL_FAMILY));
+    assert!(decoded.family().is_site_local());
+    assert_eq!(decoded.purpose(), Purpose::SiteLocal(SITE_LOCAL_BASE));
+    assert!(decoded.purpose().is_site_local());
+    assert_eq!(decoded.role(), Role::Prover);
 
     let reencoded: Vec<u8> = decoded.into();
     assert_eq!(reencoded, bytes);
 }
 
-/// A site-local role without a role name rejects with `MissingRoleName`,
-/// and a protocol role with a role name rejects with `UnexpectedRoleName`.
+/// A site-local family without a role name rejects with
+/// `MissingRoleName`, and a built-in family with a role name rejects with
+/// `UnexpectedRoleName` naming the family.
 #[test]
 fn test_role_name_pairing() {
     // site-local without a name: strip the attribute from the complete
@@ -219,16 +300,19 @@ fn test_role_name_pairing() {
         "unexpected error: {err:?}"
     );
 
-    // protocol roles with a name
-    for (id, builder) in [
-        (0u64, authorization_statement()),
-        (1u64, key_publication_statement()),
+    // built-in families with a name
+    for (builder, family_id) in [
+        (authorization_statement(), Family::SignedChallenge.id()),
+        (key_publication_statement(), Family::SignedChallenge.id()),
     ] {
         let mut mp = builder.try_build().unwrap();
         mp.attributes.insert(AttrId::RoleName, b"site".to_vec());
         let err = mp.validate_statement().unwrap_err();
         assert!(
-            matches!(err, Error::Multiproof(MultiproofError::UnexpectedRoleName(rid)) if rid == id),
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::UnexpectedRoleName(rid)) if rid == family_id
+            ),
             "unexpected error: {err:?}"
         );
     }
@@ -241,30 +325,22 @@ fn test_role_name_pairing() {
 fn test_non_canonical_varuint_rejected() {
     let base = authorization_statement().try_build().unwrap();
 
-    let cases: [(AttrId, Vec<u8>, &'static str); 4] = [
+    let cases: [(AttrId, Vec<u8>, &'static str); 3] = [
         // two bytes for a mode value must not decode to mode 0 u8-truncated
         (
             AttrId::SpongeMode,
             vec![0x80, 0x02],
             "not a canonical varuint",
         ),
-        // a ten-byte continuation run truncates high bits; a trailing byte
-        // after the value is not part of it
+        // a ten-byte continuation run carries a value the u64 counter
+        // space cannot hold in canonical form
         (
-            AttrId::ProofRole,
+            AttrId::SeqNo,
             vec![0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02],
             "not a canonical varuint",
         ),
-        (
-            AttrId::ProofRole,
-            vec![0x05, 0x00],
-            "not a canonical varuint",
-        ),
-        (
-            AttrId::KeyAlgorithm,
-            vec![0xEC, 0x01, 0x00],
-            "not a canonical codec encoding",
-        ),
+        // a trailing byte after the value is not part of it
+        (AttrId::SeqNo, vec![0x05, 0x00], "not a canonical varuint"),
     ];
     for (id, value, reason) in cases {
         let mut tampered = base.clone();
@@ -294,22 +370,62 @@ fn test_non_canonical_varuint_rejected() {
         );
     }
 
-    // canonical multi-byte encodings stay valid: the site-local base rides
-    // a five-byte varuint and roundtrips
+    // canonical multi-byte encodings stay valid: the site-local band ids
+    // of the header ride five-byte varuints and roundtrip
     let site = site_local_statement().try_build().unwrap();
     let bytes: Vec<u8> = site.clone().into();
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
     assert_eq!(decoded, site);
 
     // a canonical reserved id stays reserved: the two-byte encoding of 256
-    // rejects with ReservedRole, not with a canonicality error
-    let mut reserved = base;
-    reserved
-        .attributes
-        .insert(AttrId::ProofRole, vec![0x80, 0x02]);
-    let err = reserved.validate_statement().unwrap_err();
+    // rejects with its own reserved error, not with a canonicality error
+    let err = Family::try_from_varuint(Varuint(256)).unwrap_err();
     assert!(
-        matches!(err, Error::Multiproof(MultiproofError::ReservedRole(rid)) if rid == 256),
+        matches!(err, Error::Multiproof(MultiproofError::ReservedFamily(rid)) if rid == 256),
+        "unexpected error: {err:?}"
+    );
+    let err = Purpose::try_from_varuint(Varuint(256)).unwrap_err();
+    assert!(
+        matches!(err, Error::Multiproof(MultiproofError::ReservedPurpose(rid)) if rid == 256),
+        "unexpected error: {err:?}"
+    );
+}
+
+/// The key-algorithm attribute rides a codec encoding, and a codec carried
+/// in an encoding that is not its canonical varuint rejects.
+#[test]
+fn test_non_canonical_codec_rejected() {
+    let base = key_publication_statement().try_build().unwrap();
+
+    let mut tampered = base.clone();
+    tampered
+        .attributes
+        .insert(AttrId::KeyAlgorithm, vec![0xEC, 0x01, 0x00]);
+    let err = tampered.validate_statement().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(
+                attr,
+                "not a canonical codec encoding"
+            )) if attr == AttrId::KeyAlgorithm
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let mut wire = base;
+    wire.attributes
+        .insert(AttrId::KeyAlgorithm, vec![0xEC, 0x01, 0x00]);
+    let wire: Vec<u8> = wire.into();
+    let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Multiproof(MultiproofError::InvalidAttribute(
+                attr,
+                "not a canonical codec encoding"
+            )) if attr == AttrId::KeyAlgorithm
+        ),
         "unexpected error: {err:?}"
     );
 }
@@ -373,26 +489,23 @@ fn test_role_name_value_rules() {
     assert_eq!(err.kind(), "Utf8");
 }
 
-// -- the evidence kinds map onto the role table and the script dispatch
+// -- the evidence kinds map onto the purpose table and the script dispatch
 
-/// The two evidence kinds ride the two protocol roles: each kind's raw id is
-/// the role id its role table entry answers to, and the canonical script
-/// dispatch is total over the role-kind pairs, with the four artifacts
-/// pairwise distinct.
+/// The two evidence kinds ride the two built-in purposes: the
+/// authorization kind pairs with the log-event purpose and the
+/// proof-of-possession kind with the key-publication purpose, whose
+/// purpose-table ids the kind ids mirror. The canonical script dispatch is
+/// total over the role-kind pairs, with the four artifacts pairwise
+/// distinct.
 #[test]
 fn test_evidence_kinds_map_to_script_roles() {
-    for kind in [ProofKind::Authorization, ProofKind::ProofOfPossession] {
-        // the kind's raw id round trips through the role table
-        let role = ProofRole::try_from_varuint(Varuint(kind.id()))
-            .unwrap_or_else(|err| panic!("kind id {kind:?} must ride the role table: {err:?}"));
-        assert_eq!(kind.role(), role);
-        assert!(!role.is_site_local());
-        assert!(!kind.role().is_site_local());
-        // the kind id equals the raw role id it rides
-        assert_eq!(role.id(), kind.id());
+    // the purpose ids the two evidence kinds serve
+    assert_eq!(Purpose::LogEventAuthorization.id(), 0);
+    assert_eq!(Purpose::KeyPublicationAuthorization.id(), 1);
 
-        // the script dispatch answers both roles for every kind, and the
-        // dispatch result is the table's own artifact
+    for kind in [ScriptKind::Authorization, ScriptKind::ProofOfPossession] {
+        // the script dispatch answers both script roles for every kind,
+        // and the dispatch result is the table's own artifact
         for script_role in [ScriptRole::Prover, ScriptRole::Verifier] {
             let artifact = canonical_script(script_role, kind);
             assert_eq!(artifact.kind, kind);
@@ -402,16 +515,6 @@ fn test_evidence_kinds_map_to_script_roles() {
         let verifier = canonical_script(ScriptRole::Verifier, kind);
         assert_ne!(prover.digest(), verifier.digest());
     }
-    assert_eq!(
-        ProofKind::Authorization.role(),
-        ProofRole::Authorization,
-        "the authorization kind rides the authorization role"
-    );
-    assert_eq!(
-        ProofKind::ProofOfPossession.role(),
-        ProofRole::KeyPublication,
-        "the proof-of-possession kind rides the key-publication role"
-    );
 
     // the four canonical artifacts are pairwise distinct
     for (index, artifact) in CANONICAL_SCRIPTS.iter().enumerate() {
@@ -422,62 +525,33 @@ fn test_evidence_kinds_map_to_script_roles() {
     }
 }
 
-/// A complete protocol statement carries its kind as the proof-role
-/// attribute: the raw varuint is exactly the kind's id, and the kind
-/// survives the wire round trip. A built site-local statement has no kind.
+/// A complete protocol statement carries its purpose in the header field,
+/// and the purpose survives the wire round trip. A built site-local
+/// statement carries a site-local purpose the built-in entry points reject.
 #[test]
-fn test_kind_attribute_pairs_with_the_role_table() {
+fn test_purpose_header_pairs_with_the_purpose_table() {
     // the authorization statement
     let auth = authorization_statement().try_build().unwrap();
-    assert_eq!(auth.kind().unwrap(), ProofKind::Authorization);
-    assert_eq!(
-        auth.attributes.get(&AttrId::ProofRole).unwrap().as_slice(),
-        Vec::from(Varuint(ProofKind::Authorization.id())).as_slice()
-    );
+    assert_eq!(auth.purpose(), Purpose::LogEventAuthorization);
 
     // the key-publication statement
     let publication = key_publication_statement().try_build().unwrap();
-    assert_eq!(publication.kind().unwrap(), ProofKind::ProofOfPossession);
-    assert_eq!(
-        publication
-            .attributes
-            .get(&AttrId::ProofRole)
-            .unwrap()
-            .as_slice(),
-        Vec::from(Varuint(ProofKind::ProofOfPossession.id())).as_slice()
-    );
+    assert_eq!(publication.purpose(), Purpose::KeyPublicationAuthorization);
 
     // both survive the wire round trip
-    for (statement, kind) in [
-        (auth, ProofKind::Authorization),
-        (publication, ProofKind::ProofOfPossession),
-    ] {
+    for statement in [auth, publication] {
         let bytes: Vec<u8> = statement.clone().into();
         let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
         assert_eq!(decoded, statement);
-        assert_eq!(decoded.kind().unwrap(), kind);
+        assert_eq!(decoded.purpose(), statement.purpose());
+        assert_eq!(decoded.family(), statement.family());
     }
 
-    // a site-local statement carries no kind
+    // a site-local purpose stays site-local through the wire
     let site_local = site_local_statement().try_build().unwrap();
-    let err = site_local.kind().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownKind(id))
-                if id == SITE_LOCAL_FIRST + 11
-        ),
-        "unexpected error: {err:?}"
-    );
+    assert_eq!(site_local.purpose(), Purpose::SiteLocal(SITE_LOCAL_BASE));
     let bytes: Vec<u8> = site_local.into();
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
-    let err = decoded.kind().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Multiproof(MultiproofError::UnknownKind(id))
-                if id == SITE_LOCAL_FIRST + 11
-        ),
-        "unexpected error on the decoded statement: {err:?}"
-    );
+    assert_eq!(decoded.purpose(), Purpose::SiteLocal(SITE_LOCAL_BASE));
+    assert!(decoded.purpose().is_site_local());
 }

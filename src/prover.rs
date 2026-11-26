@@ -15,13 +15,13 @@
 //! 1. the scheme suite resolves through the registry to an active suite,
 //!    and an unknown or gate-pending suite fails closed before any proof
 //!    work;
-//! 2. each protocol role also consults the build's codec allowlist — the
-//!    key-publication role through the publication gate and the
-//!    authorization role through the authorization gate — so the prover
-//!    never emits a statement this build cannot verify;
+//! 2. each statement purpose also consults the build's codec allowlist —
+//!    the key-publication purpose through the publication gate and the
+//!    log-event-authorization purpose through the authorization gate — so
+//!    the prover never emits a statement this build cannot verify;
 //! 3. the statement derives the `sign-message` challenge from a placeholder
-//!    form whose proof payload is a one-byte placeholder, which is sound
-//!    because the transcript binds the proof-free statement: the proof
+//!    form whose family payload is a one-byte placeholder, which is sound
+//!    because the transcript binds the proof-free statement: the family
 //!    payload never enters an absorb history, so the placeholder and the
 //!    final statement derive one identical challenge;
 //! 4. the secret key signs that challenge, a stateful codec signs through
@@ -43,9 +43,8 @@
 
 use crate::error::MultiproofError;
 use crate::freshness::PositionContext;
-use crate::{
-    Builder, Error, Multiproof, ProofRole, allowlist, registry, signature, transcript, xeddsa,
-};
+use crate::role::{Family, Purpose, Role};
+use crate::{Builder, Error, Multiproof, allowlist, registry, signature, transcript, xeddsa};
 use multi_codec::Codec;
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_sig::Multisig;
@@ -103,12 +102,12 @@ pub fn create_key_publication_pop(
 
 /// create a statement's authorization proof-of-possession
 ///
-/// The entry point for a key's authorization entry. The authorization role
-/// consults the build's allowlist before any signature work: a
-/// post-quantum signing codec authorizes in every build, and the six
-/// classic codecs only under the `compat` feature, so a codec the build has
-/// not authorized fails closed instead of producing an unverifiable
-/// statement.
+/// The entry point for a key's authorization entry. The
+/// log-event-authorization purpose consults the build's allowlist before
+/// any signature work: a post-quantum signing codec authorizes in every
+/// build, and the six classic codecs only under the `compat` feature, so a
+/// codec the build has not authorized fails closed instead of producing an
+/// unverifiable statement.
 ///
 /// # Errors
 ///
@@ -129,14 +128,18 @@ pub fn create_authorization_pop(
 /// A site-local proof system names itself through the identity codec and
 /// the algorithm-name attribute instead of a registered scheme suite, so
 /// [`create_site_local_pop`] takes its statement facts from this struct.
-/// The fields mirror the builder setters; the statement rules decide which
-/// role requires which field, and an incomplete input reports the named
-/// statement error at build.
+/// The `family` and `purpose` fields carry the site-local ids the
+/// statement's header dispatches on, and the remaining fields mirror the
+/// builder setters; the statement rules decide which value requires which
+/// field, and an incomplete input reports the named statement error at
+/// build.
 #[derive(Debug, Clone)]
 pub struct SiteLocalInputs<'a> {
-    /// the proof role the statement carries
-    pub role: ProofRole,
-    /// the role-name attribute a site-local role requires
+    /// the site-local family the statement's header carries
+    pub family: Family,
+    /// the purpose the statement's header carries
+    pub purpose: Purpose,
+    /// the role-name attribute a site-local family requires
     pub role_name: Option<&'a str>,
     /// the container comment
     pub comment: Option<&'a str>,
@@ -179,20 +182,22 @@ pub struct SiteLocalInputs<'a> {
 /// # Errors
 ///
 /// Reports every statement error of the two builds — the mandatory
-/// attribute rules of the statement's role, the attribute-value rules, and
-/// the active transcript-mode binding — the transparent multisponge
-/// error of a failed challenge derivation, and the factory's own error.
+/// attribute rules of the statement's purpose and family, the
+/// attribute-value rules, and the active sponge-mode binding — the
+/// transparent multisponge error of a failed challenge derivation, and the
+/// factory's own error.
 ///
 /// # Examples
 ///
 /// ```
 /// use multi_codec::Codec;
-/// use multi_proof::{ProofRole, SiteLocalInputs, create_site_local_pop};
+/// use multi_proof::{Family, Purpose, Role, SiteLocalInputs, SITE_LOCAL_BASE, create_site_local_pop};
 /// use multi_util::CodecInfo as _;
 ///
 /// let pop = create_site_local_pop(
 ///     SiteLocalInputs {
-///         role: ProofRole::SiteLocal(1u64 << 32),
+///         family: Family::SiteLocal(SITE_LOCAL_BASE),
+///         purpose: Purpose::SiteLocal(SITE_LOCAL_BASE + 1),
 ///         role_name: Some("published-attestation"),
 ///         comment: Some("example"),
 ///         key_algorithm: None,
@@ -205,33 +210,34 @@ pub struct SiteLocalInputs<'a> {
 ///     },
 ///     |_statement, challenge| {
 ///         // a real site-local proof system signs the challenge with its
-///         // own scheme; the payload binds as the proof-data attribute
+///         // own scheme; the bytes bind as the family payload
 ///         Ok(challenge.to_vec())
 ///     },
 /// )
 /// .unwrap();
 /// assert_eq!(pop.proof.codec(), Codec::Identity);
+/// assert_eq!(pop.proof.role(), Role::Prover);
 /// ```
 pub fn create_site_local_pop(
     statement: SiteLocalInputs<'_>,
     factory: impl FnOnce(&Multiproof, &[u8; 32]) -> Result<Vec<u8>, Error>,
 ) -> Result<CreatedPop, Error> {
     // the placeholder form: every attribute of the final statement with a
-    // one-byte proof payload standing in for the proof bytes. The
+    // one-byte family payload standing in for the proof bytes. The
     // transcript binds the proof-free statement, so the placeholder and
     // the final statement derive one identical challenge.
     let placeholder = site_local_builder(&statement)
-        .with_proof_data(&[0u8; 1])
+        .with_payload(vec![0u8; 1])
         .try_build()?;
     let mut ts = transcript::statement_transcript(&placeholder)?;
     let mut challenge = [0u8; 32];
     ts.challenge_bytes(SIGN_MESSAGE_LABEL, &mut challenge)?;
 
     // the caller's proof-system view produces the proof payload for the
-    // challenge, and the final statement carries it as the proof data
+    // challenge, and the final statement carries it as the family payload
     let payload = factory(&placeholder, &challenge)?;
     let proof = site_local_builder(&statement)
-        .with_proof_data(&payload)
+        .with_payload(payload)
         .try_build()?;
     Ok(CreatedPop {
         proof,
@@ -241,9 +247,8 @@ pub fn create_site_local_pop(
 
 /// the builder of a site-local statement from its inputs
 fn site_local_builder(statement: &SiteLocalInputs<'_>) -> Builder {
-    let mut builder = Builder::new(Codec::Identity)
-        .with_algorithm_name(statement.algorithm_name)
-        .with_proof_role(statement.role.id());
+    let mut builder = Builder::new(Role::Prover, statement.family, statement.purpose)
+        .with_algorithm_name(statement.algorithm_name);
     if let Some(name) = statement.role_name {
         builder = builder.with_role_name(name);
     }
@@ -268,13 +273,13 @@ fn site_local_builder(statement: &SiteLocalInputs<'_>) -> Builder {
     if let Some(freshness) = statement.freshness {
         builder = builder.with_freshness(&freshness);
     }
-    builder.with_transcript_mode(SpongeMode::ACTIVE)
+    builder.with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// the shared prover flow of the two entry points
 ///
 /// The rules run in the order they bind: the registry resolution first,
-/// then the role's allowlist consult, then key derivation and the codec
+/// then the purpose's allowlist consult, then key derivation and the codec
 /// pairing, then the freshness derivation, and the signature last.
 fn create_pop(
     secret_key: &Multikey,
@@ -282,11 +287,12 @@ fn create_pop(
     position: &PositionContext,
     context: Option<&[u8]>,
 ) -> Result<CreatedPop, Error> {
-    // the role follows the shape of the call: a context argument marks a
-    // key-publication statement, its absence an authorization statement
-    let (role, statement) = match context {
-        Some(context) => (ProofRole::KeyPublication, Some(context)),
-        None => (ProofRole::Authorization, None),
+    // the purpose follows the shape of the call: a context argument marks a
+    // key-publication statement, its absence a log-event-authorization
+    // statement
+    let purpose = match context {
+        Some(_) => Purpose::KeyPublicationAuthorization,
+        None => Purpose::LogEventAuthorization,
     };
 
     // resolve the suite through the registry: an unknown or gate-pending
@@ -300,13 +306,13 @@ fn create_pop(
         .proof_codec
         .ok_or_else(|| MultiproofError::UnsupportedSuite(suite.to_string()))?;
 
-    // each protocol role consults the build's allowlist before any family
-    // work starts, so the prover never emits a statement this build cannot
-    // verify
-    match role {
-        ProofRole::Authorization => allowlist::authorize_authorization_role(proof_codec)?,
-        ProofRole::KeyPublication => allowlist::authorize_key_publication_role(proof_codec)?,
-        ProofRole::SiteLocal(_) => {}
+    // each statement purpose consults the build's allowlist before any
+    // family work starts, so the prover never emits a statement this build
+    // cannot verify
+    match purpose {
+        Purpose::LogEventAuthorization => allowlist::authorize_log_event(proof_codec)?,
+        Purpose::KeyPublicationAuthorization => allowlist::authorize_key_publication(proof_codec)?,
+        Purpose::SiteLocal(_) => {}
     }
 
     // each family owns the codecs it signs for: the XEdDSA suite holds its
@@ -340,22 +346,22 @@ fn create_pop(
     let freshness = position.derive_freshness()?;
 
     // the placeholder form: every attribute of the final statement with a
-    // one-byte proof payload standing in for the signature. The transcript
+    // one-byte family payload standing in for the signature. The transcript
     // binds the proof-free statement, so the placeholder and the final
     // statement derive one identical challenge.
-    let mut builder = Builder::new(proof_codec)
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(role.id())
+    let mut builder = Builder::new(Role::Prover, Family::SignedChallenge, purpose)
+        .with_payload(vec![0u8; 1])
         .with_key_algorithm(key_codec)
         .with_public_key(&Vec::from(public_key.clone()))
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(SpongeMode::ACTIVE);
-    builder = match statement {
-        // the key-publication role publishes in an application context
+        .with_sponge_mode(SpongeMode::ACTIVE);
+    builder = match context {
+        // the key-publication purpose publishes in an application context
         Some(context) => builder.with_context(context),
-        // the authorization role names the purpose the key proves: signing
+        // the log-event-authorization purpose names the purpose the key
+        // proves: signing
         None => builder.with_key_purpose(0),
     };
     let placeholder = builder.try_build()?;
@@ -382,16 +388,15 @@ fn create_pop(
 
     // the final statement carries the real signature and re-runs the full
     // statement validation
-    let mut builder = Builder::new(proof_codec)
-        .with_proof_data(&Vec::from(signed))
-        .with_proof_role(role.id())
+    let mut builder = Builder::new(Role::Prover, Family::SignedChallenge, purpose)
+        .with_payload(Vec::from(signed))
         .with_key_algorithm(key_codec)
         .with_public_key(&Vec::from(public_key))
         .with_subject(&position.subject)
         .with_freshness(&freshness)
         .with_scheme_suite(suite)
-        .with_transcript_mode(SpongeMode::ACTIVE);
-    builder = match statement {
+        .with_sponge_mode(SpongeMode::ACTIVE);
+    builder = match context {
         Some(context) => builder.with_context(context),
         None => builder.with_key_purpose(0),
     };
@@ -412,8 +417,8 @@ fn create_pop(
 /// # Errors
 ///
 /// Reports the transparent multi-sig error when the signature carries no
-/// signature-data attribute, and the same attribute errors the in-crate
-/// low-s normalization reports otherwise.
+/// signature-data attribute, and the same family-payload errors the
+/// in-crate low-s normalization reports otherwise.
 fn normalize_into_signature(signed: &mut Multisig, proof_codec: Codec) -> Result<(), Error> {
     use multi_sig::ViewBuilder as MultisigViewBuilder;
     let mut data = MultisigViewBuilder::new(signed)

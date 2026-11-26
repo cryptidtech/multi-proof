@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! End-to-end tests for site-local proof systems (the `Codec::Identity`
-//! codec carrying the `AlgorithmName` attribute): public construction
-//! through the `Builder` attribute setters, wire roundtrips, and
-//! `ViewBuilder` local-codec factory dispatch including the
-//! `AlgorithmName` disambiguation convention for systems that share a
-//! codec.
+//! codec view of statements without a registry suite, carrying the
+//! `AlgorithmName` attribute): public construction through the `Builder`
+//! setters, wire roundtrips, and `ViewBuilder` local-codec factory
+//! dispatch including the `AlgorithmName` disambiguation convention for
+//! systems that share a codec.
 
 use multi_codec::Codec;
 use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, AttrView, Builder, DataView, Error, Multiproof, MultiproofError, ProofRole,
-    ROLE_SITE_LOCAL_BASE, StatementView, ViewBuilder,
+    AttrId, AttrView, Builder, DataView, Error, Family, Multiproof, MultiproofError, Purpose, Role,
+    SITE_LOCAL_BASE, StatementView, ViewBuilder,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto, Null, TryDecodeFrom};
+use multi_trait::TryDecodeFrom;
 use multi_util::{CodecInfo, Varuint};
 
 /// the canonical varuint value of an attribute, for the test views
@@ -59,8 +59,16 @@ impl<'a> SiteLocalAttrs<'a> {
 }
 
 impl AttrView for SiteLocalAttrs<'_> {
-    fn role(&self) -> Result<ProofRole, Error> {
-        ProofRole::try_from_varuint(varuint_value(self.mp, AttrId::ProofRole)?)
+    fn role(&self) -> Result<Role, Error> {
+        Ok(self.mp.role())
+    }
+
+    fn family(&self) -> Result<Family, Error> {
+        Ok(self.mp.family())
+    }
+
+    fn purpose(&self) -> Result<Purpose, Error> {
+        Ok(self.mp.purpose())
     }
 
     fn key_algorithm(&self) -> Result<Codec, Error> {
@@ -116,12 +124,8 @@ struct SiteLocalData<'a> {
 }
 
 impl DataView for SiteLocalData<'_> {
-    fn proof_data(&self) -> Result<&[u8], Error> {
-        self.mp
-            .attributes
-            .get(&AttrId::ProofData)
-            .map(Vec::as_slice)
-            .ok_or_else(|| MultiproofError::MissingAttribute(AttrId::ProofData).into())
+    fn payload(&self) -> Result<&[u8], Error> {
+        Ok(self.mp.payload())
     }
 
     fn public_key(&self) -> Result<multi_key::Multikey, Error> {
@@ -149,13 +153,17 @@ struct SiteLocalStatement<'a> {
 }
 
 impl StatementView for SiteLocalStatement<'_> {
-    fn with_role(&self, role: ProofRole) -> Result<Multiproof, Error> {
-        let mut mutated = self.mp.clone();
-        mutated
-            .attributes
-            .insert(AttrId::ProofRole, Vec::from(Varuint(role.id())));
-        mutated.validate_statement()?;
-        Ok(mutated)
+    fn with_role(&self, role: Role) -> Result<Multiproof, Error> {
+        // the header carries the role, so the mutation rebuilds the
+        // container: the site-local family keeps carrying the role name and
+        // the algorithm name the statement already has
+        let mut builder = Builder::new(role, self.mp.family(), self.mp.purpose())
+            .with_comment(self.mp.comment.as_str())
+            .with_payload(self.mp.payload().to_vec());
+        for (id, value) in &self.mp.attributes {
+            builder = builder.with_attribute(*id, value.as_slice());
+        }
+        builder.try_build()
     }
 
     fn with_context(&self, context: &[u8]) -> Result<Multiproof, Error> {
@@ -221,29 +229,35 @@ fn named_attr_factory(
 /// build a site-local proof through the public `Builder` setters and decode
 /// it back from its wire encoding, the way site-local proofs usually arrive
 fn decoded_site_local_proof(name: &str) -> Multiproof {
-    let built = Builder::new(Codec::Identity)
-        .with_comment("site-local proof")
-        .with_proof_data(&[0x5Au8; 32])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("site")
-        .with_algorithm_name(name)
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let built = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 7),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7),
+    )
+    .with_comment("site-local proof")
+    .with_payload(vec![0x5Au8; 32])
+    .with_role_name("site")
+    .with_algorithm_name(name)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let bytes: Vec<u8> = built.into();
     Multiproof::try_from(bytes.as_ref()).unwrap()
 }
 
 #[test]
 fn test_site_local_builder_stamps_attributes() {
-    let built = Builder::new(Codec::Identity)
-        .with_proof_data(&[0x5Au8; 32])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE)
-        .with_role_name("site")
-        .with_algorithm_name("my-protocol")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let built = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_payload(vec![0x5Au8; 32])
+    .with_role_name("site")
+    .with_algorithm_name("my-protocol")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     assert_eq!(built.codec(), Codec::Identity);
     assert_eq!(
         built
@@ -288,28 +302,33 @@ fn test_site_local_wire_roundtrip() {
 fn test_site_local_factory_dispatch() {
     let mp = decoded_site_local_proof("my-protocol");
 
-    // the attributes view reports the viewed statement's role and names the
-    // site-local system through its subject read
+    // the attributes view reports the viewed statement's header role and
+    // names the site-local system through its subject read
     let attrs = ViewBuilder::new(&mp)
         .attr()
         .with_local_codec(Codec::Identity, attr_factory)
         .build()
         .unwrap();
+    assert_eq!(attrs.role().unwrap(), Role::Prover);
     assert_eq!(
-        attrs.role().unwrap(),
-        ProofRole::SiteLocal(ROLE_SITE_LOCAL_BASE + 7)
+        attrs.family().unwrap(),
+        Family::SiteLocal(SITE_LOCAL_BASE + 7)
+    );
+    assert_eq!(
+        attrs.purpose().unwrap(),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7)
     );
     assert_eq!(attrs.subject().unwrap(), b"my-protocol");
-    assert_eq!(attrs.attribute_count(), 5);
+    assert_eq!(attrs.attribute_count(), 3);
     assert_missing(attrs.scheme_suite(), AttrId::SchemeSuite);
 
-    // the data view returns the proof payload
+    // the data view returns the family payload
     let data = ViewBuilder::new(&mp)
         .data()
         .with_local_codec(Codec::Identity, data_factory)
         .build()
         .unwrap();
-    assert_eq!(data.proof_data().unwrap(), &[0x5Au8; 32]);
+    assert_eq!(data.payload().unwrap(), &[0x5Au8; 32]);
     assert_missing(data.public_key(), AttrId::PublicKey);
     assert_eq!(
         data.attribute_value(AttrId::AlgorithmName).unwrap(),
@@ -329,10 +348,10 @@ fn test_site_local_factory_dispatch() {
     );
     let bytes: Vec<u8> = mutated.into();
     assert!(Multiproof::try_from(bytes.as_ref()).is_ok());
-    // removing the statement payload violates the rules
-    let err = statement.remove_attribute(AttrId::ProofData).unwrap_err();
+    // removing the site-local system's role name violates the rules
+    let err = statement.remove_attribute(AttrId::RoleName).unwrap_err();
     assert!(
-        matches!(err, Error::Multiproof(MultiproofError::MissingProofData)),
+        matches!(err, Error::Multiproof(MultiproofError::MissingRoleName)),
         "unexpected error: {err:?}"
     );
 }
@@ -434,15 +453,19 @@ fn test_site_local_fallthrough_per_kind() {
 #[test]
 fn test_unregistered_codec_rejected() {
     let codec = Codec::Bls12381G1Msig;
-    let err = Builder::new(codec)
-        .with_proof_data(&[0x5Au8; 32])
-        .with_proof_role(0)
-        .with_freshness(&[0x0Du8; 32])
-        .with_scheme_suite("test-suite-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .err()
-        .unwrap();
+    let _ = codec;
+    let err = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x5Au8; 32])
+    .with_freshness(&[0x0Du8; 32])
+    .with_scheme_suite("test-suite-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .err()
+    .unwrap();
     assert!(
         matches!(err, Error::Multiproof(MultiproofError::UnsupportedSuite(_))),
         "unexpected error: {err:?}"
@@ -564,7 +587,7 @@ fn test_factory_receives_borrowed_multiproof() {
         .build()
         .unwrap();
     assert_eq!(attrs.subject().unwrap(), b"my-protocol");
-    assert_eq!(attrs.attribute_count(), 5);
+    assert_eq!(attrs.attribute_count(), 3);
 }
 
 /// Test that the builder is `Send + Sync` with and without registered
@@ -598,30 +621,21 @@ fn assert_missing(result: Result<impl Sized, Error>, id: AttrId) {
 
 // -- a site-local container with position attributes
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position need
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"custom-codec genesis entry"),
-        prev_cid: fixed_cid(b"custom-codec previous entry"),
+        log_genesis_link: fixed_multihash(b"custom-codec genesis entry"),
+        prev_link: fixed_multihash(b"custom-codec previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: multi_proof::null_link(),
         entry_version: 1,
         protocol_version: 2,
         subject: b"custom-codec-subject".to_vec(),
@@ -639,38 +653,39 @@ fn position() -> PositionContext {
 #[test]
 fn test_site_local_container_carries_the_position_attributes() {
     let position = position();
-    let built = Builder::new(Codec::Identity)
-        .with_comment("positioned site-local proof")
-        .with_proof_data(&[0x5Au8; 32])
-        .with_proof_role(ROLE_SITE_LOCAL_BASE + 7)
-        .with_role_name("site")
-        .with_algorithm_name("my-protocol")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .with_seq_no(position.seqno)
-        .with_prev_cid(&position.prev_cid)
-        .with_lipmaa_cid(&position.lipmaa_cid)
-        .with_genesis_cid(&position.log_genesis_cid)
-        .with_entry_version(position.entry_version)
-        .with_protocol_version(position.protocol_version)
-        .try_build()
-        .unwrap();
+    let built = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE + 7),
+        Purpose::SiteLocal(SITE_LOCAL_BASE + 7),
+    )
+    .with_comment("positioned site-local proof")
+    .with_payload(vec![0x5Au8; 32])
+    .with_role_name("site")
+    .with_algorithm_name("my-protocol")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .with_seq_no(position.seqno)
+    .with_prev_link(&position.prev_link)
+    .with_lipmaa_link(&position.lipmaa_link)
+    .with_genesis_link(&position.log_genesis_link)
+    .with_entry_version(position.entry_version)
+    .with_protocol_version(position.protocol_version)
+    .try_build()
+    .unwrap();
 
     // the ids hold one canonical sequence: the statement facts first, the
     // position attributes after them
     let ids: Vec<u8> = built.attributes.keys().map(AttrId::code).collect();
     assert_eq!(
         ids.as_slice(),
-        &[
-            0x00, 0x01, 0x02, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11
-        ]
+        &[0x02, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]
     );
     assert_eq!(
         built.attributes.get(&AttrId::SeqNo).unwrap(),
         &Vec::from(Varuint(position.seqno))
     );
     assert_eq!(
-        built.attributes.get(&AttrId::PrevCid).unwrap(),
-        &position.prev_cid.encode_into()
+        built.attributes.get(&AttrId::PrevLink).unwrap(),
+        &Vec::from(&position.prev_link)
     );
 
     // the wire roundtrips the canonical attribute set
@@ -680,16 +695,9 @@ fn test_site_local_container_carries_the_position_attributes() {
     let reencoded: Vec<u8> = decoded.into();
     assert_eq!(reencoded, bytes);
 
-    // the built container has no protocol kind: its site-local role is
-    // no kind through the kind read
-    let kind_err = built.kind().unwrap_err();
-    assert!(
-        matches!(
-            kind_err,
-            Error::Multiproof(MultiproofError::UnknownKind(got)) if got == ROLE_SITE_LOCAL_BASE + 7
-        ),
-        "expected UnknownKind, got {kind_err:?}"
-    );
+    // the built container carries its site-local purpose in the header,
+    // and its purpose read answers that site-local value
+    assert_eq!(built.purpose(), Purpose::SiteLocal(SITE_LOCAL_BASE + 7));
 
     // the site-local attributes view sees the position attributes: the
     // count and the typed value read through the factory dispatch
@@ -698,7 +706,7 @@ fn test_site_local_container_carries_the_position_attributes() {
         .with_local_codec(Codec::Identity, attr_factory)
         .build()
         .unwrap();
-    assert_eq!(attrs.attribute_count(), 11);
+    assert_eq!(attrs.attribute_count(), 9);
     assert_eq!(
         varuint_value(&built, AttrId::SeqNo).unwrap().to_inner(),
         position.seqno

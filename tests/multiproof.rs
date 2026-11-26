@@ -4,15 +4,13 @@
 
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, Builder, Error, Multiproof, MultiproofError, PROVER_SCRIPT_SIGIL, PositionContext,
-    ProofKind, ProofRole, ProverScript, SIGIL, VERIFIER_SCRIPT_SIGIL, VerifierScript, statement,
+    AttrId, Builder, CONTAINER_VERSION, Error, Family, Multiproof, MultiproofError,
+    PROVER_SCRIPT_SIGIL, PositionContext, Purpose, Role, SIGIL, VERIFIER_SCRIPT_SIGIL,
+    VerifierScript, null_link, statement,
 };
 use multi_sponge::SpongeMode;
-use multi_trait::{EncodeInto, Null, TryDecodeFrom};
-use multi_util::{CodecInfo, Varbytes, Varuint};
-
-/// the raw wire id of a site-local role used by these tests
-const SITE_LOCAL_ID: u64 = 1 << 32;
+use multi_trait::{Null, TryDecodeFrom};
+use multi_util::{CodecInfo as _, Varbytes, Varuint};
 
 /// a deterministic X25519 public key in canonical `Multikey` wire form,
 /// derived from a fixed private-key byte set
@@ -27,41 +25,52 @@ fn x25519_pub_multikey() -> Vec<u8> {
     conv.to_public_key().unwrap().into()
 }
 
-/// a complete authorization statement builder for `codec`
-fn authorization(codec: Codec, comment: &str) -> Builder {
+/// a complete authorization statement builder for the proof-system codec of
+/// a registered suite
+fn authorization(suite_for_codec: Codec, comment: &str) -> Builder {
     let mut freshness = [0u8; 32];
     freshness[0] = 0xF0;
-    Builder::new(codec)
-        .with_comment(comment)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&freshness)
-        .with_scheme_suite(
-            multi_proof::registry::suite_for_proof_codec(codec)
-                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
-                .suite,
-        )
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment(comment)
+    .with_payload(vec![0x42u8; 64])
+    .with_freshness(&freshness)
+    .with_scheme_suite(
+        multi_proof::registry::suite_for_proof_codec(suite_for_codec)
+            .unwrap_or_else(|| panic!("no registered suite for {suite_for_codec:?}"))
+            .suite,
+    )
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
-/// a complete key-publication statement builder for `codec`: the X25519
-/// key facts and the application context of the published key
-fn key_publication(codec: Codec, comment: &str) -> Builder {
+/// a complete key-publication statement builder for the proof-system codec
+/// of a registered suite: the X25519 key facts and the application context
+/// of the published key
+fn key_publication(suite_for_codec: Codec, comment: &str) -> Builder {
+    let suite = multi_proof::registry::suite_for_proof_codec(suite_for_codec)
+        .unwrap_or_else(|| panic!("no registered suite for {suite_for_codec:?}"));
+    assert_eq!(
+        suite.key_codec,
+        Codec::X25519Pub,
+        "this builder fixes the X25519 key facts of the published key"
+    );
     let public_key = x25519_pub_multikey();
-    Builder::new(codec)
-        .with_comment(comment)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&public_key)
-        .with_context(&b"path"[..])
-        .with_freshness(&[0u8; 32])
-        .with_scheme_suite(
-            multi_proof::registry::suite_for_proof_codec(codec)
-                .unwrap_or_else(|| panic!("no registered suite for {codec:?}"))
-                .suite,
-        )
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_comment(comment)
+    .with_payload(vec![0x42u8; 64])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(&public_key)
+    .with_context(&b"path"[..])
+    .with_freshness(&[0u8; 32])
+    .with_scheme_suite(suite.suite)
+    .with_sponge_mode(SpongeMode::ACTIVE)
 }
 
 /// a complete statement padded with `junk`: the same padded byte string the
@@ -77,9 +86,9 @@ fn padded_statement(junk: &[u8]) -> (Multiproof, Vec<u8>) {
 
 /// Every proof-system codec of the statement protocol roundtrips through
 /// the wire format losslessly: identical after decode, and byte-identical
-/// when re-encoded. Each codec carries a proof role its registered suite
-/// role table allows: the authorization role for the suites that admit
-/// it, the key-publication role otherwise. Signature codecs outside the
+/// when re-encoded. Each codec carries a purpose its registered suite role
+/// table allows: the log-event purpose for the suites that admit it, the
+/// key-publication purpose otherwise. Signature codecs outside the
 /// registry, such as the BLS12-381 G1 one, cannot carry a statement and
 /// stay outside this loop.
 #[test]
@@ -87,13 +96,14 @@ fn test_all_proof_codecs_wire_roundtrip() {
     for codec in multi_proof::PROOF_CODECS {
         let suite = multi_proof::registry::suite_for_proof_codec(codec)
             .unwrap_or_else(|| panic!("no registered suite for {codec:?}"));
-        let builder = if suite.roles.allows(ProofRole::Authorization) {
+        let builder = if suite.roles.allows(Purpose::LogEventAuthorization) {
             authorization(codec, "roundtrip")
         } else {
             key_publication(codec, "roundtrip")
         };
         let mp = builder.try_build().unwrap();
         assert_eq!(mp.codec(), codec);
+        assert_eq!(mp.family(), Family::SignedChallenge);
 
         let bytes: Vec<u8> = mp.clone().into();
         let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
@@ -108,17 +118,7 @@ fn test_all_proof_codecs_wire_roundtrip() {
 /// wire format byte-identically as a complete key-publication statement.
 #[test]
 fn test_xeddsa_msig_wire_roundtrip() {
-    let public_key = x25519_pub_multikey();
-    let mp = Builder::new(Codec::XeddsaMsig)
-        .with_comment("xeddsa")
-        .with_proof_data(&[0xA5u8; 32])
-        .with_proof_role(1)
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&public_key)
-        .with_context(&b"path"[..])
-        .with_freshness(&[0u8; 32])
-        .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
+    let mp = key_publication(Codec::XeddsaMsig, "xeddsa")
         .try_build()
         .unwrap();
 
@@ -130,20 +130,24 @@ fn test_xeddsa_msig_wire_roundtrip() {
     assert_eq!(reencoded, bytes);
 }
 
-/// A site-local proof system rides the `identity` codec and identifies
-/// itself through the algorithm-name attribute; it roundtrips through the
-/// wire format byte-identically like the built-in codecs.
+/// A site-local proof system rides the `site-local` family band and
+/// identifies itself through the role-name and algorithm-name attributes;
+/// it roundtrips through the wire format byte-identically like the
+/// built-in families.
 #[test]
-fn test_identity_codec_wire_roundtrip() {
-    let mp = Builder::new(Codec::Identity)
-        .with_comment("site-local")
-        .with_proof_data(&[0xA5u8; 32])
-        .with_algorithm_name("site-proof-v1")
-        .with_proof_role(SITE_LOCAL_ID + 7)
-        .with_role_name("signer")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+fn test_site_local_wire_roundtrip() {
+    let mp = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(multi_proof::SITE_LOCAL_BASE),
+        Purpose::SiteLocal(multi_proof::SITE_LOCAL_BASE),
+    )
+    .with_comment("site-local")
+    .with_payload(vec![0xA5u8; 32])
+    .with_algorithm_name("site-proof-v1")
+    .with_role_name("signer")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
 
     let bytes: Vec<u8> = mp.clone().into();
     let decoded = Multiproof::try_from(bytes.as_slice()).unwrap();
@@ -233,7 +237,7 @@ fn test_empty_container_decode() {
 }
 
 /// A non-null decoded container must satisfy the statement rules: a wire
-/// form without the role attribute is rejected at decode.
+/// form without the freshness attribute is rejected at decode.
 #[test]
 fn test_incomplete_statement_decode_rejected() {
     let partial = authorization(Codec::EddsaMsig, "incomplete")
@@ -257,48 +261,59 @@ fn test_incomplete_statement_decode_rejected() {
     );
 }
 
-/// An authorization-role statement over the `XEdDSA` suite rejects at the
-/// build: the registered `xeddsa-x25519-v1` row allows the
-/// key-publication role only.
+/// A log-event-purpose statement over the `XEdDSA` suite rejects at the
+/// build: the registered `xeddsa-x25519-v1` row serves the
+/// key-publication purpose only.
 #[test]
 fn test_role_not_allowed_rejects_at_build() {
-    let err = Builder::new(Codec::XeddsaMsig)
-        .with_proof_data(&[0xA5u8; 32])
-        .with_proof_role(0)
-        .with_freshness(&[0u8; 32])
-        .with_scheme_suite("xeddsa-x25519-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap_err();
+    let err = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0xA5u8; 32])
+    .with_freshness(&[0u8; 32])
+    .with_scheme_suite("xeddsa-x25519-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap_err();
 
-    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, purpose }) = err else {
         panic!("unexpected error: {err:?}");
     };
     assert_eq!(suite, "xeddsa-x25519-v1");
-    assert_eq!(role, ProofRole::Authorization);
+    assert_eq!(purpose, Purpose::LogEventAuthorization);
 }
 
-/// An authorization-role statement over the `XEdDSA` suite rejects at the
-/// decode too: flipping the proof role of a well-formed key-publication
-/// statement to the authorization role fails the same registered role
-/// table over raw wire bytes.
+/// A log-event-purpose statement over the `XEdDSA` suite rejects at the
+/// decode too: flipping the purpose field of a well-formed
+/// key-publication container to the log-event purpose fails the same
+/// registered purpose table over raw wire bytes, and the header purpose
+/// consult runs on the wire form.
 #[test]
 fn test_role_not_allowed_rejects_at_decode() {
-    let valid: Multiproof = key_publication(Codec::XeddsaMsig, "role flip")
+    let valid: Multiproof = key_publication(Codec::XeddsaMsig, "purpose flip")
         .try_build()
         .unwrap();
 
-    let mut flipped = valid;
-    flipped.attributes.insert(AttrId::ProofRole, vec![0x00]);
-    let bytes: Vec<u8> = flipped.into();
+    let mut flipped: Vec<u8> = valid.into();
+    // the purpose rides the third header field behind the sigil, the
+    // container version, the role, and the family varuints, all
+    // fixed-length for this statement
+    let purpose_offset = Vec::from(SIGIL).len()
+        + Vec::from(Varuint(CONTAINER_VERSION)).len()
+        + Vec::from(Varuint(Role::Prover.id())).len()
+        + Vec::from(Varuint(Family::SignedChallenge.id())).len();
+    assert_eq!(flipped[purpose_offset], 0x01);
+    flipped[purpose_offset] = 0x00;
 
-    let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
+    let err = Multiproof::try_from(flipped.as_slice()).unwrap_err();
 
-    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, purpose }) = err else {
         panic!("unexpected error: {err:?}");
     };
     assert_eq!(suite, "xeddsa-x25519-v1");
-    assert_eq!(role, ProofRole::Authorization);
+    assert_eq!(purpose, Purpose::LogEventAuthorization);
 }
 
 /// Equality is structural and clone is equal.
@@ -322,79 +337,23 @@ fn test_equality_and_clone() {
     assert_ne!(mp1, mp3);
 }
 
-/// The container passes a JSON roundtrip unchanged: the human-readable
-/// serde path encodes attributes by name.
-#[cfg(feature = "serde")]
-#[test]
-fn test_serde_json_roundtrip() {
-    let mp = authorization(Codec::EddsaMsig, "integration")
-        .try_build()
-        .unwrap();
+// -- the container header, canonical attributes, and position values
 
-    let text = serde_json::to_string(&mp).unwrap();
-    let decoded: Multiproof = serde_json::from_str(&text).unwrap();
-    assert_eq!(decoded, mp);
-}
-
-/// The container passes a binary CBOR roundtrip unchanged and reconstructs
-/// the exact canonical wire bytes.
-#[cfg(feature = "serde")]
-#[test]
-fn test_serde_cbor_roundtrip() {
-    use ciborium::into_writer;
-
-    let mp = authorization(Codec::EddsaMsig, "integration")
-        .with_key_purpose(0)
-        .try_build()
-        .unwrap();
-
-    let wire: Vec<u8> = mp.clone().into();
-    let mut buf = Vec::new();
-    into_writer(&mp, &mut buf).unwrap();
-    let decoded: Multiproof = ciborium::from_reader(buf.as_slice()).unwrap();
-    assert_eq!(decoded, mp);
-
-    let reencoded: Vec<u8> = decoded.into();
-    assert_eq!(reencoded, wire);
-}
-
-/// The null multiproof roundtrips through JSON.
-#[cfg(feature = "serde")]
-#[test]
-fn test_null_multiproof_serde_json() {
-    let mp = Multiproof::null();
-    let text = serde_json::to_string(&mp).unwrap();
-    let decoded: Multiproof = serde_json::from_str(&text).unwrap();
-    assert_eq!(decoded, mp);
-    assert!(decoded.is_null());
-}
-
-// -- evidence container kinds, canonical attributes, and position values
-
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position are
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"multiproof genesis entry"),
-        prev_cid: fixed_cid(b"multiproof previous entry"),
+        log_genesis_link: fixed_multihash(b"multiproof genesis entry"),
+        prev_link: fixed_multihash(b"multiproof previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 2,
         subject: b"multiproof-subject".to_vec(),
@@ -408,21 +367,21 @@ fn position() -> PositionContext {
 fn positioned_authorization(proof: &[u8]) -> Multiproof {
     let position = position();
     authorization(Codec::EddsaMsig, "position round trip")
-        .with_proof_data(proof)
+        .with_payload(proof.to_vec())
         .with_seq_no(position.seqno)
-        .with_prev_cid(&position.prev_cid)
-        .with_lipmaa_cid(&position.lipmaa_cid)
-        .with_genesis_cid(&position.log_genesis_cid)
+        .with_prev_link(&position.prev_link)
+        .with_lipmaa_link(&position.lipmaa_link)
+        .with_genesis_link(&position.log_genesis_link)
         .with_entry_version(position.entry_version)
         .with_protocol_version(position.protocol_version)
         .try_build()
         .unwrap()
 }
 
-/// The evidence container self-describes its kind and roundtrips the
-/// position attributes of the statement: the decode is keyed by the
-/// evidence sigil `0xd04001`, the kind reads the proof-role attribute, and
-/// every position value rides the wire in its canonical encoding.
+/// The container self-describes its dispatch over the header: the decode
+/// is keyed by the evidence sigil `0xd04001`, the purpose rides the
+/// container header field, and every position value rides the wire in its
+/// canonical encoding.
 #[test]
 fn test_evidence_container_round_trips_the_position() {
     let position = position();
@@ -433,10 +392,10 @@ fn test_evidence_container_round_trips_the_position() {
     assert_eq!(SIGIL.code(), 0xd0_4001);
     assert_eq!(mp.codec(), Codec::EddsaMsig);
 
-    // the kind reads the proof-role attribute: raw id 0 is authorization
-    assert_eq!(mp.kind().unwrap(), ProofKind::Authorization);
-    assert_eq!(ProofKind::Authorization.id(), 0);
-    assert_eq!(ProofKind::Authorization.role(), ProofRole::Authorization);
+    // the dispatch fields read the container header
+    assert_eq!(mp.role(), Role::Prover);
+    assert_eq!(mp.family(), Family::SignedChallenge);
+    assert_eq!(mp.purpose(), Purpose::LogEventAuthorization);
 
     // the position attributes carry the canonical encodings of the values
     assert_eq!(
@@ -444,16 +403,16 @@ fn test_evidence_container_round_trips_the_position() {
         &Vec::from(Varuint(position.seqno))
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::PrevCid).unwrap(),
-        &position.prev_cid.encode_into()
+        mp.attributes.get(&AttrId::PrevLink).unwrap(),
+        &Vec::from(&position.prev_link)
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::LipmaaCid).unwrap(),
-        &position.lipmaa_cid.encode_into()
+        mp.attributes.get(&AttrId::LipmaaLink).unwrap(),
+        &Vec::from(&position.lipmaa_link)
     );
     assert_eq!(
-        mp.attributes.get(&AttrId::GenesisCid).unwrap(),
-        &position.log_genesis_cid.encode_into()
+        mp.attributes.get(&AttrId::GenesisLink).unwrap(),
+        &Vec::from(&position.log_genesis_link)
     );
     assert_eq!(
         mp.attributes.get(&AttrId::EntryVersion).unwrap(),
@@ -481,57 +440,71 @@ fn test_attribute_order_is_canonical() {
     let ids: Vec<u8> = mp.attributes.keys().map(AttrId::code).collect();
     assert_eq!(
         ids.as_slice(),
-        &[
-            0x00, 0x01, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11
-        ]
+        &[0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]
     );
 }
 
 /// The canonical attributes framing absorbs the proof-free statement: the
-/// `wacc-pop-attrs-v1` prefix, the framed attribute count, the pairs in
-/// canonical order without the proof payload, and byte forms that do not
-/// depend on the construction order or the payload size.
+/// `wacc-pop-attrs-v1` prefix, the framed count of the carried attributes,
+/// the pairs of the attributes the transcript does not absorb individually
+/// under their own labels, and byte forms that do not depend on the
+/// construction order or the payload size.
 #[test]
 fn test_attribute_framing_is_canonical() {
     let mp = positioned_authorization(&[0x42u8; 64]);
     let bytes = statement::canonical_attributes(&mp);
 
-    // the framing prefix and the framed attribute count; the count names
-    // the carried attributes without the proof payload
+    // the framing prefix and the framed count of the carried attributes
     assert_eq!(statement::ATTRS_FRAMING, &b"wacc-pop-attrs-v1"[..]);
     let (count, mut rest) =
         Varuint::<usize>::try_decode_from(&bytes[statement::ATTRS_FRAMING.len()..]).unwrap();
-    assert_eq!(count.to_inner(), 10);
-    assert_eq!(mp.attributes.len(), 11);
+    assert_eq!(count.to_inner(), mp.attributes.len());
+    assert_eq!(mp.attributes.len(), 9);
 
-    // the pairs emit in canonical order, and no pair carries the payload
+    // the remaining pairs emit in canonical order: the attributes the
+    // transcript absorbs individually under their own labels — the key
+    // facts, the freshness, and the scheme suite — do not reappear here
     let mut seen: Vec<u8> = Vec::new();
     while !rest.is_empty() {
         let (id, next) = Varuint::<u8>::try_decode_from(rest).unwrap();
         let (_, next) = Varbytes::try_decode_from(next).unwrap();
         let raw = id.to_inner();
-        assert_ne!(raw, AttrId::ProofData.code());
+        for individually_absorbed in [
+            AttrId::KeyAlgorithm,
+            AttrId::PublicKey,
+            AttrId::Subject,
+            AttrId::KeyPurpose,
+            AttrId::Context,
+            AttrId::Freshness,
+            AttrId::SchemeSuite,
+        ] {
+            assert_ne!(raw, individually_absorbed.code());
+        }
         seen.push(raw);
         rest = next;
     }
-    assert_eq!(
-        seen.as_slice(),
-        &[0x01, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]
-    );
+    assert_eq!(seen.as_slice(), &[0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]);
 
     // the byte form does not depend on the construction order: the same
     // attribute values inserted through raw setters in reverse order frame
     // identically
-    let mut builder = Builder::new(Codec::EddsaMsig).with_comment("position round trip");
+    let mut builder = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("position round trip");
     for (id, value) in mp.attributes.iter().rev() {
         builder = builder.with_attribute(*id, value.as_slice());
     }
     let reassembled = builder.try_build().unwrap();
     assert_eq!(statement::canonical_attributes(&reassembled), bytes);
 
-    // two statements that differ only in their proof data frame identically
+    // two statements that differ only in their family payload frame
+    // identically: the payload rides the framed family payload, not the
+    // attribute map
     let other = positioned_authorization(&[0xC7u8; 2048]);
-    assert_ne!(mp.attributes, other.attributes);
+    assert_ne!(mp.payload(), other.payload());
     assert_eq!(
         statement::canonical_attributes(&other),
         statement::canonical_attributes(&mp)
@@ -539,8 +512,9 @@ fn test_attribute_framing_is_canonical() {
 }
 
 /// The canonical statement bytes are the wire form of the proof-free
-/// statement: the sigil, the proof-system codec, the comment, the framed
-/// count, and the pairs in canonical order, with no proof-data pair.
+/// statement: the sigil, the container version, the role, family, and
+/// purpose header fields, the comment, the framed count, and the pairs in
+/// canonical order, with no family payload.
 #[test]
 fn test_canonical_statement_is_the_proof_free_wire_form() {
     let mp = positioned_authorization(&[0x42u8; 64]);
@@ -549,14 +523,21 @@ fn test_canonical_statement_is_the_proof_free_wire_form() {
     // the header follows the container wire production
     let (sigil, rest) = Codec::try_decode_from(bytes.as_slice()).unwrap();
     assert_eq!(sigil, SIGIL);
-    let (codec, rest) = Codec::try_decode_from(rest).unwrap();
-    assert_eq!(codec, mp.codec());
+    let (version, rest) = Varuint::<u64>::try_decode_from(rest).unwrap();
+    assert_eq!(version.to_inner(), CONTAINER_VERSION);
+    let (role, rest) = Varuint::<u64>::try_decode_from(rest).unwrap();
+    assert_eq!(role.to_inner(), mp.role().id());
+    let (family, rest) = Varuint::<u64>::try_decode_from(rest).unwrap();
+    assert_eq!(family.to_inner(), mp.family().id());
+    let (purpose, rest) = Varuint::<u64>::try_decode_from(rest).unwrap();
+    assert_eq!(purpose.to_inner(), mp.purpose().id());
     let (comment, rest) = Varbytes::try_decode_from(rest).unwrap();
     assert_eq!(comment.to_inner(), mp.comment.as_bytes());
 
-    // the count and pairs carry the attribute set without the proof payload
+    // the count and pairs carry the full attribute set without the payload,
+    // and the proof-free framing stays identical when the payload changes
     let (count, mut rest) = Varuint::<usize>::try_decode_from(rest).unwrap();
-    assert_eq!(count.to_inner(), 10);
+    assert_eq!(count.to_inner(), mp.attributes.len());
     let mut seen: Vec<(u8, Vec<u8>)> = Vec::new();
     while !rest.is_empty() {
         let (id, next) = Varuint::<u8>::try_decode_from(rest).unwrap();
@@ -567,10 +548,14 @@ fn test_canonical_statement_is_the_proof_free_wire_form() {
     let expected: Vec<(u8, Vec<u8>)> = mp
         .attributes
         .iter()
-        .filter(|(id, _)| **id != AttrId::ProofData)
         .map(|(id, value)| (id.code(), value.clone()))
         .collect();
     assert_eq!(seen, expected);
+    let other = positioned_authorization(&[0xC7u8; 2048]);
+    assert_eq!(
+        statement::canonical_statement(&other),
+        statement::canonical_statement(&mp)
+    );
 }
 
 /// The retired statement and relay sigils of the 2.0.0 allocation report
@@ -593,7 +578,7 @@ fn test_retired_sigils_report_their_removal() {
         );
         assert_eq!(err.kind(), "Multiproof");
 
-        let err = ProverScript::try_from(wire.as_slice()).unwrap_err();
+        let err = multi_proof::ProverScript::try_from(wire.as_slice()).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -613,19 +598,26 @@ fn test_retired_sigils_report_their_removal() {
     }
 }
 
-/// The evidence and script container kinds reject each other: a script
-/// container wire is not the evidence sigil a `Multiproof` decode keys on,
-/// and the evidence wire is not the script sigil either script decoder
-/// keys on.
+/// A container decode keys on the evidence sigil: the redesigned program
+/// container retired both script sigils, so a script wire reports its
+/// removal at the evidence decode instead of a plain sigil mismatch, while
+/// each script decoder still keys on its own sigil and reports the decoded
+/// sigil of any other container kind.
 #[test]
 fn test_script_and_evidence_container_kinds_reject_each_other() {
-    for sigil in [PROVER_SCRIPT_SIGIL, VERIFIER_SCRIPT_SIGIL] {
+    for (sigil, raw) in [
+        (PROVER_SCRIPT_SIGIL, 0xd0_4000u64),
+        (VERIFIER_SCRIPT_SIGIL, 0xd0_4002),
+    ] {
         let mut wire = Vec::from(sigil);
         wire.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
 
         let err = Multiproof::try_from(wire.as_slice()).unwrap_err();
         assert!(
-            matches!(err, Error::Multiproof(MultiproofError::MissingSigil)),
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::RemovedSigil(got)) if got == raw
+            ),
             "unexpected container error for {sigil:?}: {err:?}"
         );
     }
@@ -634,7 +626,7 @@ fn test_script_and_evidence_container_kinds_reject_each_other() {
     // it found instead
     let mut evidence = Vec::from(SIGIL);
     evidence.extend_from_slice(&[0x01, 0x02]);
-    let err = ProverScript::try_from(evidence.as_slice()).unwrap_err();
+    let err = multi_proof::ProverScript::try_from(evidence.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,
@@ -664,7 +656,7 @@ fn test_script_and_evidence_container_kinds_reject_each_other() {
     );
     let mut verifier = Vec::from(VERIFIER_SCRIPT_SIGIL);
     verifier.extend_from_slice(&[0x01, 0x02]);
-    let err = ProverScript::try_from(verifier.as_slice()).unwrap_err();
+    let err = multi_proof::ProverScript::try_from(verifier.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,

@@ -27,7 +27,7 @@ members = ["multi-sponge", "multi-mpcith", "multi-transcript"]
 exclude = ["components"]
 
 [features]
-default = ["serde", "mpcith"]
+default = ["mpcith"]
 # SHA2-256 canonical script pin hashes and a SHAKE256 sponge duplex
 # instead of the blake3 and Keccak-f1600 defaults. Challenge and
 # checkpoint values differ between modes, so proofs verify only in the
@@ -47,7 +47,6 @@ slow-tests = []
 [dependencies]
 curve25519-dalek = { version = "5.0", features = ["group"] }
 multi-base = { version = "1.1", default-features = false }
-multi-cid = { version = "0.4", default-features = false }
 multi-codec = "2.0"
 multi-hash = { version = "4.0", default-features = false }
 multi-key = "3.0"
@@ -56,7 +55,6 @@ multi-sig = "3.0"
 multi-sponge = { path = "multi-sponge", version = "0.3" }
 multi-trait = { version = "1.1", default-features = false }
 multi-util = "2.0"
-serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
 
 # The canonical script component digests are computed over the committed
@@ -68,14 +66,11 @@ blake3 = "1.8"
 sha2 = "0.11"
 
 [dev-dependencies]
-ciborium = "0.2"
 curve25519-dalek = { version = "5.0", features = ["digest", "group"] }
 criterion = "0.8"
 proptest = "1.11"
 rand = "0.10"
 sha2 = "0.11"
-serde_json = "1.0"
-serde_test = "1.0"
 # the component harness instantiates the committed script components
 wasmtime = { version = "50.0", default-features = false, features = [
     "component-model",

@@ -2,37 +2,39 @@
 
 //! The statement protocol's proof-of-possession verifier.
 //!
-//! Two entry points verify the statement protocol's roles.
+//! Two entry points verify the statement protocol's purposes.
 //! [`verify_key_publication_pop`] verifies a key-publication entry: the
-//! statement must carry the key-publication role, its freshness attribute
+//! statement must carry the key-publication-authorization purpose, its
+//! freshness attribute
 //! must equal the caller's position context, and its proof must speak for
 //! the published key. Both entry points consult the build's codec
 //! allowlist before any verification work: the key-publication consult
 //! admits the XEdDSA codec alongside the post-quantum list, while the
-//! authorization consult admits only the post-quantum list, and the six
-//! classic codecs pass either role only under the `compat` feature.
+//! log-event-authorization consult admits only the post-quantum list, and
+//! the six classic codecs pass either purpose only under the `compat`
+//! feature.
 //!
 //! Both entry points run the full statement rules first — the transcript
 //! constructor validates every rule, the registry pairing, the per-suite
-//! cap, and the active transcript mode — then derive the `sign-message`
+//! cap, and the active sponge mode — then derive the `sign-message`
 //! challenge from the statement transcript and hand the statement to its
 //! proof family for the proof rules.
 //!
-//! The two entry points are the role-paired convenience surface: they
+//! The two entry points are the purpose-keyed convenience surface: they
 //! take the position values alone. The uniform pipeline entry
-//! [`verify_evidence`] is the one mechanism that verifies both kinds: it
-//! takes the proposed-update-event `UpdateContext`, self-identifies the
-//! evidence's kind, and runs the canonical sequence with the path and key
-//! binding checks against the event.
+//! [`verify_evidence`] is the one mechanism that verifies both purposes:
+//! it takes the proposed-update-event `UpdateContext`, resolves the
+//! evidence's purpose from the container header, and runs the canonical
+//! sequence with the path and key binding checks against the event.
 //!
 //! ## The stateful-key guard
 //!
 //! [`SignStateGuard`] backs the leaf consumption of the stateful signature
 //! codecs (the XMSS and Lamport-Merkle codecs). Its bookkeeping is per
-//! public-key material, not per statement or per role:
+//! public-key material, not per statement or per purpose:
 //!
 //! - a leaf index already recorded for the key rejects as
-//!   [`MultiproofError::StatefulLeafReuse`], in any role;
+//!   [`MultiproofError::StatefulLeafReuse`], in any purpose;
 //! - a leaf index not above the highest recorded index for the key rejects
 //!   as [`MultiproofError::StatefulLeafRegression`];
 //! - a stateful signature presented without a guard rejects closed as
@@ -50,9 +52,10 @@
 //! winner comparison runs.
 
 use crate::error::MultiproofError;
+use crate::role::Purpose;
 use crate::{
-    Declaration, Error, Multiproof, ProofRole, UpdateContext, ViewBuilder, allowlist, freshness,
-    signature, transcript, xeddsa,
+    Declaration, Error, Multiproof, UpdateContext, allowlist, freshness, signature, transcript,
+    xeddsa,
 };
 use multi_sponge::Multisponge;
 use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
@@ -67,8 +70,9 @@ pub const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 /// verify a statement's key-publication proof-of-possession
 ///
 /// The entry point for a published key's publication entry. The statement
-/// must carry the key-publication role; an authorization statement rejects
-/// with [`MultiproofError::RoleMismatch`]. The statement's proof-system
+/// must carry the key-publication-authorization purpose; a
+/// log-event-authorization statement rejects with
+/// [`MultiproofError::PurposeMismatch`]. The statement's proof-system
 /// codec must be authorized for publication in this build: the XEdDSA
 /// codec and the post-quantum codecs in every build, the six classic
 /// codecs only under the `compat` feature. The freshness attribute must
@@ -83,8 +87,8 @@ pub const SIGN_MESSAGE_LABEL: &[u8] = b"sign-message";
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::RoleMismatch`] for a statement of another
-/// role, [`MultiproofError::NonPqKeyPublication`] for a codec the build
+/// Reports [`MultiproofError::PurposeMismatch`] for a statement of another
+/// purpose, [`MultiproofError::NonPqKeyPublication`] for a codec the build
 /// does not authorize for publication, the freshness-check error for a
 /// position the freshness attribute does not match, and every statement
 /// and proof-family error of the statement rules and the signature family
@@ -94,16 +98,16 @@ pub fn verify_key_publication_pop(
     position: &freshness::PositionContext,
     guard: Option<&mut SignStateGuard>,
 ) -> Result<(), Error> {
-    verify_statement(mp, ProofRole::KeyPublication, position, guard)
+    verify_statement(mp, Purpose::KeyPublicationAuthorization, position, guard)
 }
 
 /// verify a statement's authorization proof-of-possession
 ///
 /// The entry point for a key's authorization entry. The statement must
-/// carry the authorization role, and its proof-system codec must be
-/// authorized for the role in this build: the post-quantum codecs in every
-/// build, the six classic codecs under the `compat` feature. A codec the
-/// build has not authorized rejects closed with
+/// carry the log-event-authorization purpose, and its proof-system codec
+/// must be authorized for the purpose in this build: the post-quantum
+/// codecs in every build, the six classic codecs under the `compat`
+/// feature. A codec the build has not authorized rejects closed with
 /// [`MultiproofError::NonPqAuthorization`] before any verification work.
 ///
 /// The freshness and proof rules are the key-publication entry point's: see
@@ -112,28 +116,29 @@ pub fn verify_key_publication_pop(
 /// # Errors
 ///
 /// Reports [`MultiproofError::NonPqAuthorization`] for a codec the build
-/// does not authorize, [`MultiproofError::RoleMismatch`] for a statement of
-/// another role, and every statement and proof-family error of the
+/// does not authorize, [`MultiproofError::PurposeMismatch`] for a statement
+/// of another purpose, and every statement and proof-family error of the
 /// statement rules and the signature family rules.
 pub fn verify_authorization_pop(
     mp: &Multiproof,
     position: &freshness::PositionContext,
     guard: Option<&mut SignStateGuard>,
 ) -> Result<(), Error> {
-    verify_statement(mp, ProofRole::Authorization, position, guard)
+    verify_statement(mp, Purpose::LogEventAuthorization, position, guard)
 }
 
 /// verify a statement's proof through the uniform pipeline
 ///
 /// The native convenience entry of the uniform pipeline: one mechanism
-/// verifies both kinds, and the evidence self-identifies its kind through
-/// the proof-role attribute, so the entry dispatches on the kind instead of
-/// taking one. The canonical sequence runs in the order the checks bind:
+/// verifies both purposes, and the evidence self-identifies its purpose
+/// through the container header, so the entry dispatches on the purpose
+/// instead of taking one. The canonical sequence runs in the order the
+/// checks bind:
 ///
-/// 1. the kind resolution and the container's statement rules (the decode
-///    and attribute-validation steps of the pipeline; the container arrives
-///    decoded, and its decode already re-ran the rules);
-/// 2. the codec allowlist consult of the self-identified kind;
+/// 1. the purpose resolution and the container's statement rules (the
+///    decode and attribute-validation steps of the pipeline; the container
+///    arrives decoded, and its decode already re-ran the rules);
+/// 2. the codec allowlist consult of the resolved purpose;
 /// 3. the freshness check against the pending entry's position values;
 /// 4. the path binding check ([`crate::update::check_path`]) against the
 ///    event's claims;
@@ -150,21 +155,21 @@ pub fn verify_authorization_pop(
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::UnknownKind`] for evidence of no protocol
-/// kind, the kind consult's named error for a codec the build does not
-/// authorize, the freshness-check error for a position the freshness
-/// attribute does not match, the binding-check errors of
-/// [`crate::update::check_path`] and [`crate::update::check_key`], and every
-/// statement and proof-family error of the statement rules and the
-/// signature family rules.
+/// Reports the purpose consult's named error for a codec the build does
+/// not authorize for the resolved purpose, the freshness-check error for a
+/// position the freshness attribute does not match, the binding-check
+/// errors of [`crate::update::check_path`] and
+/// [`crate::update::check_key`], and every statement and proof-family
+/// error of the statement rules and the signature family rules.
 pub fn verify_evidence(
     mp: &Multiproof,
     update: &UpdateContext,
     guard: Option<&mut SignStateGuard>,
 ) -> Result<(), Error> {
     // the freshness gate the evidence operations of the script surface
-    // share: the kind, the statement rules, the kind's codec allowlist
-    // consult, and the freshness attribute against the pending entry
+    // share: the header purpose, the statement rules, the purpose's codec
+    // allowlist consult, and the freshness attribute against the pending
+    // entry
     freshness_gate(mp, &update.position())?;
     // the binding checks bind the evidence's claims to the event
     crate::update::check_path(mp, update)?;
@@ -260,48 +265,47 @@ pub fn verify_declaration(
 
 /// the freshness gate of the uniform pipeline's verification entries
 ///
-/// The evidence self-identifies its kind, and the kind consults its own
-/// codec allowlist before any verification work: the kind resolution and
-/// the container's statement rules, the codec allowlist consult, and the
-/// freshness check against the pending entry's position values. The
+/// The evidence self-identifies its purpose, and the purpose consults its
+/// own codec allowlist before any verification work: the container's
+/// statement rules, the codec allowlist consult of the header purpose, and
+/// the freshness check against the pending entry's position values. The
 /// evidence operations of the script surface run the same gate alone
 /// before their binding steps.
 pub(crate) fn freshness_gate(
     mp: &Multiproof,
     position: &freshness::PositionContext,
 ) -> Result<(), Error> {
-    let kind = mp.kind()?;
     mp.validate_statement()?;
-    allowlist::authorize_kind(kind, mp.codec())?;
+    allowlist::authorize_purpose(mp.purpose(), mp.codec())?;
     freshness::check_freshness(mp, position)
 }
 
-/// the shared verification flow of the two role entry points
+/// the shared verification flow of the two purpose entry points
 ///
-/// Rules run in the order they bind: the statement's role first, the
-/// role's allowlist consult, the position freshness, the statement
+/// Rules run in the order they bind: the statement's purpose first, the
+/// purpose's allowlist consult, the position freshness, the statement
 /// transcript (which validates the full statement and absorbs the fourteen
 /// protocol steps), and the proof rules of the statement's proof family.
 fn verify_statement(
     mp: &Multiproof,
-    expected: ProofRole,
+    expected: Purpose,
     position: &freshness::PositionContext,
     guard: Option<&mut SignStateGuard>,
 ) -> Result<(), Error> {
-    // the role the statement claims must be the role this entry point
-    // verifies: a key-publication verifier never accepts an authorization
-    // statement, and the reverse
-    let found = ViewBuilder::new(mp).attr().build()?.role()?;
+    // the purpose the statement carries must be the purpose this entry
+    // point verifies: a key-publication verifier never accepts a
+    // log-event-authorization statement, and the reverse
+    let found = mp.purpose();
     if found != expected {
-        return Err(MultiproofError::RoleMismatch { expected, found }.into());
+        return Err(MultiproofError::PurposeMismatch { expected, found }.into());
     }
 
-    // each protocol role consults the build's allowlist before any
+    // each statement purpose consults the build's allowlist before any
     // verification work happens at all
     match expected {
-        ProofRole::Authorization => allowlist::authorize_authorization_role(mp.codec())?,
-        ProofRole::KeyPublication => allowlist::authorize_key_publication_role(mp.codec())?,
-        ProofRole::SiteLocal(_) => {}
+        Purpose::LogEventAuthorization => allowlist::authorize_log_event(mp.codec())?,
+        Purpose::KeyPublicationAuthorization => allowlist::authorize_key_publication(mp.codec())?,
+        Purpose::SiteLocal(_) => {}
     }
 
     // the freshness attribute binds the statement to the caller's position
@@ -349,7 +353,7 @@ pub fn sign_message_challenge(
 /// the signature check step of the uniform pipeline
 ///
 /// The proof payload verifies for a caller-derived challenge under the
-/// statement's proof family: the XEdDSA families verify their own strict
+/// statement's proof family: the XEdDSA family verifies its own strict
 /// rule set, and the signature families verify a multi-sig payload over the
 /// challenge bytes. A stateful signing key requires the caller's
 /// [`SignStateGuard`] as the statement rules require it, and a stateless
@@ -571,12 +575,11 @@ fn read_guard_varbytes(bytes: &[u8]) -> Result<(Vec<u8>, &[u8]), MultiproofError
 mod tests {
     use super::*;
     use crate::Builder;
-    use crate::{SchemeClass, Slot};
-    use multi_cid::Cid;
+    use crate::role::null_link;
+    use crate::{Family, Purpose, Role, SchemeClass, Slot};
     use multi_codec::Codec;
     use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
     use multi_sponge::SpongeMode;
-    use multi_trait::Null as _;
 
     #[test]
     fn test_guard_records_a_leaf_once() {
@@ -696,15 +699,16 @@ mod tests {
 
     /// the fixed position context of the verifier tests
     ///
-    /// The host-owned freshness-v2 inputs carry fixed values: the fields
+    /// The host-owned freshness inputs carry fixed values: the fields
     /// fold into the derivation, so any fixed value keeps every fixture
-    /// deterministic.
+    /// deterministic. The links carry the null link: all three link
+    /// attributes of a genesis position compare equal this way.
     fn position() -> freshness::PositionContext {
         freshness::PositionContext {
-            log_genesis_cid: Cid::null(),
-            prev_cid: Cid::null(),
+            log_genesis_link: null_link(),
+            prev_link: null_link(),
             seqno: 42,
-            lipmaa_cid: Cid::null(),
+            lipmaa_link: null_link(),
             entry_version: 1,
             protocol_version: 1,
             subject: b"verifier-test-subject".to_vec(),
@@ -715,31 +719,33 @@ mod tests {
 
     /// build a key-publication statement for the key pair
     ///
-    /// The proof data is the wire bytes of `ms`; every other attribute is
-    /// fixed, with the statement's proof-system codec and scheme suite
+    /// The family payload is the wire bytes of `ms`; every other attribute
+    /// is fixed, with the statement's proof-system codec and scheme suite
     /// naming the signing class of the key. The statement validates at
     /// build, which is the same validation the verifier re-runs through the
     /// transcript constructor.
     fn key_publication_statement(
         public: &Multikey,
         ms: &multi_sig::Multisig,
-        proof_codec: Codec,
         suite: &str,
     ) -> Multiproof {
         let key_wire = Vec::from(public.clone());
-        Builder::new(proof_codec)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&Vec::from(ms.clone()))
-            .with_proof_role(1)
-            .with_key_algorithm(public.codec())
-            .with_public_key(&key_wire)
-            .with_context(b"verifier-unit")
-            .with_subject(b"verifier-test-subject")
-            .with_freshness(&position().derive_freshness().unwrap())
-            .with_scheme_suite(suite)
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap()
+        Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(Vec::from(ms.clone()))
+        .with_key_algorithm(public.codec())
+        .with_public_key(&key_wire)
+        .with_context(b"verifier-unit")
+        .with_subject(b"verifier-test-subject")
+        .with_freshness(&position().derive_freshness().unwrap())
+        .with_scheme_suite(suite)
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap()
     }
 
     /// sign the `sign-message` challenge of a proof-free statement
@@ -769,23 +775,26 @@ mod tests {
         let position = position();
 
         // a placeholder statement derives the challenge
-        let placeholder = Builder::new(Codec::MlDsa65Msig)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::MlDsa65Pub)
-            .with_public_key(&Vec::from(public.clone()))
-            .with_context(b"verifier-unit")
-            .with_subject(b"verifier-test-subject")
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let placeholder = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(Codec::MlDsa65Pub)
+        .with_public_key(&Vec::from(public.clone()))
+        .with_context(b"verifier-unit")
+        .with_subject(b"verifier-test-subject")
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("ml-dsa-65-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let ms = sign_statement_challenge(&secret, &placeholder);
 
         // the real statement carries the signed challenge as its proof
-        let statement = key_publication_statement(&public, &ms, Codec::MlDsa65Msig, "ml-dsa-65-v1");
+        let statement = key_publication_statement(&public, &ms, "ml-dsa-65-v1");
         let mut guard = SignStateGuard::new();
         verify_key_publication_pop(&statement, &position, Some(&mut guard)).unwrap();
         // a stateless key needs no guard
@@ -796,19 +805,22 @@ mod tests {
     fn test_key_publication_rejects_a_tampered_proof() {
         let (secret, public) = ml_dsa_65_keypair();
         let position = position();
-        let placeholder = Builder::new(Codec::MlDsa65Msig)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::MlDsa65Pub)
-            .with_public_key(&Vec::from(public.clone()))
-            .with_context(b"verifier-unit")
-            .with_subject(b"verifier-test-subject")
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("ml-dsa-65-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let placeholder = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(Codec::MlDsa65Pub)
+        .with_public_key(&Vec::from(public.clone()))
+        .with_context(b"verifier-unit")
+        .with_subject(b"verifier-test-subject")
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("ml-dsa-65-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let mut ms = sign_statement_challenge(&secret, &placeholder);
 
         // a flipped signature byte fails the cryptographic verify while
@@ -820,45 +832,51 @@ mod tests {
             .get_mut(&multi_sig::AttrId::SigData)
             .expect("the signature carried signature data");
         sig_attr[10] ^= 0x01;
-        let statement = key_publication_statement(&public, &ms, Codec::MlDsa65Msig, "ml-dsa-65-v1");
+        let statement = key_publication_statement(&public, &ms, "ml-dsa-65-v1");
         let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
         assert!(
-            !matches!(err, Error::Multiproof(MultiproofError::RoleMismatch { .. }))
-                && !matches!(
-                    err,
-                    Error::Multiproof(MultiproofError::CodecMismatch { .. })
-                ),
+            !matches!(
+                err,
+                Error::Multiproof(MultiproofError::PurposeMismatch { .. })
+            ) && !matches!(
+                err,
+                Error::Multiproof(MultiproofError::CodecMismatch { .. })
+            ),
             "the tampered statement reached the cryptographic verify: {err:?}"
         );
     }
 
     #[test]
-    fn test_role_mismatch() {
+    fn test_purpose_mismatch() {
         let (_, public) = ed25519_keypair();
         let position = position();
-        // an authorization-role statement through the key-publication entry
-        // point rejects with the named role error before any further rule
-        let statement = Builder::new(Codec::EddsaMsig)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(0)
-            .with_key_algorithm(Codec::Ed25519Pub)
-            .with_public_key(&Vec::from(public.clone()))
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        // a log-event-authorization statement through the key-publication
+        // entry point rejects with the named purpose error before any
+        // further rule
+        let statement = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(Codec::Ed25519Pub)
+        .with_public_key(&Vec::from(public.clone()))
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
         assert!(
             matches!(
                 err,
-                Error::Multiproof(MultiproofError::RoleMismatch {
-                    expected: ProofRole::KeyPublication,
-                    found: ProofRole::Authorization,
+                Error::Multiproof(MultiproofError::PurposeMismatch {
+                    expected: Purpose::KeyPublicationAuthorization,
+                    found: Purpose::LogEventAuthorization,
                 })
             ),
-            "expected RoleMismatch, got {err:?}"
+            "expected PurposeMismatch, got {err:?}"
         );
         // and the reverse direction: a key-publication statement through the
         // authorization entry point
@@ -869,19 +887,18 @@ mod tests {
                 .with_signature_bytes(&[0u8; 64])
                 .try_build()
                 .unwrap(),
-            Codec::EddsaMsig,
             "eddsa-msig-v1",
         );
         let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
         assert!(
             matches!(
                 err,
-                Error::Multiproof(MultiproofError::RoleMismatch {
-                    expected: ProofRole::Authorization,
-                    found: ProofRole::KeyPublication,
+                Error::Multiproof(MultiproofError::PurposeMismatch {
+                    expected: Purpose::LogEventAuthorization,
+                    found: Purpose::KeyPublicationAuthorization,
                 })
             ),
-            "expected RoleMismatch, got {err:?}"
+            "expected PurposeMismatch, got {err:?}"
         );
     }
 
@@ -893,17 +910,20 @@ mod tests {
         // the EddsaMsig codec is a compat codec: without the feature the
         // authorization entry point rejects the statement closed, before
         // freshness and proof rules run
-        let statement = Builder::new(Codec::EddsaMsig)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&[0u8; 1])
-            .with_proof_role(0)
-            .with_key_algorithm(Codec::Ed25519Pub)
-            .with_public_key(&Vec::from(public.clone()))
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let statement = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(vec![0u8; 1])
+        .with_key_algorithm(Codec::Ed25519Pub)
+        .with_public_key(&Vec::from(public.clone()))
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let err = verify_authorization_pop(&statement, &position, None).unwrap_err();
         assert!(
             matches!(
@@ -929,19 +949,22 @@ mod tests {
             .try_build()
             .unwrap();
         let key_wire = Vec::from(key);
-        let statement = Builder::new(Codec::LamportMerkleBlake3256Sig)
-            .with_comment("verifier unit statement")
-            .with_proof_data(&Vec::from(ms))
-            .with_proof_role(1)
-            .with_key_algorithm(Codec::LamportMerkleBlake3256Pub)
-            .with_public_key(&key_wire)
-            .with_context(b"verifier-unit")
-            .with_subject(b"verifier-test-subject")
-            .with_freshness(&position.derive_freshness().unwrap())
-            .with_scheme_suite("lamport-merkle-blake3-256-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let statement = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_comment("verifier unit statement")
+        .with_payload(Vec::from(ms))
+        .with_key_algorithm(Codec::LamportMerkleBlake3256Pub)
+        .with_public_key(&key_wire)
+        .with_context(b"verifier-unit")
+        .with_subject(b"verifier-test-subject")
+        .with_freshness(&position.derive_freshness().unwrap())
+        .with_scheme_suite("lamport-merkle-blake3-256-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         // no guard at all fails closed before key parsing and crypto
         let err = verify_key_publication_pop(&statement, &position, None).unwrap_err();
         assert!(
@@ -963,9 +986,9 @@ mod tests {
         UpdateContext {
             subject: position.subject.clone(),
             seqno: position.seqno,
-            prev_cid: position.prev_cid.clone(),
-            lipmaa_cid: position.lipmaa_cid.clone(),
-            log_genesis_cid: position.log_genesis_cid.clone(),
+            prev_link: position.prev_link.clone(),
+            lipmaa_link: position.lipmaa_link.clone(),
+            log_genesis_link: position.log_genesis_link.clone(),
             entry_version: position.entry_version,
             protocol_version: position.protocol_version,
             published_key: Vec::from(public.clone()),
@@ -978,7 +1001,7 @@ mod tests {
     #[test]
     fn test_verify_evidence_runs_the_uniform_pipeline() {
         // a hand-built proposed update event and its evidence run every
-        // step of the canonical sequence: kind and attribute validation,
+        // step of the canonical sequence: purpose and attribute validation,
         // the codec allowlist consult, freshness, the path and key binding
         // checks, and the signature check
         let (secret, public) = ml_dsa_65_keypair();
@@ -995,8 +1018,8 @@ mod tests {
         let mut guard = SignStateGuard::new();
         verify_evidence(&pop.proof, &update, Some(&mut guard)).unwrap();
 
-        // the authorization kind runs the same mechanism with its own
-        // codec consult and its vacuous key binding
+        // the log-event-authorization purpose runs the same mechanism with
+        // its own codec consult and its vacuous key binding
         let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
         verify_evidence(&pop.proof, &update, None).unwrap();
     }
@@ -1048,11 +1071,12 @@ mod tests {
     }
 
     /// the declaration slot the run tests admit evidence through: the
-    /// authorization kind over the single-signer class, reusable codecs
-    /// included, as an extended-governing declaration admits
+    /// log-event-authorization purpose over the single-signer class,
+    /// reusable codecs included, as an extended-governing declaration
+    /// admits
     fn single_signer_slot() -> Slot {
         Slot::admitting(
-            [crate::ProofKind::Authorization.id()],
+            [Purpose::LogEventAuthorization.id()],
             [SchemeClass::SingleSigner],
             false,
         )
@@ -1142,7 +1166,7 @@ mod tests {
         // a one-time-only slot does not admit the reusable-classified
         // codec: the evidence is undeclared and consumes no count
         let one_time_only = Slot::admitting(
-            [crate::ProofKind::Authorization.id()],
+            [Purpose::LogEventAuthorization.id()],
             [SchemeClass::SingleSigner],
             true,
         )

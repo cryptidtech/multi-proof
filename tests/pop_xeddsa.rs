@@ -23,15 +23,15 @@ use curve25519_dalek::{
 };
 use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
-use multi_proof::freshness::PositionContext;
 use multi_proof::{
-    AttrId, Builder as StatementBuilder, Error, Multiproof, MultiproofError, ProofRole,
-    SignStateGuard, UpdateContext, check_key, check_path, create_authorization_pop,
-    create_key_publication_pop, transcript, verify_evidence, verify_key_publication_pop, xeddsa,
+    AttrId, Builder as StatementBuilder, Error, Family, Multiproof, MultiproofError,
+    PositionContext, Purpose, Role, SignStateGuard, UpdateContext, check_key, check_path,
+    create_authorization_pop, create_key_publication_pop, null_link, transcript, verify_evidence,
+    verify_key_publication_pop, xeddsa,
 };
 use multi_sig::{Builder as MultisigBuilder, Multisig, ViewBuilder as MultisigViewBuilder};
 use multi_sponge::SpongeMode;
-use multi_trait::{Null as _, TryDecodeFrom};
+use multi_trait::TryDecodeFrom;
 use multi_util::CodecInfo as _;
 
 /// the application context the key-publication statements of these tests
@@ -60,30 +60,21 @@ const ALICE_U: [u8; 32] = [
     0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
 ];
 
-/// a sha2-256 multihash over fixed bytes, as the CIDs of the position need
+/// a sha2-256 multihash over fixed bytes, as the links of the position are
 fn fixed_multihash(data: &[u8]) -> multi_hash::Multihash {
     let mut builder = multi_hash::Builder::new(Codec::Sha2256).unwrap();
     builder.update(data);
     builder.try_build().unwrap()
 }
 
-/// a fixed target CID over a sha2-256 multihash of the given bytes
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&fixed_multihash(data))
-        .try_build()
-        .unwrap()
-}
-
 /// the fixed position context of these tests: real genesis and predecessor
-/// CIDs, a non-lipmaa position, and a fixed subject
+/// links, a non-lipmaa position, and a fixed subject
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"pop-xeddsa genesis entry"),
-        prev_cid: fixed_cid(b"pop-xeddsa previous entry"),
+        log_genesis_link: fixed_multihash(b"pop-xeddsa genesis entry"),
+        prev_link: fixed_multihash(b"pop-xeddsa previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"pop-xeddsa-subject".to_vec(),
@@ -156,19 +147,22 @@ fn xeddsa_statement(key: &Multikey) -> Multiproof {
 /// a placeholder xeddsa key-publication statement over the given key and
 /// proof payload
 fn xeddsa_statement_with_payload(key: &Multikey, proof: &[u8]) -> Multiproof {
-    StatementBuilder::new(Codec::XeddsaMsig)
-        .with_comment("pop-xeddsa unit statement")
-        .with_proof_data(proof)
-        .with_proof_role(ProofRole::KeyPublication.id())
-        .with_key_algorithm(key.codec())
-        .with_public_key(&Vec::from(key.clone()))
-        .with_context(CONTEXT)
-        .with_subject(&position().subject)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_scheme_suite(SUITE)
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect("a placeholder xeddsa statement builds")
+    StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_comment("pop-xeddsa unit statement")
+    .with_payload(proof.to_vec())
+    .with_key_algorithm(key.codec())
+    .with_public_key(&Vec::from(key.clone()))
+    .with_context(CONTEXT)
+    .with_subject(&position().subject)
+    .with_freshness(&position().derive_freshness().unwrap())
+    .with_scheme_suite(SUITE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect("a placeholder xeddsa statement builds")
 }
 
 /// the family challenge of a statement, replayed through the documented
@@ -186,29 +180,23 @@ fn replayed_challenge(mp: &Multiproof) -> [u8; 32] {
     challenge
 }
 
-/// rebuild a statement around a new proof payload, keeping every other
+/// rebuild a statement around a new family payload, keeping every other
 /// container fact
-fn replace_proof_data(mp: &Multiproof, proof: &[u8]) -> Multiproof {
-    let mut builder = StatementBuilder::new(mp.codec()).with_comment(&mp.comment);
+fn replace_payload(mp: &Multiproof, proof: &[u8]) -> Multiproof {
+    let mut builder = StatementBuilder::new(mp.role(), mp.family(), mp.purpose())
+        .with_comment(mp.comment.as_str());
     for (id, value) in &mp.attributes {
-        if *id == AttrId::ProofData {
-            continue;
-        }
         builder = builder.with_attribute(*id, value.as_slice());
     }
     builder
-        .with_proof_data(proof)
+        .with_payload(proof.to_vec())
         .try_build()
         .expect("a statement re-assembled from a validated statement builds")
 }
 
-/// the proof payload of a statement, decoded as a Multisig
+/// the family payload of a statement, decoded as a Multisig
 fn proof_multisig(mp: &Multiproof) -> Multisig {
-    let bytes = mp
-        .attributes
-        .get(&AttrId::ProofData)
-        .expect("a statement carries its proof payload");
-    let (ms, rest) = Multisig::try_decode_from(bytes.as_slice())
+    let (ms, rest) = Multisig::try_decode_from(mp.payload())
         .expect("a produced proof payload decodes as a Multisig");
     assert!(rest.is_empty(), "the proof payload decodes completely");
     ms
@@ -405,7 +393,7 @@ fn test_high_s_rejects() {
         .with_signature_bytes(&body)
         .try_build()
         .expect("the tampered signature body builds");
-    let statement = replace_proof_data(&pop.proof, &Vec::from(tampered));
+    let statement = replace_payload(&pop.proof, &Vec::from(tampered));
 
     let err = verify_key_publication_pop(&statement, &position, None)
         .expect_err("a high-s signature rejects");
@@ -429,7 +417,7 @@ fn test_flipped_proof_byte_rejects() {
         .with_signature_bytes(&body)
         .try_build()
         .expect("the tampered signature body builds");
-    let statement = replace_proof_data(&pop.proof, &Vec::from(tampered));
+    let statement = replace_payload(&pop.proof, &Vec::from(tampered));
 
     let err = verify_key_publication_pop(&statement, &position, None)
         .expect_err("a flipped signature byte rejects");
@@ -470,29 +458,32 @@ fn test_flipped_statement_byte_rejects() {
 // -- role and codec gates
 
 /// the `XEdDSA` suite is key-publication only: an authorization statement
-/// over the suite cannot build — its registered role table allows the
-/// key-publication role only — and the prover's authorization entry consult
+/// over the suite cannot build — its registered purpose table allows the
+/// key-publication purpose only — and the prover's authorization entry consult
 /// rejects the codec closed
 #[test]
-fn test_role_misuse_rejects() {
-    let err = StatementBuilder::new(Codec::XeddsaMsig)
-        .with_comment("pop-xeddsa unit statement")
-        .with_proof_data(&[0u8; 1])
-        .with_proof_role(ProofRole::Authorization.id())
-        .with_key_algorithm(Codec::X25519Pub)
-        .with_public_key(&Vec::from(x25519_pub(&ALICE_U)))
-        .with_key_purpose(0)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_subject(&position().subject)
-        .with_scheme_suite(SUITE)
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect_err("the xeddsa role table rejects an authorization statement");
-    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, role }) = err else {
+fn test_purpose_misuse_rejects() {
+    let err = StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("pop-xeddsa unit statement")
+    .with_payload(vec![0u8; 1])
+    .with_key_algorithm(Codec::X25519Pub)
+    .with_public_key(&Vec::from(x25519_pub(&ALICE_U)))
+    .with_key_purpose(0)
+    .with_freshness(&position().derive_freshness().unwrap())
+    .with_subject(&position().subject)
+    .with_scheme_suite(SUITE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect_err("the xeddsa purpose table rejects an authorization statement");
+    let Error::Multiproof(MultiproofError::RoleNotAllowed { suite, purpose }) = err else {
         panic!("expected RoleNotAllowed, got {err:?}")
     };
     assert_eq!(suite, SUITE);
-    assert_eq!(role, ProofRole::Authorization);
+    assert_eq!(purpose, Purpose::LogEventAuthorization);
 
     let err = create_authorization_pop(&alice_secret(), SUITE, &position())
         .expect_err("an XEdDSA authorization prover call rejects");
@@ -554,25 +545,28 @@ fn test_key_codec_pairing_rejects() {
 
 // -- the per-suite proof cap
 
-/// the registered `XEdDSA` suite caps its proof payload at 4 KiB, and a
+/// the registered `XEdDSA` suite caps its family payload at 4 KiB, and a
 /// statement over the cap rejects closed at the build
 #[test]
 fn test_oversize_proof_rejects() {
     let key = x25519_pub(&ALICE_U);
     let payload = [0xEDu8; 4_097];
-    let err = StatementBuilder::new(Codec::XeddsaMsig)
-        .with_comment("pop-xeddsa unit statement")
-        .with_proof_data(&payload)
-        .with_proof_role(ProofRole::KeyPublication.id())
-        .with_key_algorithm(key.codec())
-        .with_public_key(&Vec::from(key))
-        .with_context(CONTEXT)
-        .with_subject(&position().subject)
-        .with_freshness(&position().derive_freshness().unwrap())
-        .with_scheme_suite(SUITE)
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .expect_err("a statement over the suite cap rejects");
+    let err = StatementBuilder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::KeyPublicationAuthorization,
+    )
+    .with_comment("pop-xeddsa unit statement")
+    .with_payload(payload.to_vec())
+    .with_key_algorithm(key.codec())
+    .with_public_key(&Vec::from(key))
+    .with_context(CONTEXT)
+    .with_subject(&position().subject)
+    .with_freshness(&position().derive_freshness().unwrap())
+    .with_scheme_suite(SUITE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .expect_err("a statement over the suite cap rejects");
     assert!(
         matches!(
             err,
@@ -594,9 +588,9 @@ fn update_record(position: &PositionContext, published_key: &[u8]) -> UpdateCont
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),

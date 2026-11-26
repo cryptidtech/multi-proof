@@ -14,16 +14,16 @@
 use std::fmt::Write as _;
 
 use multi_proof::{
-    CANONICAL_SCRIPTS, ProofKind, ProverScript, ScriptArtifact, ScriptRole, VerifierScript,
+    CANONICAL_SCRIPTS, ProverScript, ScriptArtifact, ScriptKind, ScriptRole, VerifierScript,
 };
 
 /// the name of one canonical artifact, as the component crate names it
 const fn artifact_name(artifact: &ScriptArtifact) -> &'static str {
     match (artifact.role, artifact.kind) {
-        (ScriptRole::Prover, ProofKind::Authorization) => "for-great-justice",
-        (ScriptRole::Verifier, ProofKind::Authorization) => "move-every-zig",
-        (ScriptRole::Prover, ProofKind::ProofOfPossession) => "all-your-base",
-        (ScriptRole::Verifier, ProofKind::ProofOfPossession) => "are-belong-to-us",
+        (ScriptRole::Prover, ScriptKind::Authorization) => "for-great-justice",
+        (ScriptRole::Verifier, ScriptKind::Authorization) => "move-every-zig",
+        (ScriptRole::Prover, ScriptKind::ProofOfPossession) => "all-your-base",
+        (ScriptRole::Verifier, ScriptKind::ProofOfPossession) => "are-belong-to-us",
     }
 }
 

@@ -2,7 +2,7 @@
 //! Known-answer table for the scheme-suite registry
 //!
 //! Pins every registered suite row against committed literal data: suite
-//! string, key codec, cap, activation status, authorization roles, scheme
+//! string, key codec, cap, activation status, authorization policy, scheme
 //! class, and one-time property. Also
 //! pins the allowlists to the registry rows they derive from and the PQ
 //! list to the first 33 entries of
@@ -40,7 +40,7 @@ type Expected = (
 /// other row is reusable.
 #[allow(clippy::large_const_arrays)]
 const EXPECTED_TABLE: [Expected; 57] = [
-    // 33 post-quantum signature suites: cap 256 KiB, every protocol role
+    // 33 post-quantum signature suites: cap 256 KiB, every protocol purpose
     (
         "xmss-2-10-256-v1",
         Codec::XmssSha210256Msig,
@@ -637,8 +637,8 @@ fn registry_rows_match_the_committed_table() {
         assert_eq!(row.cap, cap, "cap drift at suite {suite}");
         assert_eq!(row.status, status, "status drift at suite {suite}");
         assert_eq!(
-            row.roles.authorization, policy,
-            "authorization policy drift at suite {suite}"
+            row.roles.log_event_authorization, policy,
+            "log-event authorization policy drift at suite {suite}"
         );
         assert_eq!(
             row.roles.key_publication, key_publication,

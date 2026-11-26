@@ -2,42 +2,54 @@
 
 //! Statement protocol transcript integration tests.
 
-use multi_codec::Codec;
 use multi_proof::statement::{canonical_attributes, canonical_statement};
 use multi_proof::transcript::{
     DOMAIN, PROTOCOL_VERSION, STEP_LABELS, statement_steps, statement_transcript,
 };
-use multi_proof::{AttrId, Builder, Error, Multiproof, MultiproofError};
+use multi_proof::{
+    AttrId, Builder, CONTAINER_VERSION, Error, Family, Multiproof, MultiproofError, Purpose, Role,
+    SIGIL, SITE_LOCAL_BASE,
+};
 use multi_sponge::{Multisponge, SpongeMode};
 use multi_trait::EncodeInto;
-use multi_util::{CodecInfo, Varbytes, Varuint};
+use multi_util::{CodecInfo as _, Varbytes, Varuint};
 
 /// a valid, complete authorization statement over the eddsa-msig codec
 fn eddsa_statement() -> Multiproof {
-    Builder::new(Codec::EddsaMsig)
-        .with_comment("transcript integration tests")
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_subject(b"subject-bytes")
-        .with_key_purpose(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap()
+    Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("transcript integration tests")
+    .with_payload(vec![0x42u8; 64])
+    .with_subject(b"subject-bytes")
+    .with_key_purpose(0)
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap()
 }
 
-/// craft raw wire bytes for a container from attribute pairs
-fn wire(codec: Codec, comment: &str, attrs: &[(u64, Vec<u8>)]) -> Vec<u8> {
+/// craft raw well-formed wire bytes for a prover container from attribute
+/// pairs and a family payload: the evidence sigil, the container version,
+/// the role, family, and purpose header fields, the comment, the framed
+/// attribute count and pairs, and the framed payload
+fn wire(comment: &str, attrs: &[(u64, Vec<u8>)], payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
-    v.extend_from_slice(&Vec::from(Codec::MultiproofEvidence));
-    v.extend_from_slice(&Vec::from(codec));
+    v.extend_from_slice(&Vec::from(SIGIL));
+    v.extend_from_slice(&Vec::from(Varuint(CONTAINER_VERSION)));
+    v.extend_from_slice(&Vec::from(Varuint(Role::Prover.id())));
+    v.extend_from_slice(&Vec::from(Varuint(Family::SignedChallenge.id())));
+    v.extend_from_slice(&Vec::from(Varuint(Purpose::LogEventAuthorization.id())));
     v.extend_from_slice(&Varbytes::new(comment.as_bytes().to_vec()).encode_into());
     v.extend_from_slice(&Vec::from(Varuint(attrs.len() as u64)));
     for (id, value) in attrs {
         v.extend_from_slice(&Vec::from(Varuint(*id)));
         v.extend_from_slice(&Varbytes::new(value.clone()).encode_into());
     }
+    v.extend_from_slice(&Varbytes::new(payload.to_vec()).encode_into());
     v
 }
 
@@ -45,18 +57,20 @@ fn wire(codec: Codec, comment: &str, attrs: &[(u64, Vec<u8>)]) -> Vec<u8> {
 ///
 /// This is the verifier-side rebuild path: the documented absorb order,
 /// written out from the protocol definition rather than through the
-/// production absorb helper.
+/// production absorb helper. The role step binds the container header's
+/// role field, and an attribute the statement does not carry absorbs as a
+/// zero-length value under its label.
 fn replay_transcript(mp: &Multiproof) -> Multisponge {
     let empty: &[_] = &[];
     let mut ts = Multisponge::new(DOMAIN);
     ts.append_label(b"protocol", DOMAIN);
     ts.append_label(b"version", &Vec::from(Varuint(PROTOCOL_VERSION)));
     ts.append_label(
-        b"transcript-mode",
+        b"sponge-mode",
         &Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
     );
     ts.append_label(b"proof-codec", &Vec::from(mp.codec()));
-    ts.append_label(b"proof-role", attr_or(mp, AttrId::ProofRole, empty));
+    ts.append_label(b"proof-role", &Vec::from(Varuint(mp.role().id())));
     ts.append_label(b"key-algorithm", attr_or(mp, AttrId::KeyAlgorithm, empty));
     ts.append_label(b"public-key", attr_or(mp, AttrId::PublicKey, empty));
     ts.append_label(b"subject", attr_or(mp, AttrId::Subject, empty));
@@ -116,17 +130,20 @@ fn test_freshness_change_diverges() {
     // a statement verified against a stale freshness digest derives
     // different challenge bytes than the live position
     let mp = eddsa_statement();
-    let stale = Builder::new(Codec::EddsaMsig)
-        .with_comment("transcript integration tests")
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_subject(b"subject-bytes")
-        .with_key_purpose(0)
-        .with_freshness(&[8u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let stale = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment("transcript integration tests")
+    .with_payload(vec![0x42u8; 64])
+    .with_subject(b"subject-bytes")
+    .with_key_purpose(0)
+    .with_freshness(&[8u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let mut live = statement_transcript(&mp).unwrap();
     let mut old = statement_transcript(&stale).unwrap();
     assert_ne!(
@@ -145,13 +162,11 @@ fn test_mode_mismatch_rejects_at_validation() {
         SpongeMode::Keccak.as_u8()
     };
     let attrs: Vec<(u64, Vec<u8>)> = vec![
-        (0x00, vec![0x42u8; 64]),
-        (0x01, vec![0]),
         (0x08, vec![7u8; 32]),
         (0x09, b"eddsa-msig-v1".to_vec()),
         (0x0B, vec![other]),
     ];
-    let bytes = wire(Codec::EddsaMsig, "mode mismatch", &attrs);
+    let bytes = wire("mode mismatch", &attrs, &[0x42u8; 64]);
     let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
     assert!(matches!(
         err,
@@ -162,19 +177,22 @@ fn test_mode_mismatch_rejects_at_validation() {
 
 #[test]
 fn test_other_mode_is_unbuildable() {
-    // the builder refuses a transcript mode the runtime does not run
+    // the builder refuses a sponge mode the runtime does not run
     let other = if SpongeMode::ACTIVE == SpongeMode::Keccak {
         SpongeMode::Shake256
     } else {
         SpongeMode::Keccak
     };
-    let result = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(other)
-        .try_build();
+    let result = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 64])
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(other)
+    .try_build();
     assert!(matches!(
         result.unwrap_err(),
         Error::Multiproof(MultiproofError::SpongeModeMismatch { .. })
@@ -182,33 +200,19 @@ fn test_other_mode_is_unbuildable() {
 }
 
 #[test]
-fn test_pairing_mismatch_rejects() {
-    // the eddsa-msig codec pairs one-to-one with the eddsa-msig suite: any
-    // other registered suite string rejects with the pairing error
-    let result = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("ml-dsa-65-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build();
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::Multiproof(MultiproofError::UnknownSchemeSuite(_))
-    ));
-}
-
-#[test]
 fn test_unknown_suite_rejects() {
     // a suite string outside the registry rejects even though it satisfies
     // the attribute's shape rules
-    let result = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("not-in-the-registry-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build();
+    let result = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 64])
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("not-in-the-registry-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build();
     assert!(matches!(
         result.unwrap_err(),
         Error::Multiproof(MultiproofError::UnsupportedSuite(_))
@@ -219,13 +223,16 @@ fn test_unknown_suite_rejects() {
 fn test_gated_suite_fails_closed() {
     // the ml-kem suites stay registered but gated: no statement carries
     // them until the gate passes
-    let result = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("ml-kem-768-vg-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build();
+    let result = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0x42u8; 64])
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("ml-kem-768-vg-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build();
     assert!(matches!(
         result.unwrap_err(),
         Error::Multiproof(MultiproofError::UnsupportedSuite(_))
@@ -233,36 +240,38 @@ fn test_gated_suite_fails_closed() {
 }
 
 #[test]
-fn test_decode_rejects_unpaired_suite() {
-    // the decode path enforces the same registry pairing over raw wire
-    // bytes
+fn test_decode_rejects_unregistered_suite() {
+    // the decode path enforces the registry consult over raw wire bytes: a
+    // suite string outside the registry, shape-valid but unregistered,
+    // rejects closed at the decode the same way it rejects at the build
     let attrs: Vec<(u64, Vec<u8>)> = vec![
-        (0x00, vec![0x42u8; 64]),
-        (0x01, vec![0]),
         (0x08, vec![7u8; 32]),
-        (0x09, b"fn-dsa-1024-v1".to_vec()),
+        (0x09, b"not-in-the-registry-v1".to_vec()),
         (0x0B, vec![SpongeMode::ACTIVE.as_u8()]),
     ];
-    let bytes = wire(Codec::EddsaMsig, "unpaired suite", &attrs);
+    let bytes = wire("unregistered suite", &attrs, &[0x42u8; 64]);
     let err = Multiproof::try_from(bytes.as_slice()).unwrap_err();
     assert!(matches!(
         err,
-        Error::Multiproof(MultiproofError::UnknownSchemeSuite(_))
+        Error::Multiproof(MultiproofError::UnsupportedSuite(_))
     ));
 }
 
 #[test]
 fn test_proof_cap_rejects_oversize_payload() {
-    // the xmss suites cap the proof payload at 256 KiB: one byte over
+    // the xmss suites cap the family payload at 256 KiB: one byte over
     // rejects with the named error
     let oversized = vec![0u8; multi_proof::registry::CAP_PQ_SIG + 1];
-    let result = Builder::new(Codec::XmssSha210256Msig)
-        .with_proof_data(&oversized)
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("xmss-2-10-256-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build();
+    let result = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(oversized)
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("xmss-2-10-256-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build();
     let err = result.unwrap_err();
     assert!(matches!(
         err,
@@ -278,14 +287,17 @@ fn test_proof_cap_rejects_oversize_payload() {
 #[test]
 fn test_proof_cap_admits_exact_cap() {
     // a payload of exactly the suite cap builds
-    let mp = Builder::new(Codec::EddsaMsig)
-        .with_proof_data(&[0u8; multi_proof::registry::CAP_COMPAT_SIG])
-        .with_proof_role(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+    let mp = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_payload(vec![0u8; multi_proof::registry::CAP_COMPAT_SIG])
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let mut ts = statement_transcript(&mp).unwrap();
     let a = challenge(&mut ts, b"sign-message");
     let mut ts2 = statement_transcript(&mp).unwrap();
@@ -294,17 +306,22 @@ fn test_proof_cap_admits_exact_cap() {
 }
 
 #[test]
-fn test_identity_container_stays_outside_the_registry() {
-    // a site-local container carries an algorithm name, not a registry
-    // suite: it builds and transcribes without any registry row
-    let mp = Builder::new(Codec::Identity)
-        .with_proof_data(&[0x42u8; 64])
-        .with_proof_role(multi_proof::ROLE_SITE_LOCAL_BASE)
-        .with_role_name("site-local-system")
-        .with_attribute(AttrId::AlgorithmName, b"my-site-system")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
+fn test_site_local_stays_outside_the_registry() {
+    // a site-local container names its proof system with the algorithm
+    // name, not a registry suite: it builds and transcribes without any
+    // registry row
+    let mp = Builder::new(
+        Role::Prover,
+        Family::SiteLocal(SITE_LOCAL_BASE),
+        Purpose::SiteLocal(SITE_LOCAL_BASE),
+    )
+    .with_comment("site-local transcript")
+    .with_payload(vec![0x42u8; 64])
+    .with_role_name("site-local-system")
+    .with_algorithm_name("my-site-system")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
     let mut ts = statement_transcript(&mp).unwrap();
     let mut replay = replay_transcript(&mp);
     assert_eq!(
@@ -319,7 +336,7 @@ fn test_fips_safe_codec_membership() {
     {
         // the fips build runs the SHAKE256 duplex, a FIPS approved XOF on
         // the safe list
-        assert!(multi_hash::SAFE_FIPS_CODECS.contains(&Codec::Shake256));
+        assert!(multi_hash::SAFE_FIPS_CODECS.contains(&multi_codec::Codec::Shake256));
     }
     #[cfg(not(feature = "fips"))]
     {
@@ -333,9 +350,10 @@ fn test_fips_safe_codec_membership() {
 
 /// The step trace carries the canonical labels in absorb order: fourteen
 /// steps, the domain separator first and the canonical statement last, the
-/// mode step carrying the active mode's wire id, and the replay of the
-/// trace reproducing the built transcript's challenge. The two sponge
-/// modes hold their protocol ids in every build.
+/// mode step carrying the active mode's wire id, the role step carrying the
+/// container header's role field, and the replay of the trace reproducing
+/// the built transcript's challenge. The two sponge modes hold their
+/// protocol ids in every build.
 #[test]
 fn test_statement_steps_carry_the_canonical_label_order() {
     let mp = eddsa_statement();
@@ -361,6 +379,10 @@ fn test_statement_steps_carry_the_canonical_label_order() {
     assert_eq!(SpongeMode::Keccak.as_u8(), 0);
     assert_eq!(SpongeMode::Shake256.as_u8(), 1);
 
+    // the role step binds the container header's role field, not an
+    // attribute value
+    assert_eq!(steps[4].1, Vec::from(Varuint(mp.role().id())));
+
     // the replay of the trace derives the built transcript's challenge
     let mut replay = Multisponge::new(DOMAIN);
     for (label, data) in &steps {
@@ -371,23 +393,26 @@ fn test_statement_steps_carry_the_canonical_label_order() {
 }
 
 /// The step trace is proof-free: statements that differ only in their
-/// proof payload carry identical traces, so the absorb history binds the
+/// family payload carry identical traces, so the absorb history binds the
 /// proof-free statement.
 #[test]
 fn test_step_trace_is_proof_free() {
     let base = eddsa_statement();
-    let other = Builder::new(Codec::EddsaMsig)
-        .with_comment(&base.comment)
-        .with_proof_data(&[0xC7u8; 2048])
-        .with_proof_role(0)
-        .with_subject(b"subject-bytes")
-        .with_key_purpose(0)
-        .with_freshness(&[7u8; 32])
-        .with_scheme_suite("eddsa-msig-v1")
-        .with_transcript_mode(SpongeMode::ACTIVE)
-        .try_build()
-        .unwrap();
-    assert_ne!(base.attributes, other.attributes);
+    let other = Builder::new(
+        Role::Prover,
+        Family::SignedChallenge,
+        Purpose::LogEventAuthorization,
+    )
+    .with_comment(base.comment.as_str())
+    .with_payload(vec![0xC7u8; 2048])
+    .with_subject(b"subject-bytes")
+    .with_key_purpose(0)
+    .with_freshness(&[7u8; 32])
+    .with_scheme_suite("eddsa-msig-v1")
+    .with_sponge_mode(SpongeMode::ACTIVE)
+    .try_build()
+    .unwrap();
+    assert_ne!(base.payload(), other.payload());
     assert_eq!(statement_steps(&base), statement_steps(&other));
 }
 

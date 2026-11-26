@@ -5,17 +5,19 @@
 //! Three positive codec lists drive statement authorization and codec
 //! gating, all fail-closed: a codec outside the consultable lists never
 //! authorizes. `PQ_ONLY_SIGIL_CODECS` names the post-quantum signature
-//! sigils authorized for the authorization role in every build;
-//! `COMPAT_SIG_CODECS` names the six classic sigils that the `compat`
-//! feature additionally authorizes; and `KEM_POP_CODECS` names the KEM
-//! public-key codecs of the gate-pending KEM suites. Authorization
-//! consults only the first list, through
-//! [`authorize_authorization_role`]; key publication consults
-//! [`authorize_key_publication_role`], which admits the XEdDSA codec
-//! alongside the post-quantum list in every build and the compat list
-//! only under the `compat` feature.
+//! sigils authorized for the log-event-authorization purpose in every
+//! build; `COMPAT_SIG_CODECS` names the six classic sigils that the
+//! `compat` feature additionally authorizes; and `KEM_POP_CODECS` names the
+//! KEM public-key codecs of the gate-pending KEM suites. Authorization
+//! consults only the first list, through [`authorize_log_event`]; key
+//! publication consults [`authorize_key_publication`], which admits the
+//! XEdDSA codec alongside the post-quantum list in every build and the
+//! compat list only under the `compat` feature. The uniform pipeline
+//! consults [`authorize_purpose`], which dispatches the codec consult of
+//! the purpose the statement carries.
 
 use crate::error::MultiproofError;
+use crate::role::Purpose;
 use crate::xeddsa::is_xeddsa_codec;
 use multi_codec::Codec;
 
@@ -119,7 +121,8 @@ pub fn is_kem_pop_codec(codec: Codec) -> bool {
     KEM_POP_CODECS.contains(&codec)
 }
 
-/// consult the authorization allowlist active in this build for a codec
+/// consult the log-event-authorization allowlist active in this build for a
+/// codec
 ///
 /// Returns `Ok(())` for the post-quantum list unconditionally. Returns
 /// `Ok(())` for the compat list only when the `compat` feature is active.
@@ -130,7 +133,7 @@ pub fn is_kem_pop_codec(codec: Codec) -> bool {
 ///
 /// Reports [`MultiproofError::NonPqAuthorization`] for every codec outside
 /// the allowlist active in this build.
-pub fn authorize_authorization_role(codec: Codec) -> Result<(), crate::Error> {
+pub fn authorize_log_event(codec: Codec) -> Result<(), crate::Error> {
     if is_pq_signature_codec(codec) {
         return Ok(());
     }
@@ -141,9 +144,10 @@ pub fn authorize_authorization_role(codec: Codec) -> Result<(), crate::Error> {
     Err(MultiproofError::NonPqAuthorization(codec).into())
 }
 
-/// consult the key-publication allowlist active in this build for a codec
+/// consult the key-publication-authorization allowlist active in this build
+/// for a codec
 ///
-/// Returns `Ok(())` for the XEdDSA codec in every build — the XEdDSA family
+/// Returns `Ok(())` for the XEdDSA codec in every build — the XEdDSA suite
 /// is key-publication only, so its proof codec sits outside the signature
 /// lists — for the post-quantum list unconditionally, and for the compat
 /// list only when the `compat` feature is active. Every other codec in
@@ -154,7 +158,7 @@ pub fn authorize_authorization_role(codec: Codec) -> Result<(), crate::Error> {
 ///
 /// Reports [`MultiproofError::NonPqKeyPublication`] for every codec outside
 /// the allowlist active in this build.
-pub fn authorize_key_publication_role(codec: Codec) -> Result<(), crate::Error> {
+pub fn authorize_key_publication(codec: Codec) -> Result<(), crate::Error> {
     if is_xeddsa_codec(codec) || is_pq_signature_codec(codec) {
         return Ok(());
     }
@@ -165,21 +169,70 @@ pub fn authorize_key_publication_role(codec: Codec) -> Result<(), crate::Error> 
     Err(MultiproofError::NonPqKeyPublication(codec).into())
 }
 
-/// consult the codec allowlist of a proof kind in this build
+/// consult the codec allowlist of a purpose in this build
 ///
-/// The kind gate of the uniform pipeline: an evidence self-identifies its
-/// kind through the proof-role attribute, and the kind's role consults its
-/// own allowlist — the authorization consult for the authorization kind,
-/// the key-publication consult for the proof-of-possession kind.
+/// The purpose gate of the uniform pipeline: a statement carries its
+/// purpose in the container header, and the purpose consults its own
+/// allowlist — the log-event consult for the log-event-authorization
+/// purpose, the key-publication consult for the
+/// key-publication-authorization purpose. A site-local purpose is a
+/// fail-closed consult: no built-in codec allowlist serves one.
 ///
 /// # Errors
 ///
 /// Reports the consult's named error when the codec is outside the
-/// allowlist the kind's role consults in this build.
-pub fn authorize_kind(kind: crate::ProofKind, codec: Codec) -> Result<(), crate::Error> {
-    if kind == crate::ProofKind::Authorization {
-        authorize_authorization_role(codec)
-    } else {
-        authorize_key_publication_role(codec)
+/// allowlist the purpose consults in this build.
+pub fn authorize_purpose(purpose: Purpose, codec: Codec) -> Result<(), crate::Error> {
+    match purpose {
+        Purpose::LogEventAuthorization => authorize_log_event(codec),
+        Purpose::KeyPublicationAuthorization => authorize_key_publication(codec),
+        Purpose::SiteLocal(_) => Err(MultiproofError::NonPqAuthorization(codec).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the raw wire id of a site-local purpose used by these tests
+    const SITE_LOCAL_ID: u64 = 1 << 32;
+
+    #[test]
+    fn test_pq_signature_codecs_authorize_for_log_event() {
+        for codec in PQ_ONLY_SIGIL_CODECS {
+            authorize_log_event(codec).unwrap();
+            authorize_key_publication(codec).unwrap();
+            authorize_purpose(Purpose::LogEventAuthorization, codec).unwrap();
+            authorize_purpose(Purpose::KeyPublicationAuthorization, codec).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_xeddsa_authorizes_for_key_publication_only() {
+        authorize_key_publication(Codec::XeddsaMsig).unwrap();
+        authorize_purpose(Purpose::KeyPublicationAuthorization, Codec::XeddsaMsig).unwrap();
+        let err = authorize_purpose(Purpose::LogEventAuthorization, Codec::XeddsaMsig).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::Error::Multiproof(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig))
+        ));
+    }
+
+    #[test]
+    fn test_kem_codecs_fail_closed() {
+        for codec in KEM_POP_CODECS {
+            assert!(authorize_log_event(codec).is_err());
+            assert!(authorize_key_publication(codec).is_err());
+        }
+    }
+
+    #[test]
+    fn test_site_local_purpose_fails_closed() {
+        let purpose = Purpose::SiteLocal(SITE_LOCAL_ID);
+        let err = authorize_purpose(purpose, Codec::MlDsa65Msig).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::Error::Multiproof(MultiproofError::NonPqAuthorization(_))
+        ));
     }
 }

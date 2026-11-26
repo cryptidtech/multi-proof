@@ -15,21 +15,21 @@
 //! ## Canonicalization rules
 //!
 //! - The re-encode rule: the decoded `Multisig` must re-encode to exactly
-//!   the proof-data attribute bytes, which rejects trailing bytes, an
+//!   the family payload bytes, which rejects trailing bytes, an
 //!   alternative attribute order, and any other non-canonical framing on
 //!   the wire.
 //! - Algorithmic codec equality: the proof codec must belong to the same
 //!   key algorithm the statement's public key names, so a statement cannot
 //!   label one algorithm with another algorithm's signature codec.
-//! - ECDSA low-`s`: the Es256, Es384, and Es521 codecs verify only a
-//!   signature whose `s` component is in the lower half of the curve order.
-//!   The underlying curve crates accept both halves, so the verifier-side
-//!   bound is enforced here. The Es256K codec carries no bound here: its
-//!   signing stack already emits the strict low-`s` form, while its
-//!   verification path accepts any `s` the curve math accepts, so that
-//!   codec's low-`s` guarantee rests on the prover side, not the verifier
-//!   side. Ed25519 enforces RFC 8032 canonically on both sides, so it needs
-//!   no bound either.
+//! - ECDSA low-`s`: the Es256, Es384, Es521, and Es256K codecs verify only
+//!   a signature whose `s` component is in the lower half of the curve
+//!   order. The underlying curve crates accept both halves, so the
+//!   verifier-side bound is enforced here, and it is owned by this
+//!   specification's verifier: the rejection applies to every codec of the
+//!   rule no matter what the signing stack itself emits. Ed25519 enforces
+//!   RFC 8032 canonically on both sides, so it needs no bound.
+//!   The prover side normalizes a high-`s` component to `s' = n - s` for
+//!   the same four codecs before the completed statement revalidates.
 //!
 //! ## Stateful keys
 //!
@@ -51,16 +51,16 @@ use multi_trait::TryDecodeFrom;
 use multi_util::CodecInfo;
 
 /// Curve bounds. The secp256k1 signing stack emits the strict low-`s`
-/// form, but its verification path does not enforce one, and this module
-/// supplies a verifier-side bound only for the three NIST curve codecs
-/// below; secp256k1 carries no bound here.
+/// form, but this specification's verifier owns the rejection for every
+/// codec of the rule, so the module carries the bound for the NIST curve
+/// codecs and for secp256k1 alike.
 ///
 /// Curve orders and their halves, as big-endian byte arrays. A signature
 /// component `s` is in the lower half exactly when `1 <= s <= n/2`, the
 /// comparison the underlying crates apply (`s > n >> 1` is high). The
 /// constants are the verified P-256, P-384, and P-521 orders (NIST SP
-/// 800-186, cross-checked against the curve crates' own constants), each
-/// shifted right by one bit.
+/// 800-186) and the secp256k1 order (SECG SEC 2), each shifted right by
+/// one bit.
 pub const P256_HALF_ORDER: [u8; 32] = [
     0x7f, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b, 0xcf, 0x42, 0x79, 0xdc, 0xe5, 0x61, 0x7e, 0x31, 0x92, 0xa8,
@@ -103,6 +103,18 @@ pub const P521_ORDER: [u8; 66] = [
     0xff, 0xfa, 0x51, 0x86, 0x87, 0x83, 0xbf, 0x2f, 0x96, 0x6b, 0x7f, 0xcc, 0x01, 0x48, 0xf7, 0x09,
     0xa5, 0xd0, 0x3b, 0xb5, 0xc9, 0xb8, 0x89, 0x9c, 0x47, 0xae, 0xbb, 0x6f, 0xb7, 0x1e, 0x91, 0x38,
     0x64, 0x09,
+];
+
+/// the lower half of the secp256k1 curve order
+pub const SECP256K1_HALF_ORDER: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+];
+
+/// the full curve order of secp256k1
+pub const SECP256K1_ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
 ];
 
 /// whether the proof-system codec is one of the signature-family codecs
@@ -188,29 +200,16 @@ pub(crate) const fn acceptable_key_codecs(proof: Codec) -> &'static [Codec] {
     }
 }
 
-/// the low-`s` bound of an ECDSA codec and the byte offset of its `s`
-/// component in the `r || s` signature form, or `None` for codecs without
-/// a bound to enforce: Secp256k1 enforces its own form, and non-ECDSA
-/// codecs have no scalar component
-const fn low_s_bound(proof: Codec) -> Option<(&'static [u8], usize)> {
+/// the low-`s` facts of an ECDSA codec: the full curve order, its lower
+/// half, and the byte offset of the `s` component in the `r || s`
+/// signature form, or `None` for codecs without a bound to enforce: EdDSA
+/// verifies canonically and non-ECDSA codecs have no scalar component
+const fn low_s_facts(proof: Codec) -> Option<(&'static [u8], &'static [u8], usize)> {
     match proof {
-        Codec::Es256Msig => Some((&P256_HALF_ORDER, 32)),
-        Codec::Es384Msig => Some((&P384_HALF_ORDER, 48)),
-        Codec::Es521Msig => Some((&P521_HALF_ORDER, 66)),
-        _ => None,
-    }
-}
-
-/// the full curve order behind a low-`s` bound, by scalar byte width
-///
-/// `None` for any width the bounds table does not name, so a future width
-/// added to `low_s_bound` without an order here fails closed in the
-/// caller's named error instead of subtracting against a wrong order.
-const fn order_of(scalar_len: usize) -> Option<&'static [u8]> {
-    match scalar_len {
-        32 => Some(&P256_ORDER),
-        48 => Some(&P384_ORDER),
-        66 => Some(&P521_ORDER),
+        Codec::Es256Msig => Some((&P256_ORDER, &P256_HALF_ORDER, 32)),
+        Codec::Es384Msig => Some((&P384_ORDER, &P384_HALF_ORDER, 48)),
+        Codec::Es521Msig => Some((&P521_ORDER, &P521_HALF_ORDER, 66)),
+        Codec::Es256KMsig => Some((&SECP256K1_ORDER, &SECP256K1_HALF_ORDER, 32)),
         _ => None,
     }
 }
@@ -225,26 +224,23 @@ const fn order_of(scalar_len: usize) -> Option<&'static [u8]> {
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::InvalidAttribute`] on the proof-data
-/// attribute for a short signature or an `s` component above
-/// `floor(n/2)`, and the transparent multi-sig error when the statement
-/// carries no signature data at all.
+/// Reports [`MultiproofError::InvalidProofPayload`] for a short signature
+/// or an `s` component above `floor(n/2)`, and the transparent multi-sig
+/// error when the statement carries no signature data at all.
 pub(crate) fn require_low_s(proof: Codec, ms: &Multisig) -> Result<(), Error> {
-    let Some((half, scalar_len)) = low_s_bound(proof) else {
+    let Some((_, half, scalar_len)) = low_s_facts(proof) else {
         return Ok(());
     };
     let sig_data = sig_data(ms)?;
     if sig_data.len() != 2 * scalar_len {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "signature data does not have the r||s length of the codec",
         )
         .into());
     }
     let s = &sig_data[scalar_len..];
     if s > half {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "signature s is not in the lower half of the curve order",
         )
         .into());
@@ -264,17 +260,16 @@ pub(crate) fn require_low_s(proof: Codec, ms: &Multisig) -> Result<(), Error> {
 /// # Errors
 ///
 /// Reports the transparent multi-sig error when the signature carries no
-/// signature data, [`MultiproofError::InvalidAttribute`] when the
+/// signature data, [`MultiproofError::InvalidProofPayload`] when the
 /// signature data does not have exactly the `r || s` length of the codec,
 /// and the same error for an `s` component at or above the curve order,
 /// which no curve signature can carry.
 pub(crate) fn normalize_low_s(proof: Codec, sig_data: &mut [u8]) -> Result<(), Error> {
-    let Some((half, scalar_len)) = low_s_bound(proof) else {
+    let Some((order, half, scalar_len)) = low_s_facts(proof) else {
         return Ok(());
     };
     if sig_data.len() != 2 * scalar_len {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "signature data does not have the r||s length of the codec",
         )
         .into());
@@ -284,16 +279,8 @@ pub(crate) fn normalize_low_s(proof: Codec, sig_data: &mut [u8]) -> Result<(), E
         // a component at or above the curve order names no curve scalar: a
         // freshly signed component is always below it, so this is caller
         // misuse, not a form to normalize
-        let Some(order) = order_of(scalar_len) else {
-            return Err(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
-                "the codec carries no curve order behind its low-s bound",
-            )
-            .into());
-        };
         if &*s >= order {
-            return Err(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            return Err(MultiproofError::InvalidProofPayload(
                 "signature s is at or above the curve order",
             )
             .into());
@@ -351,8 +338,8 @@ fn sig_data(ms: &Multisig) -> Result<Vec<u8>, Error> {
 ///
 /// # Errors
 ///
-/// Reports [`MultiproofError::InvalidAttribute`] on the proof-data
-/// attribute for a stateful signature without its index: an XMSS signature
+/// Reports [`MultiproofError::InvalidProofPayload`] for a stateful
+/// signature without its index: an XMSS signature
 /// without the index attribute, or a Merkle signature shorter than its
 /// framed header.
 fn stateful_leaf_index(codec: Codec, ms: &Multisig) -> Result<u64, Error> {
@@ -360,16 +347,14 @@ fn stateful_leaf_index(codec: Codec, ms: &Multisig) -> Result<u64, Error> {
         codec,
         Codec::XmssSha210256Msig | Codec::XmssSha216256Msig | Codec::XmssSha220256Msig
     ) {
-        let index = ms.sig_index().ok_or(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        let index = ms.sig_index().ok_or(MultiproofError::InvalidProofPayload(
             "stateful signature without its leaf index",
         ))?;
         return Ok(u64::from(index));
     }
     let data = sig_data(ms)?;
     let Some(&index) = data.get(1) else {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "merkle signature is shorter than its framed header",
         )
         .into());
@@ -393,7 +378,7 @@ fn stateful_leaf_index(codec: Codec, ms: &Multisig) -> Result<u64, Error> {
 /// cryptographic verify, and a failed verify rolls the unbacked entry back.
 ///
 /// Statement validation already ran (a `Multiproof` a statement transcript
-/// accepted is valid), so a missing proof-data or public-key attribute
+/// accepted is valid), so a missing public-key attribute
 /// reports [`MultiproofError::MissingAttribute`] through the same named
 /// channel even though only containers assembled outside the statement
 /// rules can reach it.
@@ -402,10 +387,12 @@ fn stateful_leaf_index(codec: Codec, ms: &Multisig) -> Result<u64, Error> {
 ///
 /// Reports [`MultiproofError::UnsupportedProofCodec`] for a codec outside
 /// the signature family (site-local and XEdDSA systems hold their own
-/// callers), [`MultiproofError::CodecMismatch`] for a payload codec or key
-/// algorithm the statement does not name, the named low-`s` and
-/// canonicalization attribute errors, the stateful-guard errors, and the
-/// transparent multi-key error of a failing signature.
+/// callers), [`MultiproofError::InvalidProofPayload`] for a family payload
+/// that does not decode as the family requires,
+/// [`MultiproofError::CodecMismatch`] for a payload codec or key
+/// algorithm the statement does not name, the named low-`s` errors, the
+/// stateful-guard errors, and the transparent multi-key error of a failing
+/// signature.
 pub(crate) fn verify(
     mp: &Multiproof,
     challenge: &[u8; 32],
@@ -418,11 +405,10 @@ pub(crate) fn verify(
 
     // the payload is a Multisig of the statement's own codec, decoded
     // completely and canonically re-encoded against the statement's bytes
-    let proof_bytes = crate::views::attribute_bytes(mp, AttrId::ProofData)?;
+    let proof_bytes = mp.payload();
     let (ms, rest) = Multisig::try_decode_from(proof_bytes)?;
     if !rest.is_empty() {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "trailing bytes after the proof signature object",
         )
         .into());
@@ -431,8 +417,7 @@ pub(crate) fn verify(
     // re-encode to exactly the bytes the statement carries, which rejects
     // every non-canonical framing the decoder tolerates
     if Vec::from(ms.clone()) != *proof_bytes {
-        return Err(MultiproofError::InvalidAttribute(
-            AttrId::ProofData,
+        return Err(MultiproofError::InvalidProofPayload(
             "the proof signature object does not canonically re-encode",
         )
         .into());
@@ -534,6 +519,7 @@ pub fn declared_public_key(mp: &Multiproof) -> Result<Vec<u8>, MultiproofError> 
 mod tests {
     use super::*;
     use crate::Builder;
+    use crate::role::{Family, Purpose, Role};
     use multi_sponge::SpongeMode;
 
     #[test]
@@ -609,13 +595,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
                 "signature s is not in the lower half of the curve order"
             ))
         ));
 
-        // the same bound at the P-384 and P-521 widths
+        // the same bound at the P-384, P-521, and secp256k1 widths
         let mut data = [0u8; 96];
         data[48..].copy_from_slice(&P384_HALF_ORDER);
         require_low_s(
@@ -630,8 +615,7 @@ mod tests {
                     Codec::Es384Msig,
                     &multisig_with_sig(Codec::Es384Msig, &data)
                 ),
-                Err(Error::Multiproof(MultiproofError::InvalidAttribute(
-                    AttrId::ProofData,
+                Err(Error::Multiproof(MultiproofError::InvalidProofPayload(
                     "signature s is not in the lower half of the curve order"
                 )))
             ),
@@ -652,23 +636,54 @@ mod tests {
                     Codec::Es521Msig,
                     &multisig_with_sig(Codec::Es521Msig, &data)
                 ),
-                Err(Error::Multiproof(MultiproofError::InvalidAttribute(
-                    AttrId::ProofData,
+                Err(Error::Multiproof(MultiproofError::InvalidProofPayload(
                     "signature s is not in the lower half of the curve order"
                 )))
             ),
             "expected the named low-s rejection at the P-521 width"
         );
 
-        // Es256K carries no bound here: its signing stack emits the strict
-        // low-s form already, so a maximal s component is not a
+        // secp256k1 sits under the same verifier-owned rule: the signing
+        // stack emits the low-s form, but a maximal s component is still a
         // verification-policy error on this side
         let high = [0xffu8; 64];
-        require_low_s(
+        let err = require_low_s(
             Codec::Es256KMsig,
             &multisig_with_sig(Codec::Es256KMsig, &high),
         )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Multiproof(MultiproofError::InvalidProofPayload(
+                    "signature s is not in the lower half of the curve order"
+                ))
+            ),
+            "expected the named low-s rejection at the secp256k1 width"
+        );
+
+        // the half-order boundary itself: s == floor(n/2) stays low and
+        // s == floor(n/2) + 1 rejects at the secp256k1 width too
+        let mut data = [0u8; 64];
+        data[32..].copy_from_slice(&SECP256K1_HALF_ORDER);
+        require_low_s(
+            Codec::Es256KMsig,
+            &multisig_with_sig(Codec::Es256KMsig, &data),
+        )
         .unwrap();
+        data[63] += 1;
+        assert!(
+            matches!(
+                require_low_s(
+                    Codec::Es256KMsig,
+                    &multisig_with_sig(Codec::Es256KMsig, &data)
+                ),
+                Err(Error::Multiproof(MultiproofError::InvalidProofPayload(
+                    "signature s is not in the lower half of the curve order"
+                )))
+            ),
+            "expected the named low-s rejection one past the secp256k1 half-order"
+        );
     }
 
     #[test]
@@ -680,7 +695,7 @@ mod tests {
             let err = require_low_s(Codec::Es256Msig, &short).unwrap_err();
             assert!(matches!(
                 err,
-                Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofData, _))
+                Error::Multiproof(MultiproofError::InvalidProofPayload(_))
             ));
         }
     }
@@ -714,21 +729,37 @@ mod tests {
         normalize_low_s(Codec::Es256Msig, &mut data).unwrap();
         assert_eq!(data, before);
 
+        // the secp256k1 codec normalizes against its own order: the
+        // fixture component is the order minus one, the largest value a
+        // curve signature can carry
+        let mut data = [0u8; 64];
+        data[32..].copy_from_slice(&SECP256K1_ORDER);
+        data[63] -= 1;
+        normalize_low_s(Codec::Es256KMsig, &mut data).unwrap();
+        // n - (n - 1) == 1: the normalized component is a single unit
+        let mut unit = vec![0u8; 32];
+        unit[31] = 1;
+        assert_eq!(&data[32..], unit.as_slice());
+        require_low_s(
+            Codec::Es256KMsig,
+            &multisig_with_sig(Codec::Es256KMsig, &data),
+        )
+        .unwrap();
+
         // a component at or above the curve order is caller misuse
         let mut data = [0u8; 64];
         data[32..].copy_from_slice(&P256_ORDER);
         let err = normalize_low_s(Codec::Es256Msig, &mut data).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(
-                AttrId::ProofData,
+            Error::Multiproof(MultiproofError::InvalidProofPayload(
                 "signature s is at or above the curve order"
             ))
         ));
 
         // codecs without a bound pass through unchanged
         let mut unbound = [0xffu8; 64];
-        normalize_low_s(Codec::Es256KMsig, &mut unbound).unwrap();
+        normalize_low_s(Codec::EddsaMsig, &mut unbound).unwrap();
         assert_eq!(unbound, [0xffu8; 64]);
     }
 
@@ -738,7 +769,7 @@ mod tests {
         let err = normalize_low_s(Codec::Es256Msig, &mut data).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofData, _))
+            Error::Multiproof(MultiproofError::InvalidProofPayload(_))
         ));
     }
 
@@ -756,11 +787,12 @@ mod tests {
         expected[31] -= 1;
         assert_eq!(big_endian_sub(&P256_ORDER, &one), expected.to_vec());
         // borrow propagation across the whole width: n - half == half + 1,
-        // which holds because all three orders are odd
+        // which holds because all four orders are odd
         for (order, half) in [
             (&P256_ORDER[..], &P256_HALF_ORDER[..]),
             (&P384_ORDER[..], &P384_HALF_ORDER[..]),
             (&P521_ORDER[..], &P521_HALF_ORDER[..]),
+            (&SECP256K1_ORDER[..], &SECP256K1_HALF_ORDER[..]),
         ] {
             let mut half_plus_one = Vec::from(half);
             *half_plus_one.last_mut().unwrap() += 1;
@@ -783,7 +815,7 @@ mod tests {
         let err = stateful_leaf_index(Codec::XmssSha210256Msig, &ms).unwrap_err();
         assert!(matches!(
             err,
-            Error::Multiproof(MultiproofError::InvalidAttribute(AttrId::ProofData, _))
+            Error::Multiproof(MultiproofError::InvalidProofPayload(_))
         ));
 
         // a Lamport-Merkle signature indexes from its framed header's second
@@ -809,14 +841,17 @@ mod tests {
     fn test_site_local_statement_rejects_at_family_dispatch() {
         // a site-local statement passes statement validation but holds its
         // own proof system: the signature entry point rejects its codec
-        let mp = Builder::new(Codec::Identity)
-            .with_proof_data(&[0x77u8; 16])
-            .with_proof_role(crate::ROLE_SITE_LOCAL_BASE + 7)
-            .with_role_name("site")
-            .with_algorithm_name("site-alg")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SiteLocal(crate::SITE_LOCAL_BASE + 7),
+            Purpose::SiteLocal(crate::SITE_LOCAL_BASE),
+        )
+        .with_payload(vec![0x77u8; 16])
+        .with_role_name("site")
+        .with_algorithm_name("site-alg")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let mut guard = crate::verifier::SignStateGuard::new();
         let err = verify(&mp, &[0u8; 32], Some(&mut guard)).unwrap_err();
         assert!(matches!(
@@ -840,16 +875,19 @@ mod tests {
             .with_signature_bytes(&[0u8; 64])
             .try_build()
             .unwrap();
-        let mp = Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&Vec::from(ms))
-            .with_proof_role(0)
-            .with_key_algorithm(Codec::MlDsa65Pub)
-            .with_public_key(&Vec::from(key))
-            .with_freshness(&[0u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap();
+        let mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_payload(Vec::from(ms))
+        .with_key_algorithm(Codec::MlDsa65Pub)
+        .with_public_key(&Vec::from(key))
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
         let err = verify(&mp, &[0u8; 32], None).unwrap_err();
         assert!(
             matches!(
@@ -874,16 +912,19 @@ mod tests {
     /// an eddsa-msig-v1 statement that declares the given public key
     fn statement_declaring(key: Multikey) -> Multiproof {
         let ms = multisig_with_sig(Codec::EddsaMsig, &[0u8; 64]);
-        Builder::new(Codec::EddsaMsig)
-            .with_proof_data(&Vec::from(ms))
-            .with_proof_role(0)
-            .with_key_algorithm(key.codec())
-            .with_public_key(&Vec::from(key))
-            .with_freshness(&[0u8; 32])
-            .with_scheme_suite("eddsa-msig-v1")
-            .with_transcript_mode(SpongeMode::ACTIVE)
-            .try_build()
-            .unwrap()
+        Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::LogEventAuthorization,
+        )
+        .with_payload(Vec::from(ms))
+        .with_key_algorithm(key.codec())
+        .with_public_key(&Vec::from(key))
+        .with_freshness(&[0u8; 32])
+        .with_scheme_suite("eddsa-msig-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap()
     }
 
     #[test]

@@ -103,9 +103,10 @@
 //!     CreatedPop, Declaration, DeclarationRun, DataView, DataKind, EncodedMultiproof, Error,
 //!     Family, FOR_GREAT_JUSTICE_BLAKE3, FOR_GREAT_JUSTICE_HASH, FOR_GREAT_JUSTICE_SHA2_256,
 //!     FOR_GREAT_JUSTICE_WASM, KEM_POP_CODECS, KvpPairs, KvpValue, MAX_ATTRIBUTES,
-//!     MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
+//!     MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MPCITH_SEED_LABEL, MPCITH_SEED_LEN,
+//!     MOVE_EVERY_ZIG_BLAKE3, MOVE_EVERY_ZIG_HASH,
 //!     MOVE_EVERY_ZIG_SHA2_256, MOVE_EVERY_ZIG_WASM, Multiproof, MultiproofError,
-//!     OneTimeProperty, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL,
+//!     MpcithBinding, OneTimeProperty, PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, PROVER_SCRIPT_SIGIL,
 //!     ProverOutcome, PositionContext, PrefixPolicy, ProverScript, ProgramPolicy, Purpose,
 //!     ROLE_NAME_MAX,
 //!     Role, SCHEME_SUITE_MAX, SchemeClass, ScriptArtifact, ScriptContext, ScriptDescriptor,
@@ -116,7 +117,8 @@
 //!     authorize_log_event, authorize_purpose, canonical_script, check_key, check_path,
 //!     create_authorization_pop, create_key_publication_pop, create_site_local_pop,
 //!     declaration_digest, declared_public_key, derive_freshness, is_compat_signature_codec,
-//!     is_kem_pop_codec, is_pq_signature_codec, null_link, select_winner, sign_message_challenge,
+//!     is_kem_pop_codec, is_pq_signature_codec, mpcith_binding, mpcith_program, null_link,
+//!     select_winner, sign_message_challenge,
 //!     suite_for_key_codec, suite_for_name, suite_for_proof_codec, update_position,
 //!     verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
 //!     verify_proof, verify,
@@ -139,6 +141,8 @@
 //! let _ = (verify_evidence, verify_declaration, verify_proof, sign_message_challenge);
 //! let _ = (check_path, check_key, update_position);
 //! let _ = (derive_freshness, null_link);
+//! // the mpcith family surface binds as items
+//! let _ = (mpcith_binding, mpcith_program);
 //! // the declaration and winner-rules surface binds as items
 //! let _ = (declaration_digest, declared_public_key, select_winner);
 //! // the generic site-local entry point binds through its own signature
@@ -357,6 +361,10 @@ pub mod statement;
 /// two-stage program derivation
 pub mod program;
 
+/// The mpcith family's circuit material and engine dispatch
+#[cfg(feature = "mpcith")]
+pub mod mpcith;
+
 /// The statement protocol transcript over `Multisponge`
 pub mod transcript;
 
@@ -388,8 +396,9 @@ pub use verifier::{
 
 /// the canonical default program and the two-stage derivation surface
 pub use program::{
-    ChallengeSpec, DerivedRun, SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN, absorb_ids, default_program,
-    derive, derive_prover_program, is_derivation_resolved, xeddsa_program,
+    ChallengeSpec, DerivedRun, MPCITH_SEED_LABEL, MPCITH_SEED_LEN, MpcithBinding,
+    SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN, absorb_ids, default_program, derive,
+    derive_prover_program, is_derivation_resolved, mpcith_binding, mpcith_program, xeddsa_program,
 };
 
 /// the proposed-update-event input surface and the binding checks every

@@ -21,6 +21,14 @@
 //! full absorb history of the family in both its Montgomery and Edwards
 //! forms.
 //!
+//! The mpcith family runs by its own suite rule: the family's canonical
+//! program keeps the fourteen base absorb steps and squeezes the shared
+//! `mpcith-seed` challenge instead of the `sign-message` challenge. The
+//! squeeze yields the family engine's 32-octet `fs_seed`, and the suite
+//! layer derives the engine's second binding input, the statement digest,
+//! over the exact statement octets the `statement` step absorbs, so the
+//! proof binds to the statement the program replayed.
+//!
 //! ## Absorb sequence and the derivation rule
 //!
 //! Derivation is the only source of a prover program:
@@ -37,7 +45,7 @@
 //! rejects at the family check.
 
 use crate::transcript::{DOMAIN, PROTOCOL_VERSION};
-use crate::{AttrId, Error, Multiproof, MultiproofError, Role, statement, xeddsa};
+use crate::{AttrId, Error, Family, Multiproof, MultiproofError, Role, statement, xeddsa};
 use multi_sponge::{Multisponge, SpongeMode};
 use multi_transcript::{Instruction, Program, ProgramRole};
 use multi_util::{CodecInfo as _, Varuint};
@@ -199,6 +207,45 @@ fn canonical_program(specialized: bool) -> Program {
         .expect("the canonical program satisfies every cap and side rule")
 }
 
+/// the label the mpcith family's shared challenge squeeze records under
+///
+/// The mpcith family's suite rule squeezes this label over the statement
+/// transcript: the squeeze is the engine's `fs_seed` binding input, the
+/// 32-octet Fiat-Shamir seed the engine re-keys its Fiat-Shamir hashing
+/// with. The known-answer tests pin the squeeze for the transcript's
+/// committed statements.
+pub const MPCITH_SEED_LABEL: &[u8] = b"mpcith-seed";
+
+/// the octet count of the mpcith family's shared challenge squeeze
+///
+/// The engine's `fs_seed` binding input is 32 octets, and the suite rule
+/// squeezes exactly that length under [`MPCITH_SEED_LABEL`].
+pub const MPCITH_SEED_LEN: usize = 32;
+
+/// the mpcith family's canonical default program
+///
+/// The suite rule of the mpcith family: the fourteen base absorb steps of
+/// [`STEP_LABELS`] ride unchanged and in order, and the challenge step
+/// squeezes the [`MPCITH_SEED_LEN`]-octet `mpcith-seed` challenge instead
+/// of the `sign-message` challenge. The squeeze is the engine's `fs_seed`
+/// binding input, and [`mpcith_binding`] pairs it with the statement
+/// digest the suite layer derives over the exact statement octets.
+#[must_use]
+pub fn mpcith_program() -> Program {
+    let mut instructions: Vec<Instruction> = STEP_LABELS
+        .iter()
+        .map(|id| Instruction::Absorb {
+            data_id: id.to_vec(),
+        })
+        .collect();
+    instructions.push(Instruction::Challenge {
+        label: MPCITH_SEED_LABEL.to_vec(),
+        out_len: MPCITH_SEED_LEN,
+    });
+    Program::new(ProgramRole::Verifier, instructions)
+        .expect("the mpcith program satisfies every cap and side rule")
+}
+
 /// the raw value bytes of an attribute, or an empty slice when absent
 ///
 /// An absent attribute absorbs under its label with zero length, so the
@@ -329,14 +376,19 @@ pub(crate) fn statement_history(mp: &Multiproof) -> Result<Multisponge, Error> {
 
 /// the suite program a statement runs
 ///
-/// The suite rule of the verification pipeline: a statement whose
+/// The suite rule of the verification pipeline: a statement of the mpcith
+/// family runs the family's canonical program, whose challenge step
+/// squeezes the shared `mpcith-seed` challenge; a statement whose
 /// proof-system codec is a XEdDSA codec runs the suite variant that
 /// carries the two key-point specialization steps behind the base
-/// fourteen, and every other codec runs the canonical default program.
-/// The specialization steps ride the program like every other step, so
-/// one execution rule covers both suites.
+/// fourteen; and every other statement runs the canonical default
+/// program. The specialization steps ride the program like every other
+/// step, so one execution rule covers all three suite variants.
 #[must_use]
 pub(crate) fn statement_program(mp: &Multiproof) -> Program {
+    if mp.family() == Family::Mpcith {
+        return mpcith_program();
+    }
     if xeddsa::is_xeddsa_codec(mp.codec()) {
         xeddsa_program()
     } else {
@@ -344,15 +396,76 @@ pub(crate) fn statement_program(mp: &Multiproof) -> Program {
     }
 }
 
+/// execute a statement's suite program through its challenge squeeze
+///
+/// The shared execution rule of the statement-level challenge flows: the
+/// statement rules validate first — the container rules, the registry
+/// pairing, the per-suite proof cap, and the statement sponge mode — then
+/// the absorb steps resolve and absorb over one transcript in program
+/// order, and the single challenge step squeezes against the expected
+/// specification. Both sides call the same execution, so prover and
+/// verifier replay one absorb history over one transcript object.
+///
+/// # Errors
+///
+/// Returns the statement-rule errors of `Multiproof::validate_statement`,
+/// the resolution errors of the program's absorb steps, the transparent
+/// multisponge error of a failed squeeze, and
+/// [`MultiproofError::InvalidProofPayload`] when the program carries a
+/// challenge step outside `label` and `out_len`, a step that is neither an
+/// absorb nor a challenge, or no challenge step at all.
+fn statement_program_squeeze(
+    mp: &Multiproof,
+    program: &Program,
+    label: &[u8],
+    out_len: usize,
+) -> Result<Vec<u8>, Error> {
+    mp.validate_statement()?;
+    let mut transcript = Multisponge::new(DOMAIN);
+    for instruction in program.instructions() {
+        match instruction {
+            Instruction::Absorb { data_id } => {
+                let value = resolve(mp, data_id)?;
+                transcript.append_label(data_id, &value);
+            }
+            Instruction::Challenge {
+                label: squeeze_label,
+                out_len: squeeze_len,
+            } => {
+                if squeeze_label != label || *squeeze_len != out_len {
+                    return Err(MultiproofError::InvalidProofPayload(
+                        "the statement program squeezes a challenge outside its suite rule",
+                    )
+                    .into());
+                }
+                let mut squeeze = vec![0u8; out_len];
+                transcript.challenge_bytes(label, &mut squeeze)?;
+                return Ok(squeeze);
+            }
+            // the canonical programs carry no stage or check steps: the
+            // challenge squeeze ends the execution
+            _ => {
+                return Err(MultiproofError::InvalidProofPayload(
+                    "the statement program carries only absorb and challenge steps",
+                )
+                .into());
+            }
+        }
+    }
+    Err(MultiproofError::InvalidProofPayload("the statement program squeezes no challenge").into())
+}
+
 /// execute a statement's suite program and squeeze its challenge
 ///
 /// The function validates the statement — the container rules, the
 /// registry pairing, the per-suite proof cap, and the statement sponge
-/// mode — then resolves and absorbs every absorb instruction of the
-/// suite program in program order, and squeezes the program's challenge
-/// step. The canonical programs squeeze exactly the 32-byte
-/// `sign-message` challenge; a program carrying another challenge
-/// specification is not a statement sponge and rejects.
+/// mode — then resolves and absorbs every absorb instruction of the suite
+/// program in program order, and squeezes the program's challenge step.
+/// The signature suites the pipeline serves squeeze exactly the 32-byte
+/// `sign-message` challenge: the mpcith family's program squeezes the
+/// shared `mpcith-seed` challenge instead, so a statement of that family
+/// rejects here and derives through [`mpcith_binding`] with the engine's
+/// suite rule.
 ///
 /// Both sides call this one execution, so prover and verifier replay one
 /// absorb history and squeeze one challenge over one transcript object.
@@ -366,36 +479,71 @@ pub(crate) fn statement_program(mp: &Multiproof) -> Program {
 /// [`MultiproofError::InvalidProofPayload`] when the suite program
 /// carries a challenge step outside the canonical specification.
 pub(crate) fn statement_challenge(mp: &Multiproof) -> Result<[u8; 32], Error> {
-    mp.validate_statement()?;
-    let mut transcript = Multisponge::new(DOMAIN);
-    for instruction in statement_program(mp).instructions() {
-        match instruction {
-            Instruction::Absorb { data_id } => {
-                let value = resolve(mp, data_id)?;
-                transcript.append_label(data_id, &value);
-            }
-            Instruction::Challenge { label, out_len } => {
-                if label != SIGN_MESSAGE_LABEL || *out_len != SIGN_MESSAGE_LEN {
-                    return Err(MultiproofError::InvalidProofPayload(
-                        "the statement challenge is the 32-byte sign-message squeeze",
-                    )
-                    .into());
-                }
-                let mut challenge = [0u8; SIGN_MESSAGE_LEN];
-                transcript.challenge_bytes(label, &mut challenge)?;
-                return Ok(challenge);
-            }
-            // the canonical program carries no stage or check steps: the
-            // challenge squeeze ends the execution
-            _ => {
-                return Err(MultiproofError::InvalidProofPayload(
-                    "the statement program carries only absorb and challenge steps",
-                )
-                .into());
-            }
-        }
-    }
-    Err(MultiproofError::InvalidProofPayload("the statement program squeezes no challenge").into())
+    let squeeze = statement_program_squeeze(
+        mp,
+        &statement_program(mp),
+        SIGN_MESSAGE_LABEL,
+        SIGN_MESSAGE_LEN,
+    )?;
+    Ok(squeeze
+        .try_into()
+        .expect("the canonical challenge is exactly 32 octets"))
+}
+
+/// the engine binding inputs of the mpcith family's suite rule
+///
+/// The engine binds every proof to two 32-octet inputs the suite layer
+/// derives, both over the statement the program replayed: `fs_seed` is
+/// the `mpcith-seed` challenge squeeze the program's challenge step
+/// records, and `statement_digest` is the blake3 digest over the exact
+/// canonical statement octets the `statement` step absorbs. A proof made
+/// over one statement verifies only against the same pair, so a layer
+/// that presents one statement and digests another breaks the coupling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MpcithBinding {
+    /// the 32-octet Fiat-Shamir seed the engine re-keys its Fiat-Shamir
+    /// hashing with
+    pub fs_seed: [u8; 32],
+    /// the 32-octet blake3 digest over the statement's canonical octets
+    pub statement_digest: [u8; 32],
+}
+
+/// derive the mpcith family's engine binding inputs over a statement
+///
+/// The suite rule of the mpcith family runs the family's canonical
+/// program — the fourteen base absorb steps and the `mpcith-seed`
+/// challenge squeeze — over the statement, records the squeeze as the
+/// engine's `fs_seed`, and pairs it with the blake3 digest over the exact
+/// canonical statement octets the `statement` step absorbs. The engine
+/// cannot check the digest's coupling to the statement octets; this
+/// derivation is the suite layer's duty, and it digests the same octets
+/// it absorbed, byte for byte.
+///
+/// The binding derivation is family-neutral by design: a container that
+/// passes statement validation derives the same pair for the mpcith-style
+/// proof system that adopted the relation, and the site-local proof
+/// systems that drive the engine through their own surfaces derive the
+/// same inputs the built-in family would.
+///
+/// # Errors
+///
+/// Returns the statement-rule errors of `Multiproof::validate_statement`,
+/// the resolution errors of the canonical program's absorb steps, the
+/// transparent multisponge error of a failed squeeze, and
+/// [`MultiproofError::InvalidProofPayload`] when the family program
+/// carries a challenge step outside the shared `mpcith-seed`
+/// specification.
+pub fn mpcith_binding(mp: &Multiproof) -> Result<MpcithBinding, Error> {
+    let squeeze =
+        statement_program_squeeze(mp, &mpcith_program(), MPCITH_SEED_LABEL, MPCITH_SEED_LEN)?;
+    let fs_seed = squeeze
+        .try_into()
+        .expect("the mpcith squeeze is exactly 32 octets");
+    let statement_digest = statement::statement_digest(mp)?;
+    Ok(MpcithBinding {
+        fs_seed,
+        statement_digest,
+    })
 }
 
 /// the challenge specification a derived prover run copies unchanged
@@ -520,11 +668,35 @@ pub fn derive(mp: &Multiproof) -> Result<DerivedRun, Error> {
         )
         .into());
     }
-    let program = Program::decode(mp.payload()).map_err(|_| {
-        MultiproofError::InvalidProofPayload(
-            "the verifier container's payload decodes to no program",
-        )
-    })?;
+    // the mpcith family's verifier payload frames the challenge program
+    // with the family's circuit-steps material: the derivation copies the
+    // program alone, and the circuit material stays with the container it
+    // serves. Every other family pins the program alone as its payload.
+    let program = if mp.family() == Family::Mpcith {
+        #[cfg(feature = "mpcith")]
+        {
+            crate::mpcith::decode_verifier_payload(mp.payload())
+                .map_err(|_| {
+                    MultiproofError::InvalidProofPayload(
+                        "the family payload decodes to no program and circuit steps",
+                    )
+                })?
+                .0
+        }
+        #[cfg(not(feature = "mpcith"))]
+        {
+            return Err(MultiproofError::InvalidProofPayload(
+                "the build carries no engine for the family",
+            )
+            .into());
+        }
+    } else {
+        Program::decode(mp.payload()).map_err(|_| {
+            MultiproofError::InvalidProofPayload(
+                "the verifier container's payload decodes to no program",
+            )
+        })?
+    };
     derive_prover_program(&program)
 }
 
@@ -871,5 +1043,146 @@ mod tests {
         assert_ne!(derived, a);
         assert_eq!(derived.challenge.is_some(), a.challenge.is_some());
         assert_ne!(derived.challenge, a.challenge);
+    }
+
+    /// the site-local statement shape of the transcript known-answer
+    /// vectors: the container the pinned mpcith-seed squeezes bind
+    fn site_sample() -> Multiproof {
+        Builder::new(
+            Role::Prover,
+            Family::SiteLocal(crate::role::SITE_LOCAL_BASE + 7),
+            Purpose::SiteLocal(crate::role::SITE_LOCAL_BASE + 7),
+        )
+        .with_comment("transcript known-answer vector")
+        .with_payload(vec![0x77u8; 16])
+        .with_role_name("kat-site")
+        .with_algorithm_name("kat-alg")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap()
+    }
+
+    #[test]
+    fn test_mpcith_program_carries_the_family_suite_rule() {
+        let program = mpcith_program();
+        assert_eq!(program.role(), ProgramRole::Verifier);
+        // the fourteen base absorb steps ride unchanged and in order
+        let base: Vec<Vec<u8>> = default_program()
+            .instructions()
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::Absorb { data_id } => Some(data_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let family: Vec<Vec<u8>> = program
+            .instructions()
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::Absorb { data_id } => Some(data_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(family, base);
+        // the challenge step squeezes the shared mpcith-seed challenge
+        assert_eq!(
+            program.instructions().last(),
+            Some(&Instruction::Challenge {
+                label: MPCITH_SEED_LABEL.to_vec(),
+                out_len: MPCITH_SEED_LEN,
+            })
+        );
+    }
+
+    #[test]
+    fn test_statement_program_forks_on_the_suite_rules() {
+        // the signed-challenge families keep their codec rules: a suite
+        // whose proof-system codec is not a XEdDSA codec runs the canonical
+        // default program, a XEdDSA codec runs the suite variant, and every
+        // built-in mpcith statement can only derive through the family
+        // program once a gate release activates its suite
+        let signed = sample();
+        assert_eq!(statement_program(&signed), default_program());
+        let xeddsa_mp = Builder::new(
+            Role::Prover,
+            Family::SignedChallenge,
+            Purpose::KeyPublicationAuthorization,
+        )
+        .with_key_algorithm(multi_codec::Codec::X25519Pub)
+        .with_public_key(&{
+            use multi_key::{Builder as MkBuilder, ViewBuilder as MkViewBuilder};
+            let sk = MkBuilder::new(multi_codec::Codec::X25519Priv)
+                .with_key_bytes(&[0x42u8; 32])
+                .try_build()
+                .unwrap();
+            let conv = MkViewBuilder::new(&sk).conv().build().unwrap();
+            Vec::from(conv.to_public_key().unwrap())
+        })
+        .with_payload(vec![0x42u8; 32])
+        .with_subject(b"subject-bytes")
+        .with_freshness(&[7u8; 32])
+        .with_context(b"published/path")
+        .with_scheme_suite("xeddsa-x25519-v1")
+        .with_sponge_mode(SpongeMode::ACTIVE)
+        .try_build()
+        .unwrap();
+        assert_eq!(statement_program(&xeddsa_mp), xeddsa_program());
+        // the site-local families keep the canonical default program: the
+        // site-local systems that adopt the mpcith relation derive through
+        // mpcith_binding, whose family program carries the same base steps
+        let site = site_sample();
+        assert_eq!(statement_program(&site), default_program());
+        assert_eq!(
+            statement_program(&site).instructions().len(),
+            mpcith_program().instructions().len()
+        );
+    }
+
+    #[test]
+    fn test_mpcith_binding_derives_the_engine_inputs() {
+        let site = site_sample();
+        let binding = mpcith_binding(&site).unwrap();
+        // the squeeze equals the statement transcript's mpcith-seed
+        // challenge: the program replays the same absorb history and
+        // squeezes the same label
+        let mut replayed = transcript::statement_transcript(&site).unwrap();
+        let mut fs_seed = [0u8; MPCITH_SEED_LEN];
+        replayed
+            .challenge_bytes(MPCITH_SEED_LABEL, &mut fs_seed)
+            .unwrap();
+        assert_eq!(binding.fs_seed, fs_seed);
+        // the digest covers the exact canonical statement octets the
+        // statement step absorbs
+        assert_eq!(
+            binding.statement_digest,
+            statement::statement_digest(&site).unwrap()
+        );
+        // the derivation is deterministic over the same container
+        assert_eq!(mpcith_binding(&site).unwrap(), binding);
+    }
+
+    #[test]
+    fn test_the_binding_coupling_breaks_with_the_statement() {
+        // every bound byte change moves both engine inputs: the site pairs
+        // differ only in one attribute, and the two bindings differ in
+        // both fields
+        let first = mpcith_binding(&site_sample()).unwrap();
+        let second = mpcith_binding(
+            &Builder::new(
+                Role::Prover,
+                Family::SiteLocal(crate::role::SITE_LOCAL_BASE + 7),
+                Purpose::SiteLocal(crate::role::SITE_LOCAL_BASE + 7),
+            )
+            .with_comment("transcript known-answer vector")
+            .with_payload(vec![0x77u8; 16])
+            .with_role_name("kat-site")
+            .with_algorithm_name("kat-alg-2")
+            .with_sponge_mode(SpongeMode::ACTIVE)
+            .try_build()
+            .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(first.fs_seed, second.fs_seed);
+        assert_ne!(first.statement_digest, second.statement_digest);
     }
 }

@@ -231,7 +231,7 @@ use crate::transcript::{DOMAIN, STEP_LABELS};
 use crate::update::UpdateContext;
 use crate::verifier::SignStateGuard;
 use crate::xeddsa::{SPECIALIZATION_LABELS, specialization_steps};
-use crate::{AttrId, Error, Multiproof, verifier};
+use crate::{AttrId, Error, Family, Multiproof, verifier};
 use multi_codec::Codec;
 use multi_hash::{Builder as HashBuilder, Multihash};
 use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
@@ -347,10 +347,17 @@ const HOST_REASON_NO_EVIDENCE: &str = "the run carries no evidence container";
 
 /// the script reason of a family id the evidence does not carry
 const HOST_REASON_FAMILY: &str = "the evidence carries another proof family";
+/// the script reason of a build whose feature set carries no engine rule
+/// for the requested family
+#[cfg(not(feature = "mpcith"))]
+const HOST_REASON_NO_ENGINE: &str = "the build carries no engine for the family";
 
 /// the script reason of material ids that do not bind the evidence's key
 /// material
 const HOST_REASON_MATERIAL: &str = "the family material does not bind the evidence's key material";
+/// the script reason of a family material that decodes to no circuit steps
+#[cfg(feature = "mpcith")]
+const HOST_REASON_STEPS: &str = "the family material decodes to no circuit steps";
 
 /// the check result of a script-visible proof operation
 ///
@@ -2164,13 +2171,19 @@ impl ScriptContext {
     /// the family verification of a program run
     ///
     /// The family id names the proof family the evidence container must
-    /// carry, and a material ids field other than the empty must resolve to
-    /// the evidence's canonical key material. The family proof verifies
-    /// over the run's recorded squeeze, whose pairing rule the signature
-    /// check keeps: a recorded 32-byte squeeze under the check's rules. A
-    /// family whose rule engine the build carries verifies, and a family
-    /// without an active engine reports the family rule error the native
-    /// dispatch carries.
+    /// carry. The fork over the family picks the rule: a signed-challenge
+    /// family resolves a non-empty material ids field to the evidence's
+    /// canonical key material and verifies the proof over the run's
+    /// recorded 32-byte squeeze; an engine family resolves the run datum
+    /// to the circuit-steps material whose digest pins the ordered steps,
+    /// and the engine binds the proof to the run's recorded
+    /// `mpcith-seed` squeeze and the statement the evidence carries. The
+    /// suite layer validates the recorded squeeze against the shared
+    /// sponge before the engine runs: the binding derivation replays the
+    /// family program over the evidence statement, and a recorded
+    /// squeeze outside that derivation rejects. A build without the
+    /// engine feature, and a family whose engine rule the material
+    /// carries nowhere, rejects closed.
     fn run_verify_family(
         &self,
         family_id: u64,
@@ -2189,35 +2202,119 @@ impl ScriptContext {
         if family_id != multiproof.family().id() {
             return Err(HOST_REASON_FAMILY.to_string());
         }
-        if !material_ids.is_empty() {
-            let material =
-                self.resolve_data_id(material_ids, Some(multiproof), Some(position), supplied)?;
-            if multiproof
-                .attributes
-                .get(&AttrId::PublicKey)
-                .map(Vec::as_slice)
-                != Some(material.as_slice())
-            {
-                return Err(HOST_REASON_MATERIAL.to_string());
+        match multiproof.family() {
+            Family::SignedChallenge => {
+                if !material_ids.is_empty() {
+                    let material = self.resolve_data_id(
+                        material_ids,
+                        Some(multiproof),
+                        Some(position),
+                        supplied,
+                    )?;
+                    if multiproof
+                        .attributes
+                        .get(&AttrId::PublicKey)
+                        .map(Vec::as_slice)
+                        != Some(material.as_slice())
+                    {
+                        return Err(HOST_REASON_MATERIAL.to_string());
+                    }
+                }
+                // the family proof verifies over the run's recorded squeeze
+                let Some(challenge) = self.run.challenge.clone() else {
+                    return Err(HOST_REASON_CHALLENGE.to_string());
+                };
+                if challenge.len() != 32 {
+                    return Err(HOST_REASON_CHALLENGE.to_string());
+                }
+                let mut native = [0u8; 32];
+                native.copy_from_slice(&challenge);
+                match VerifyResult::of(verifier::verify_proof(
+                    multiproof,
+                    &native,
+                    guard.as_deref_mut(),
+                )) {
+                    VerifyResult::Valid => Ok(()),
+                    VerifyResult::Invalid(reason) => Err(reason),
+                }
+            }
+            _ => {
+                // the engine families name their circuit steps through the
+                // run datum: the material resolves to the circuit-steps
+                // material whose digest pins the ordered steps, and the
+                // engine binds the proof to the statement the evidence
+                // carries and the run's recorded squeeze
+                #[cfg(feature = "mpcith")]
+                {
+                    if material_ids.is_empty() {
+                        return Err(HOST_REASON_NO_DATA.to_string());
+                    }
+                    let material = self.resolve_data_id(
+                        material_ids,
+                        Some(multiproof),
+                        Some(position),
+                        supplied,
+                    )?;
+                    // the run's recorded squeeze is the engine's fs seed: the
+                    // run program squeezes the shared mpcith-seed challenge
+                    let Some(squeeze) = self.run.challenge.clone() else {
+                        return Err(HOST_REASON_CHALLENGE.to_string());
+                    };
+                    if self.run.challenge_label.as_deref()
+                        != Some(crate::program::MPCITH_SEED_LABEL)
+                        || squeeze.len() != crate::program::MPCITH_SEED_LEN
+                    {
+                        return Err(HOST_REASON_CHALLENGE.to_string());
+                    }
+                    // the suite layer validates the recorded squeeze against
+                    // the shared sponge: the mpcith binding replays the
+                    // family program over the evidence statement and
+                    // squeezes the shared mpcith-seed challenge, so a run
+                    // state recorded outside that binding is no state the
+                    // engine accepts
+                    let binding =
+                        crate::mpcith_binding(multiproof).map_err(|error| error.to_string())?;
+                    if squeeze.as_slice() != binding.fs_seed {
+                        return Err(HOST_REASON_CHALLENGE.to_string());
+                    }
+                    Self::engine_family_verification(multiproof, &binding.fs_seed, &material)
+                }
+                #[cfg(not(feature = "mpcith"))]
+                Err(HOST_REASON_NO_ENGINE.to_string())
             }
         }
-        // the family proof verifies over the run's recorded squeeze
-        let Some(challenge) = self.run.challenge.clone() else {
-            return Err(HOST_REASON_CHALLENGE.to_string());
-        };
-        if challenge.len() != 32 {
-            return Err(HOST_REASON_CHALLENGE.to_string());
-        }
-        let mut native = [0u8; 32];
-        native.copy_from_slice(&challenge);
-        match VerifyResult::of(verifier::verify_proof(
-            multiproof,
-            &native,
-            guard.as_deref_mut(),
-        )) {
-            VerifyResult::Valid => Ok(()),
-            VerifyResult::Invalid(reason) => Err(reason),
-        }
+    }
+
+    /// verify the engine families' proof over the resolved circuit material
+    ///
+    /// The material decodes as the circuit-steps descriptor whose digest
+    /// pins the ordered steps and the parameters. The engine installs over
+    /// the reconstructed circuit with the run's recorded squeeze as its
+    /// `fs_seed` and the statement layer's digest over the evidence's
+    /// canonical octets as its `statement_digest`, and it verifies the
+    /// evidence payload's framed proof over the statement bits the suite
+    /// rule derives from the evidence's public key.
+    #[cfg(feature = "mpcith")]
+    fn engine_family_verification(
+        multiproof: &Multiproof,
+        fs_seed: &[u8; 32],
+        material: &[u8],
+    ) -> Result<(), String> {
+        let steps = crate::mpcith::CircuitSteps::decode(material).map_err(|_| HOST_REASON_STEPS)?;
+        let statement_digest =
+            crate::statement::statement_digest(multiproof).map_err(|error| error.to_string())?;
+        let statement_bits =
+            crate::mpcith::statement_bits(multiproof).map_err(|error| error.to_string())?;
+        let engine = multi_mpcith::Kkw18::new(
+            steps.params(),
+            steps.circuit().as_ref(),
+            *fs_seed,
+            statement_digest,
+        )
+        .map_err(|error| format!("the engine rejects the family run: {error}"))?;
+        engine
+            .verify(multiproof.payload(), &statement_bits)
+            .map_err(|error| format!("the engine rejects the family proof: {error}"))
     }
 
     /// the number of check operations the run consumed from the check
@@ -4042,5 +4139,333 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, HOST_REASON_MATERIAL);
+    }
+
+    /// the engine-family fixtures and the two-stage run tests
+    #[cfg(feature = "mpcith")]
+    mod engine_family {
+        use super::*;
+        use crate::Builder;
+        use crate::mpcith::CircuitSteps;
+        use crate::program::MPCITH_SEED_LABEL;
+        use multi_mpcith::{Circuit, Gate, Kkw18, KkwParams};
+        use multi_sponge::SpongeMode;
+
+        /// the identity relation over the key wire: one and gate keeps the
+        /// engine's install rule, and one const-xor gate per remaining
+        /// input carries the bit, so the outputs reproduce the witness bits
+        /// whose octets are the multikey wire the statement publishes
+        #[derive(Clone)]
+        struct IdentityCircuit {
+            inputs: u32,
+            gates: Vec<Gate>,
+            outputs: Vec<u32>,
+        }
+
+        impl IdentityCircuit {
+            fn new(inputs: u32) -> Self {
+                let mut gates = vec![Gate::And { a: 0, b: 0 }];
+                for input in 1..inputs {
+                    gates.push(Gate::XorConst { a: input, c: false });
+                }
+                Self {
+                    outputs: (inputs..inputs + gates.len() as u32).collect(),
+                    gates,
+                    inputs,
+                }
+            }
+        }
+
+        impl Circuit for IdentityCircuit {
+            fn num_inputs(&self) -> u32 {
+                self.inputs
+            }
+
+            fn gates(&self) -> &[Gate] {
+                &self.gates
+            }
+
+            fn output_wires(&self) -> &[u32] {
+                &self.outputs
+            }
+
+            fn clone_box(&self) -> Box<dyn Circuit> {
+                Box::new(self.clone())
+            }
+        }
+
+        /// the octet bits in the suite layer's packing order
+        fn bits_lsb_first(octets: &[u8]) -> Vec<bool> {
+            octets
+                .iter()
+                .flat_map(|octet| (0..8_u32).map(move |bit| (octet >> bit) & 1 == 1))
+                .collect()
+        }
+
+        /// the x25519 multikey wire the statement publishes and the
+        /// relation's outputs reproduce
+        fn engine_key() -> Vec<u8> {
+            use multi_key::{Builder as MkBuilder, ViewBuilder as MkViewBuilder};
+            let sk = MkBuilder::new(multi_codec::Codec::X25519Priv)
+                .with_key_bytes(&[0x37u8; 32])
+                .try_build()
+                .unwrap();
+            let conv = MkViewBuilder::new(&sk).conv().build().unwrap();
+            Vec::from(conv.to_public_key().unwrap())
+        }
+
+        /// the site-local engine container: the relation's key wire, the
+        /// proof payload, and the names the statement rules pair
+        fn engine_container(payload: Vec<u8>, algorithm: &str) -> Multiproof {
+            Builder::new(
+                crate::role::Role::Prover,
+                crate::role::Family::SiteLocal(crate::role::SITE_LOCAL_BASE + 3),
+                crate::role::Purpose::SiteLocal(crate::role::SITE_LOCAL_BASE + 3),
+            )
+            .with_key_algorithm(Codec::X25519Pub)
+            .with_public_key(&engine_key())
+            .with_role_name("engine-run")
+            .with_algorithm_name(algorithm)
+            .with_sponge_mode(SpongeMode::ACTIVE)
+            .with_payload(payload)
+            .try_build()
+            .unwrap()
+        }
+
+        /// the witness bits and the circuit they prove: the outputs
+        /// reproduce the key wire octets in the suite packing order
+        fn engine_fixture() -> (Vec<bool>, IdentityCircuit) {
+            let key = engine_key();
+            let inputs = (key.len() * 8) as u32;
+            (bits_lsb_first(&key), IdentityCircuit::new(inputs))
+        }
+
+        /// the challenge specification the engine families squeeze
+        fn engine_spec() -> crate::program::ChallengeSpec {
+            crate::program::ChallengeSpec {
+                label: MPCITH_SEED_LABEL.to_vec(),
+                out_len: 32,
+            }
+        }
+
+        /// the two-stage host: the prover run absorbs the canonical list,
+        /// deposits the relation material, and seals under `spec`
+        fn sealed_engine_host(
+            evidence: &Multiproof,
+            material: &[u8],
+            spec: &crate::program::ChallengeSpec,
+        ) -> ScriptContext {
+            let mut host = host();
+            let mut supplied = SuppliedValues::new();
+            supplied.insert(b"circuit-steps".to_vec(), material.to_vec());
+            let mut instructions = absorbs_over(&canonical_absorb_ids());
+            instructions.push(Instruction::Push {
+                data_id: b"circuit-steps".to_vec(),
+            });
+            instructions.push(Instruction::Seal);
+            let prover = Program::new(ProgramRole::Prover, instructions).unwrap();
+            host.run_prover_program(
+                "stage",
+                &prover,
+                Some(evidence),
+                None,
+                &supplied,
+                Some(spec),
+            )
+            .unwrap();
+            host
+        }
+
+        /// the family program: reopen the sealed state, replay the canon,
+        /// squeeze `label`, and verify the family over the deposited
+        /// material
+        fn engine_family_program(
+            family_id: u64,
+            material_ids: &[u8],
+            challenge_label: &[u8],
+        ) -> Program {
+            let mut instructions = vec![Instruction::Open {
+                seal_id: b"stage".to_vec(),
+            }];
+            instructions.extend(absorbs_over(&canonical_absorb_ids()));
+            instructions.push(Instruction::Challenge {
+                label: challenge_label.to_vec(),
+                out_len: 32,
+            });
+            instructions.push(Instruction::VerifyFamily {
+                family_id,
+                material_ids: material_ids.to_vec(),
+            });
+            Program::new(ProgramRole::Verifier, instructions).unwrap()
+        }
+
+        /// the proven evidence and its circuit material: the engine proof
+        /// over the identity relation rides the container payload, and the
+        /// material carries the ordered steps
+        fn engine_evidence(algorithm: &str) -> (Multiproof, CircuitSteps) {
+            let (witness_bits, circuit) = engine_fixture();
+            let steps = CircuitSteps::new(&circuit, KkwParams::picnic3_l1()).unwrap();
+            let binding =
+                crate::mpcith_binding(&engine_container(vec![0u8; 4], algorithm)).unwrap();
+            let engine = Kkw18::new(
+                KkwParams::picnic3_l1(),
+                &circuit,
+                binding.fs_seed,
+                binding.statement_digest,
+            )
+            .unwrap();
+            let proof = engine.prove(&witness_bits, &witness_bits).unwrap();
+            let evidence = engine_container(proof, algorithm);
+            assert_eq!(crate::mpcith_binding(&evidence).unwrap(), binding);
+            (evidence, steps)
+        }
+
+        #[test]
+        fn test_engine_family_verifies_over_the_run_handoff() {
+            let (evidence, steps) = engine_evidence("mpcith-rel");
+            let mut host = sealed_engine_host(&evidence, steps.to_bytes(), &engine_spec());
+            host.run_verifier_program(
+                "stage",
+                &engine_family_program(evidence.family().id(), b"circuit-steps", MPCITH_SEED_LABEL),
+                Some(&evidence),
+                &empty_update(),
+                &SuppliedValues::new(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(host.failed_checks(), 0);
+        }
+
+        #[test]
+        fn test_engine_family_rejects_a_foreign_family_id() {
+            let (evidence, steps) = engine_evidence("mpcith-rel");
+            let mut host = sealed_engine_host(&evidence, steps.to_bytes(), &engine_spec());
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &engine_family_program(
+                        evidence.family().id() + 1,
+                        b"circuit-steps",
+                        MPCITH_SEED_LABEL,
+                    ),
+                    Some(&evidence),
+                    &empty_update(),
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error, HOST_REASON_FAMILY);
+        }
+
+        #[test]
+        fn test_engine_family_rejects_a_tampered_material_deposit() {
+            let (evidence, steps) = engine_evidence("mpcith-rel");
+            // a one-bit edit inside the outputs breaks the descriptor's own
+            // wire bounds: the decode rejects closed
+            let mut tampered = steps.to_bytes().to_vec();
+            let last = tampered.len() - 1;
+            tampered[last] ^= 0x01;
+            let mut host = sealed_engine_host(&evidence, &tampered, &engine_spec());
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &engine_family_program(
+                        evidence.family().id(),
+                        b"circuit-steps",
+                        MPCITH_SEED_LABEL,
+                    ),
+                    Some(&evidence),
+                    &empty_update(),
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error, HOST_REASON_STEPS);
+
+            // a descriptor the relation never proved over still decodes and
+            // installs, and the engine rejects the proof at its own binding
+            let key = engine_key();
+            let inputs = (key.len() * 8) as u32;
+            let mut gates = vec![Gate::And { a: 0, b: 0 }];
+            for input in 1..inputs {
+                gates.push(Gate::XorConst {
+                    a: input,
+                    c: input == 5,
+                });
+            }
+            let foreign = IdentityCircuit {
+                outputs: (inputs..inputs + gates.len() as u32).collect(),
+                gates,
+                inputs,
+            };
+            let foreign_steps = CircuitSteps::new(&foreign, KkwParams::picnic3_l1()).unwrap();
+            let mut host = sealed_engine_host(&evidence, foreign_steps.to_bytes(), &engine_spec());
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &engine_family_program(
+                        evidence.family().id(),
+                        b"circuit-steps",
+                        MPCITH_SEED_LABEL,
+                    ),
+                    Some(&evidence),
+                    &empty_update(),
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert!(error.contains("the engine rejects the family"));
+        }
+
+        #[test]
+        fn test_engine_family_rejects_a_foreign_challenge_spec() {
+            let (evidence, steps) = engine_evidence("mpcith-rel");
+            let mut host = sealed_engine_host(&evidence, steps.to_bytes(), &engine_spec());
+            // the family program's own challenge declaration carries the
+            // sign-message label, so the re-derived verifier state pairs no
+            // sealed state: the run-state pairing of the two-stage handoff
+            // rejects before the family dispatch
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &engine_family_program(
+                        evidence.family().id(),
+                        b"circuit-steps",
+                        crate::program::SIGN_MESSAGE_LABEL,
+                    ),
+                    Some(&evidence),
+                    &empty_update(),
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error, HOST_REASON_ABSORB);
+        }
+
+        #[test]
+        fn test_engine_family_rejects_a_swapped_statement() {
+            let (evidence, steps) = engine_evidence("mpcith-rel");
+            // the presented statement carries another name, so its digest
+            // moves while the absorb history stays put: the canon pairs,
+            // the binding squeeze stays equal, and the engine rejects the
+            // proof over the foreign statement digest
+            let swapped = engine_container(evidence.payload().to_vec(), "mpcith-rel-2");
+            let mut host = sealed_engine_host(&swapped, steps.to_bytes(), &engine_spec());
+            let error = host
+                .run_verifier_program(
+                    "stage",
+                    &engine_family_program(
+                        swapped.family().id(),
+                        b"circuit-steps",
+                        MPCITH_SEED_LABEL,
+                    ),
+                    Some(&swapped),
+                    &empty_update(),
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert!(error.contains("the engine rejects the family proof"));
+        }
     }
 }

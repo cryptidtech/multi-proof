@@ -51,7 +51,7 @@
 //! attribute order, to the transcript.
 
 use crate::multiproof::CONTAINER_VERSION;
-use crate::{AttrId, Multiproof, SIGIL};
+use crate::{AttrId, Error, Multiproof, SIGIL};
 use multi_trait::EncodeInto;
 use multi_util::{Varbytes, Varuint};
 
@@ -173,6 +173,46 @@ fn suggest_capacity(mp: &Multiproof) -> usize {
         .sum::<usize>()
         .saturating_add(mp.comment.len())
         .saturating_add(64)
+}
+
+/// the length of the statement digest the mpcith family's suite rule binds
+pub const STATEMENT_DIGEST_LEN: usize = 32;
+
+/// digest the canonical statement bytes
+///
+/// The blake3 digest over [`canonical_statement`]'s exact octets — the
+/// statement the `statement` absorb step carries, byte for byte. The
+/// mpcith family's suite rule pairs this digest with the family program's
+/// `mpcith-seed` challenge squeeze as the engine's two binding inputs, and
+/// the suite layer's duty is to digest the same statement octets it
+/// presents to the engine, so a proof made over one sponge verifies only
+/// against the statement octets that sponge absorbed. The digest covers
+/// the statement's role, family, and purpose fields like the wire form
+/// does, so two statements that differ in any bound byte derive different
+/// digests.
+///
+/// # Errors
+///
+/// Returns the transparent multi-hash error when the blake3 digest build
+/// fails; the codec's digest policy fixes exactly
+/// [`STATEMENT_DIGEST_LEN`] octets, and a shorter or longer digest is a
+/// derivation failure, not a digest to accept.
+/// Returns the transparent multi-hash error when the blake3 digest build
+/// fails; the codec's digest policy fixes exactly
+/// [`STATEMENT_DIGEST_LEN`] octets, and a shorter or longer digest is a
+/// derivation failure, not a digest to accept.
+pub fn statement_digest(mp: &Multiproof) -> Result<[u8; STATEMENT_DIGEST_LEN], Error> {
+    let canonical = canonical_statement(mp);
+    let mut builder = multi_hash::Builder::new(multi_codec::Codec::Blake3)?;
+    builder.update(&canonical);
+    builder.output_len(STATEMENT_DIGEST_LEN);
+    let digest = builder.try_build()?.as_ref().to_vec();
+    <[u8; STATEMENT_DIGEST_LEN]>::try_from(digest.as_slice()).map_err(|_| {
+        crate::Error::from(multi_hash::Error::hash_compute_failed(
+            multi_codec::Codec::Blake3,
+            "the statement digest is not exactly 32 bytes",
+        ))
+    })
 }
 
 #[cfg(test)]

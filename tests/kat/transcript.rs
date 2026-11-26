@@ -40,7 +40,9 @@ use std::path::Path;
 
 use multi_proof::statement::{ATTRS_FRAMING, canonical_attributes, canonical_statement};
 use multi_proof::transcript::{DOMAIN, PROTOCOL_VERSION, statement_transcript};
-use multi_proof::{AttrId, Builder, Family, Multiproof, Purpose, Role, SITE_LOCAL_BASE};
+use multi_proof::{
+    AttrId, Builder, Family, Multiproof, Purpose, Role, SITE_LOCAL_BASE, mpcith_binding,
+};
 use multi_sponge::{Multisponge, SpongeMode};
 use multi_util::{CodecInfo, Varuint};
 
@@ -434,4 +436,68 @@ fn test_documented_absorb_order_replays_the_committed_challenges() {
     // the framing constants the replay relies on are the protocol's
     assert_eq!(hex(DOMAIN), "776163632d706f70");
     assert_eq!(hex(ATTRS_FRAMING), "776163632d706f702d61747472732d7631");
+}
+
+/// the family suite rule derives the engine's binding pair over the
+/// committed vectors
+///
+/// The mpcith family's `fs_seed` binding input is the statement
+/// transcript's `mpcith-seed` squeeze, and its `statement_digest` binding
+/// input is the blake3 digest over the committed canonical statement
+/// octets. Both fixtures of the table derive through the suite rule, so
+/// the pins lock the family derivation to the same committed bytes the
+/// challenges bind.
+#[test]
+fn test_the_mpcith_binding_derives_over_the_committed_vectors() {
+    let eddsa = eddsa_statement();
+    let site = site_local_statement();
+
+    // the squeeze the family program records equals the committed
+    // mpcith-seed challenge of each vector
+    assert_eq!(
+        hex(&mpcith_binding(&eddsa).unwrap().fs_seed),
+        kat::EDDSA_CH_MPCITH_SEED
+    );
+    assert_eq!(
+        hex(&mpcith_binding(&site).unwrap().fs_seed),
+        kat::SITE_CH_MPCITH_SEED
+    );
+
+    // the digest covers the committed canonical statement bytes byte for
+    // byte: digest the committed statement wire and compare with the
+    // derivation
+    let committed_eddsa = fixture_bytes(kat::EDDSA_STMT);
+    let committed_site = fixture_bytes(kat::SITE_STMT);
+    let eddsa_digest = mpcith_binding(&eddsa).unwrap().statement_digest;
+    let site_digest = mpcith_binding(&site).unwrap().statement_digest;
+    assert_ne!(eddsa_digest, site_digest);
+    assert_eq!(eddsa_digest, blake3_256(&committed_eddsa));
+    assert_eq!(site_digest, blake3_256(&committed_site));
+}
+
+/// decode one committed hex constant into its octets
+fn fixture_bytes(constant: &str) -> Vec<u8> {
+    (0..constant.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&constant[index..index + 2], 16)
+                .expect("the committed constants are hex")
+        })
+        .collect()
+}
+
+/// the blake3 digest the statement layer binds over committed octets
+fn blake3_256(bytes: &[u8]) -> [u8; 32] {
+    use multi_hash::Builder;
+    let mut builder = Builder::new(multi_codec::Codec::Blake3).expect("the blake3 builder builds");
+    builder.update(bytes);
+    builder.output_len(32);
+    let digest = builder
+        .try_build()
+        .expect("the committed statement digests build")
+        .as_ref()
+        .to_vec();
+    digest
+        .try_into()
+        .expect("the committed digest is 32 octets")
 }

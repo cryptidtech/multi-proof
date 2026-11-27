@@ -106,7 +106,7 @@
 //!
 //! ## The fail-closed bounds
 //!
-//! Every operation that accepts script-supplied data enforces its cap
+//! Every operation that accepts program-supplied data enforces its cap
 //! before it does work, and a capped call does nothing:
 //!
 //! - [`host::LABEL_CAP`], [`host::SCRIPT_ABSORB_CAP`], and

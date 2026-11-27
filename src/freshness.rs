@@ -39,7 +39,7 @@
 //! content, the canonical encoding of the entry's `ops`, `locks`, and
 //! `unlock` regions in the entry's binary layout order, with the proofs
 //! map excluded — and the host owns their values: it supplies both from its
-//! own composed record, and a script-supplied record whose values differ
+//! own composed record, and a caller-supplied record whose values differ
 //! rejects before any check runs. The `wacc-pop-freshness-v1` and
 //! `wacc-pop-freshness-v2` domains of the earlier releases derive no
 //! digest in this version.
@@ -84,7 +84,7 @@ pub const FRESHNESS_LEN: usize = 32;
 /// struct as-is: no field has a default, and no field of the derivation is
 /// ever blank. The record's `log_vlad` and `update_content` are host-owned
 /// values: the composing host derives both from the pending entry and
-/// supplies them from its own composed record, and a script-supplied
+/// supplies them from its own composed record, and a caller-supplied
 /// record whose values differ rejects before any check runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionContext {

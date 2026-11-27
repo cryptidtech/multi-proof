@@ -1,33 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Verification-cost benchmarks of the uniform pipeline over both evidence
-//! kinds, and the transcript duplex.
+//! Verification-cost benchmarks of the container pipeline.
 //!
-//! The pipeline benches measure the `verify_evidence` wall time, where the
-//! codec classes differ in what they cost: a stateless ML-DSA-65 evidence
-//! (the lattice cost), a stateful Lamport-Merkle evidence verified through
-//! a fresh guard per run (the leaf-replay bookkeeping on top of the
-//! one-time-signature check), and a stateless `XEdDSA` evidence over an
-//! X25519 key (the Montgomery lift ahead of the strict signature check).
-//! The log-event-authorization group mirrors the key-publication group
-//! with the codecs the authorization purpose authorizes, and the
-//! stateless ed25519
-//! reference joins both groups under the `compat` feature. Every run
-//! verifies one built evidence against the proposed-update-event record of
-//! one pending entry, so each measurement covers the freshness gate, the
-//! path and key binding checks, and the signature check.
+//! The verify-gate groups measure the [`verify`] call over one built
+//! evidence container, where the codec classes differ in what they cost: a
+//! stateless ML-DSA-65 evidence (the lattice cost), a stateful
+//! Lamport-Merkle evidence verified through a fresh guard per run (the
+//! leaf-replay bookkeeping on top of the one-time-signature check), and a
+//! stateless `XEdDSA` evidence over an X25519 key (the Montgomery lift
+//! ahead of the strict signature check). The pinned policy consults the
+//! canonical default program for the bench path, so each measured gate
+//! run covers the statement rules, the purpose allowlist, the freshness
+//! gate, the path and key binding checks, the policy program run through
+//! the executor, the family verification, and the one-time guard
+//! recording. The canonical-policy group runs the same two purposes over
+//! the same ML-DSA-65 evidence with a policy that selects nothing, so the
+//! executor run's marginal cost reads off the two groups. The
+//! log-event-authorization groups mirror the key-publication groups with
+//! the codecs the authorization purpose authorizes, and the stateless
+//! ed25519 reference joins the signature groups under the `compat`
+//! feature.
 //!
-//! The transcript-duplex group measures the steady-state absorb and
-//! challenge cost with one fresh `Multisponge` per iteration.
+//! The two-stage-run group measures the paired program rounds over one
+//! run context: the derived prover program absorbs the canonical list and
+//! seals, and the paired verifier program opens the seal, re-traces the
+//! list, and squeezes the `sign-message` challenge.
+//!
+//! The sponge-duplex group measures the steady-state absorb and challenge
+//! cost with one fresh `Multisponge` per iteration.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    SignStateGuard, UpdateContext, create_authorization_pop, create_key_publication_pop,
-    verify_evidence,
+    Declaration, ProgramPolicy, ScriptContext, SignStateGuard, SuppliedValues, UpdateContext,
+    create_authorization_pop, create_key_publication_pop, default_program, null_link, verify,
 };
 use multi_sponge::Multisponge;
+use multi_transcript::{Instruction, Program, ProgramDescriptor, ProgramRole};
+use std::collections::BTreeMap;
 use std::hint::black_box;
 
 /// a sha2-256 multihash over fixed bytes, as the links of the event carry
@@ -49,7 +60,7 @@ fn update_context(published_key: &Multikey) -> UpdateContext {
         subject: b"verify-cost-subject".to_vec(),
         seqno: 42,
         prev_link: fixed_multihash(b"verify-cost previous entry"),
-        lipmaa_link: multi_proof::null_link(),
+        lipmaa_link: null_link(),
         log_genesis_link: fixed_multihash(b"verify-cost genesis entry"),
         entry_version: 1,
         protocol_version: 1,
@@ -104,19 +115,21 @@ fn lamport_secret() -> Multikey {
         .unwrap()
 }
 
-/// benchmark the uniform `verify_evidence` pipeline over one evidence of a
-/// purpose
+/// benchmark the `verify` gate over one evidence of a purpose
 ///
 /// The setup builds the proposed-update-event record and the purpose's
 /// evidence through the native prover: a key-publication evidence carries
-/// the event's context and binds the
-/// published key, and a log-event-authorization evidence binds the event's
-/// subject alone. Each run measures the full pipeline call over a fresh
-/// [`SignStateGuard`]: a stateful key's leaf records live in the caller's
-/// guard, so one guard never verifies two runs, and a fresh guard per run
-/// keeps the replay rule out of the measurement the same way a live
-/// verifier keeps consumed leaves out of already verified evidence.
-fn bench_verify_evidence(
+/// the event's context and binds the published key, and a
+/// log-event-authorization evidence binds the event's subject alone. The
+/// policy pins the canonical default program for the bench path, so every
+/// measured run consults the pinned program and executes it over a fresh
+/// run context before the family verification. Each run measures the full
+/// gate call over a fresh [`SignStateGuard`]: a stateful key's leaf
+/// records live in the caller's guard, so one guard never verifies two
+/// runs, and a fresh guard per run keeps the replay rule out of the
+/// measurement the same way a live verifier keeps consumed leaves out of
+/// already verified evidence.
+fn bench_verify_gate(
     c: &mut Criterion,
     group: &str,
     id: &str,
@@ -137,24 +150,33 @@ fn bench_verify_evidence(
         create_authorization_pop(secret, suite, &update.position())
             .expect("the authorization evidence builds")
     };
+    let policy = ProgramPolicy::new().with_prefix(
+        update.published_path.clone(),
+        ProgramDescriptor::new(default_program()),
+    );
 
     let mut group = c.benchmark_group(group);
     group.bench_function(id, |b| {
         b.iter(|| {
             let mut guard = SignStateGuard::new();
-            verify_evidence(black_box(&pop.proof), black_box(&update), Some(&mut guard))
-                .expect("the evidence verifies through the uniform pipeline");
+            verify(
+                black_box(&policy),
+                black_box(&pop.proof),
+                black_box(&update),
+                Some(&mut guard),
+            )
+            .expect("the evidence verifies through the gate");
             guard
         });
     });
     group.finish();
 }
 
-/// the proof-of-possession bench of the lattice codec
+/// the proof-of-possession gate bench of the lattice codec
 fn bench_pop_ml_dsa65(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/pop",
+        "verify-gate/pop",
         "ml-dsa-65",
         &ml_dsa65_secret(),
         "ml-dsa-65-v1",
@@ -162,11 +184,11 @@ fn bench_pop_ml_dsa65(c: &mut Criterion) {
     );
 }
 
-/// the proof-of-possession bench of the stateful Lamport-Merkle codec
+/// the proof-of-possession gate bench of the stateful Lamport-Merkle codec
 fn bench_pop_lamport_merkle(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/pop",
+        "verify-gate/pop",
         "lamport-merkle-blake3-256",
         &lamport_secret(),
         "lamport-merkle-blake3-256-v1",
@@ -174,11 +196,12 @@ fn bench_pop_lamport_merkle(c: &mut Criterion) {
     );
 }
 
-/// the proof-of-possession bench of the `XEdDSA` codec over an X25519 key
+/// the proof-of-possession gate bench of the `XEdDSA` codec over an
+/// X25519 key
 fn bench_pop_xeddsa_x25519(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/pop",
+        "verify-gate/pop",
         "xeddsa-x25519",
         &x25519_secret(),
         "xeddsa-x25519-v1",
@@ -186,11 +209,11 @@ fn bench_pop_xeddsa_x25519(c: &mut Criterion) {
     );
 }
 
-/// the authorization bench of the lattice codec
+/// the authorization gate bench of the lattice codec
 fn bench_auth_ml_dsa65(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/auth",
+        "verify-gate/auth",
         "ml-dsa-65",
         &ml_dsa65_secret(),
         "ml-dsa-65-v1",
@@ -198,11 +221,11 @@ fn bench_auth_ml_dsa65(c: &mut Criterion) {
     );
 }
 
-/// the authorization bench of the stateful Lamport-Merkle codec
+/// the authorization gate bench of the stateful Lamport-Merkle codec
 fn bench_auth_lamport_merkle(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/auth",
+        "verify-gate/auth",
         "lamport-merkle-blake3-256",
         &lamport_secret(),
         "lamport-merkle-blake3-256-v1",
@@ -210,13 +233,13 @@ fn bench_auth_lamport_merkle(c: &mut Criterion) {
     );
 }
 
-/// the proof-of-possession bench of the classic ed25519 reference, under
-/// the `compat` feature
+/// the proof-of-possession gate bench of the classic ed25519 reference,
+/// under the `compat` feature
 #[cfg(feature = "compat")]
 fn bench_pop_ed25519(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/pop",
+        "verify-gate/pop",
         "ed25519",
         &ed25519_secret(),
         "eddsa-msig-v1",
@@ -224,13 +247,13 @@ fn bench_pop_ed25519(c: &mut Criterion) {
     );
 }
 
-/// the authorization bench of the classic ed25519 reference, under the
-/// `compat` feature
+/// the authorization gate bench of the classic ed25519 reference, under
+/// the `compat` feature
 #[cfg(feature = "compat")]
 fn bench_auth_ed25519(c: &mut Criterion) {
-    bench_verify_evidence(
+    bench_verify_gate(
         c,
-        "verify_evidence/auth",
+        "verify-gate/auth",
         "ed25519",
         &ed25519_secret(),
         "eddsa-msig-v1",
@@ -238,25 +261,139 @@ fn bench_auth_ed25519(c: &mut Criterion) {
     );
 }
 
-/// benchmark the steady-state transcript duplex: one fresh transcript per
-/// iteration bounds the state, so each measurement is the domain init plus
-/// one measured duplex call
-fn bench_transcript_duplex(c: &mut Criterion) {
-    let mut group = c.benchmark_group("transcript-duplex");
-    // one labeled absorb of a 64-byte payload per iteration
-    group.bench_function("transcript_absorb", |b| {
+/// benchmark the canonical-policy variant of the gate: the same
+/// ML-DSA-65 evidence of one purpose with a policy that selects nothing,
+/// so the challenge derives through the canonical default program without
+/// an executor consult
+fn bench_verify_gate_canonical(c: &mut Criterion, publication: bool) {
+    let secret = ml_dsa65_secret();
+    let update = update_context(&public_key(&secret));
+    let pop = if publication {
+        create_key_publication_pop(
+            &secret,
+            "ml-dsa-65-v1",
+            update.published_path.as_bytes(),
+            &update.position(),
+        )
+        .expect("the key-publication evidence builds")
+    } else {
+        create_authorization_pop(&secret, "ml-dsa-65-v1", &update.position())
+            .expect("the authorization evidence builds")
+    };
+    let policy = ProgramPolicy::new();
+
+    let mut group = c.benchmark_group("verify-gate/canonical");
+    group.bench_function(
+        if publication {
+            "pop/ml-dsa-65"
+        } else {
+            "auth/ml-dsa-65"
+        },
+        |b| {
+            b.iter(|| {
+                let mut guard = SignStateGuard::new();
+                verify(
+                    black_box(&policy),
+                    black_box(&pop.proof),
+                    black_box(&update),
+                    Some(&mut guard),
+                )
+                .expect("the evidence verifies through the gate");
+                guard
+            });
+        },
+    );
+    group.finish();
+}
+
+/// benchmark the paired program rounds of the two-stage handoff
+///
+/// The setup derives the prover program from the canonical default
+/// program — the absorb list, the copied `sign-message` challenge
+/// specification, and the seal — and builds the paired verifier program:
+/// the seal open, then the canonical absorb list and its challenge step.
+/// Each run hosts the pair over a fresh run context: the prover run
+/// absorbs the canonical list over the evidence, squeezes at the seal,
+/// and checkpoints the run state; the verifier run opens the seal,
+/// re-traces the list, and re-derives the challenge the checkpoint pairs.
+/// The ML-DSA-65 evidence keeps the stateful guard bookkeeping out, and
+/// the one measured unit is one full two-stage program run.
+fn bench_two_stage_run(c: &mut Criterion) {
+    /// the run-context namespace the paired rounds bind
+    const BENCH_NAMESPACE: &str = "verify-cost";
+    let secret = ml_dsa65_secret();
+    let update = update_context(&public_key(&secret));
+    let pop = create_key_publication_pop(
+        &secret,
+        "ml-dsa-65-v1",
+        update.published_path.as_bytes(),
+        &update.position(),
+    )
+    .expect("the key-publication evidence builds");
+    let derived =
+        multi_proof::derive_prover_program(&default_program()).expect("the derivation derives");
+    let mut instructions = vec![Instruction::Open {
+        seal_id: BENCH_NAMESPACE.as_bytes().to_vec(),
+    }];
+    instructions.extend(default_program().instructions().iter().cloned());
+    let verifier = Program::new(ProgramRole::Verifier, instructions)
+        .expect("the paired verifier program builds");
+
+    let mut group = c.benchmark_group("two-stage-run");
+    group.bench_function("sign-message-pair", |b| {
         b.iter(|| {
-            let mut transcript = Multisponge::new(b"verify-cost-bench");
-            transcript.append_label(b"verify-cost-absorb", black_box(&[0u8; 64]));
-            transcript
+            let mut run_context = ScriptContext::new(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                "verify-cost/".to_string(),
+                update.log_vlad.clone(),
+                update.update_content.clone(),
+                Declaration::default(),
+            );
+            run_context
+                .run_prover_program(
+                    black_box(BENCH_NAMESPACE),
+                    &derived.program,
+                    Some(&pop.proof),
+                    None,
+                    &SuppliedValues::new(),
+                    derived.challenge.as_ref(),
+                )
+                .expect("the prover run seals");
+            run_context
+                .run_verifier_program(
+                    black_box(BENCH_NAMESPACE),
+                    &verifier,
+                    Some(&pop.proof),
+                    &update,
+                    &SuppliedValues::new(),
+                    None,
+                )
+                .expect("the verifier run pairs");
+        });
+    });
+    group.finish();
+}
+
+/// benchmark the steady-state duplex: one fresh sponge per iteration
+/// bounds the state, so each measurement is the domain init plus one
+/// measured duplex call
+fn bench_sponge_duplex(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sponge-duplex");
+    // one labeled absorb of a 64-byte payload per iteration
+    group.bench_function("sponge_absorb", |b| {
+        b.iter(|| {
+            let mut sponge = Multisponge::new(b"verify-cost-bench");
+            sponge.append_label(b"verify-cost-absorb", black_box(&[0u8; 64]));
+            sponge
         });
     });
     // one 32-byte challenge derivation per iteration
-    group.bench_function("transcript_challenge", |b| {
+    group.bench_function("sponge_challenge", |b| {
         b.iter(|| {
-            let mut transcript = Multisponge::new(b"verify-cost-bench");
+            let mut sponge = Multisponge::new(b"verify-cost-bench");
             let mut challenge = [0u8; 32];
-            transcript
+            sponge
                 .challenge_bytes(b"verify-cost-challenge", black_box(&mut challenge))
                 .expect("the challenge derives");
             black_box(challenge)
@@ -268,7 +405,7 @@ fn bench_transcript_duplex(c: &mut Criterion) {
 // the verification-cost benches of the build: the key-publication group
 // mirrors the log-event-authorization group with the codecs the
 // authorization purpose authorizes, and the classic ed25519 reference
-// joins both groups under the `compat` feature
+// joins the signature groups under the `compat` feature
 #[cfg(feature = "compat")]
 criterion_group!(
     verify_cost,
@@ -279,11 +416,14 @@ criterion_group!(
     bench_auth_ml_dsa65,
     bench_auth_lamport_merkle,
     bench_auth_ed25519,
-    bench_transcript_duplex,
+    bench_canonical_pop,
+    bench_canonical_auth,
+    bench_two_stage_run,
+    bench_sponge_duplex,
 );
 
-// the verification-cost benches of the build: the ed25519 reference
-// authorizes under the `compat` feature, so the groups run without it here
+// the verification-cost benches of the build without the `compat` feature:
+// the classic ed25519 reference joins the groups only under it
 #[cfg(not(feature = "compat"))]
 criterion_group!(
     verify_cost,
@@ -292,6 +432,19 @@ criterion_group!(
     bench_pop_xeddsa_x25519,
     bench_auth_ml_dsa65,
     bench_auth_lamport_merkle,
-    bench_transcript_duplex,
+    bench_canonical_pop,
+    bench_canonical_auth,
+    bench_two_stage_run,
+    bench_sponge_duplex,
 );
 criterion_main!(verify_cost);
+
+/// the canonical-policy gate bench of the key-publication purpose
+fn bench_canonical_pop(c: &mut Criterion) {
+    bench_verify_gate_canonical(c, true);
+}
+
+/// the canonical-policy gate bench of the log-event-authorization purpose
+fn bench_canonical_auth(c: &mut Criterion) {
+    bench_verify_gate_canonical(c, false);
+}

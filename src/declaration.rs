@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The declaration of a multi-check verification script
+//! The declaration of a multi-check verification program
 //!
-//! A verifier script runs evidence checks beside the checks of its
-//! run. The declaration of the script is the ordered coverage contract that
-//! names the evidence slots the script accepts, and each slot names the
+//! A verifier program runs evidence checks beside the checks of its
+//! run. The declaration of the run is the ordered coverage contract that
+//! names the evidence slots the program accepts, and each slot names the
 //! evidence purposes (the container header's purpose ids) and the codec
 //! classes the slot admits. The declaration can
 //! only reject, and it never admits: evidence inside a declared slot still
@@ -13,9 +13,9 @@
 //!
 //! The slot order carries the check order: the slot at index `k` is the
 //! declared check at check position `k`, and the declaration of a governing
-//! script orders its checks so that the count of failed checks up to the
+//! program orders its checks so that the count of failed checks up to the
 //! succeeding one is the succeeded check's declared position. The root
-//! pattern orders the declaration of the governing script at the root key
+//! pattern orders the declaration of the governing program at the root key
 //! path: the recovery-threshold evidence check at check position 0, the
 //! single-key authorization evidence check at check position 1, and further
 //! checks at later positions. Governing declarations use one-time codec
@@ -44,7 +44,7 @@ const AUTHORIZATION_RAW: u64 = Purpose::LogEventAuthorization.id();
 
 /// the maximum number of slots a declaration carries
 ///
-/// The bound mirrors the check-failure cap of the script host: a declaration
+/// The bound mirrors the check-failure cap of the run host: a declaration
 /// whose slot count exceeds it does not decode or construct.
 pub const MAX_SLOTS: usize = 256;
 
@@ -160,7 +160,7 @@ impl Slot {
     }
 }
 
-/// the ordered coverage contract of a multi-check verification script
+/// the ordered coverage contract of a multi-check verification program
 ///
 /// The slot at index `k` is the declared check at check position `k`. An
 /// empty declaration declares nothing: every evidence slot fails closed.

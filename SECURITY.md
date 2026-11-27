@@ -15,13 +15,14 @@ Report vulnerabilities by email to dwg@linuxprogrammer.org. Do not file public i
 ## Scope of This Document
 
 The `multi-proof` crate gives the evidence objects of the multiproof
-protocol: the evidence container `Multiproof`, its attribute table and the
-kinds it self-identifies, the scheme-suite registry, the codec allowlists,
+protocol: the evidence container `Multiproof` with its header, attribute
+table, and family payload, the scheme-suite registry, the codec allowlists,
 the statement transcripts, and the prover and verifier entry points over the
 implemented proof-system families. The uniform pipeline verifies an evidence
-container of either kind over a caller-supplied `UpdateContext`. The program
-machinery is part of the same surface: the two-stage program-run executor of
-`src/host.rs`, and the program policy over program digests of `src/policy.rs`.
+container of either wire purpose over a caller-supplied `UpdateContext`. The
+program machinery is part of the same surface: the two-stage program-run
+executor of `src/host.rs`, and the program policy over program digests of
+`src/policy.rs`.
 The `multi-sponge` companion crate gives the sponge duplex of the
 derived challenges, and the `multi-mpcith` companion crate gives the
 MPC-in-the-head proof engine of the KEM families. This document describes
@@ -31,51 +32,54 @@ the security properties of the workspace across that surface.
 
 Every non-null container validates as a statement at decode. The
 structurally null container is the zero placeholder: decode exempts it so
-the zero value round-trips the wire, and validation reports its missing
-proof payload. The decode and verify paths fail closed in a fixed order:
+the zero value round-trips the wire. The decode and verify paths fail
+closed in a fixed order:
 
-- A statement without a proof payload rejects before any other rule.
-- The proof role, its canonical varuint encoding, and the reserved wire ids
-  validate before any role work. Ids inside the reserved range reject.
-- The mandatory attribute set depends on the proof role: the
-  key-publication role requires the key algorithm, the public key, the
-  application context, and the freshness digest. The authorization role
-  requires the freshness digest.
+- The sponge-mode attribute is mandatory in every statement and validates
+  first: a mode other than the active mode of the build rejects at
+  validation. The active mode is Keccak-f1600 by default and SHAKE256 under
+  the `fips` feature.
+- The header purpose decides the mandatory attribute set: the
+  key-publication-authorization purpose requires the key algorithm, the
+  public key, the application context, and the freshness digest. The
+  log-event-authorization purpose requires the freshness digest.
+- A site-local family names its deployment role through the `role-name`
+  attribute and its proof system through the `algorithm-name` attribute,
+  and a scheme-suite attribute rejects. A built-in family rejects a carried
+  role-name attribute instead.
 - A public key must decode as a multikey whose codec matches a present
-  key-algorithm attribute. A key-algorithm attribute or a scheme-suite
-  attribute must carry its canonical encoding.
-- A non-identity statement pairs its scheme suite with the registry
+  key-algorithm attribute. A key-algorithm attribute, a scheme-suite
+  attribute, or a position link attribute must carry its canonical encoding.
+- A built-in statement pairs its scheme suite with the registry
   fail-closed: an unknown suite rejects, a suite whose proof gate has not
-  passed rejects, the suite proof codec must match the container codec, and
-  the proof payload must fit the suite cap.
-- The transcript mode attribute is mandatory, and a mode other than the
-  active mode of the build rejects at validation. The active mode is
-  Keccak-f1600 by default and SHAKE256 under the `fips` feature.
-- Every authorization role proof first consults the build's codec
-  allowlist: the post-quantum signature sigils authorize in every build, and
+  passed rejects, the suite must serve the container's family, its
+  registered purpose table must allow the header purpose, and the proof
+  material in a prover container's family payload must fit the suite cap.
+- Every authorization statement first consults the build's codec
+  allowlist: the post-quantum signature codecs authorize in every build, and
   the six classic signature codecs authorize only under the `compat`
   feature.
 
-Every evidence container self-identifies its kind through the proof-role
-attribute (attribute id 0x01). Raw id 0 is the authorization kind
-(`ProofKind::Authorization`) and raw id 1 is the proof-of-possession kind
-(`ProofKind::ProofOfPossession`). One pipeline verifies both kinds, and
-every kind-consuming surface — the uniform pipeline and the program runs
-it drives — rejects a raw id that names neither closed with
-`MultiproofError::UnknownKind(u64)`.
+Every evidence container carries its authorization semantics in the header
+purpose (`Purpose`): `log-event-authorization` (wire id 0) and
+`key-publication-authorization` (wire id 1) are the two wire purposes, and
+the site-local band from 2^32 up carries site-local purposes. One pipeline
+verifies both wire purposes, and a purpose the consulted suite's registered
+purpose table does not serve rejects closed with
+`MultiproofError::RoleNotAllowed`.
 
 Six position attributes carry the committed values of the log position the
-proof binds: `SeqNo` (0x0C, `seq-no`), `PrevCid` (0x0D, `prev-cid`),
-`LipmaaCid` (0x0E, `lipmaa-cid`), `GenesisCid` (0x0F, `genesis-cid`),
+proof binds: `SeqNo` (0x0C, `seq-no`), `PrevLink` (0x0D, `prev-link`),
+`LipmaaLink` (0x0E, `lipmaa-link`), `GenesisLink` (0x0F, `genesis-link`),
 `EntryVersion` (0x10, `entry-version`), and `ProtocolVersion` (0x11,
-`protocol-version`). Each carries the canonical binary encoding of the
-value it names, so a decoded container is self-describing about its
-position.
+`protocol-version`). A counter carries the canonical varuint of its value,
+and a link carries the canonical multihash encoding that re-encodes to its
+own bytes, so a decoded container is self-describing about its position.
 
 The uniform pipeline entry `verify_evidence` of `src/verifier.rs` verifies
-either kind over a caller-supplied `UpdateContext` of `src/update.rs`: the
-key path, published key, and position values of a proposed update event.
-Two checks bind the evidence to the event:
+either wire purpose over a caller-supplied `UpdateContext` of
+`src/update.rs`: the key path, published key, and position values of a
+proposed update event. Two checks bind the evidence to the event:
 
 - `check_path` requires the subject: the `subject` attribute is mandatory
   and rejects closed with `MultiproofError::MissingPositionAttribute(AttrId)`
@@ -84,16 +88,16 @@ Two checks bind the evidence to the event:
   position value byte for byte in its canonical encoding, and a carried
   `context` attribute must equal the event's key path. Attributes the
   evidence does not carry compare not at all.
-- `check_key` binds the published key: the authorization kind passes with
-  no key binding, and the proof-of-possession kind must carry a
-  `public-key` attribute equal to the published key byte for byte and a
-  `key-algorithm` attribute naming the published key's codec.
+- `check_key` binds the published key: the log-event-authorization purpose
+  passes with no key binding, and the key-publication-authorization purpose
+  must carry a `public-key` attribute equal to the published key byte for
+  byte and a `key-algorithm` attribute naming the published key's codec.
 
 `verify_evidence` opens with the shared freshness gate (`freshness_gate`):
-the kind resolution, the statement rules above, the kind's codec allowlist
-consult, and the freshness check against the event's position values. The
-host's `evidence-validate` operation runs the same gate, so the native and
-the program-run paths cannot drift apart.
+the purpose resolution, the statement rules above, the purpose's codec
+allowlist consult, and the freshness check against the event's position
+values. The host's `evidence-validate` operation runs the same gate, so
+the native and the program-run paths cannot drift apart.
 
 A statement verifier keeps a stateful signing key under a
 `SignStateGuard`. A stateful codec fails closed with
@@ -144,9 +148,9 @@ absorb history over one `Multisponge` object, and the verifier derives
 the `sign-message` challenge over that history.
 
 The transcript binds the proof-free statement. The two statement absorbs of
-the transcript exclude the proof-data attribute, so a prover can sign the
-challenge its verifier derives. The proof bytes bind at verification
-through the canonical re-encode rule: the verifier decodes the proof
+the transcript exclude the family payload, so a prover can sign the
+challenge its verifier derives. The payload bytes bind at verification
+through the canonical re-encode rule: the verifier decodes the family
 payload, re-encodes it, and rejects a mismatch.
 
 A program-run verification re-traces that history. The verifier program
@@ -194,15 +198,12 @@ above and the strict XEdDSA signature-component verification that the
 XEdDSA proof family builds on. That strict verification lives on the 3.0
 line.
 
-During this release window the root manifest carries a temporary
-`[patch.crates-io]` section that resolves `multi-cid` 0.4, `multi-hash`
-4.0, `multi-key` 3.0, `multi-sig` 3.0, and `multi-util` 2.0 to sibling
-checkouts, because those versions are not published to crates.io yet.
-`multi-codec` 2.0.0 is published to crates.io and stays unpatched. The
-section is removed before `cargo publish`: cargo rejects publishing a
-manifest with a `[patch]` section, and the removal gate is the publish of
-the sibling 2.0-graph crates, after which the requirements resolve to the
-published releases directly.
+The dependency graph resolves the sibling crates of the multiformats
+stack to their 2.0-graph major lines: `multi-hash` 4.0, `multi-key` 3.0,
+`multi-sig` 3.0, and `multi-util` 2.0. The root manifest carries no
+`[patch.crates-io]` section: cargo rejects publishing a manifest with a
+`[patch]` section, so the published crate resolves the requirements to
+the published releases directly.
 
 ## Freshness Split of Duty
 
@@ -327,7 +328,7 @@ multi-check evidence checks of a governing run, and the declaration the
 run carries is its coverage contract. The declaration names the
 evidence slots the run accepts in check order: the slot at index `k`
 is the declared check at check position `k`, each slot names the evidence
-kinds and codec classes it admits, and the declaration is content the
+purposes and codec classes it admits, and the declaration is content the
 site controls — the site supplies it to the executor, so an attacker
 controls only the entry evidence the run feeds, never the declaration
 itself.
@@ -356,7 +357,7 @@ position 1, and one-time codec admission in every slot.
 The check binds against the position record's host-owned fields: the
 `log-vlad` and `update-content` values of an `update-position` the caller
 of a run supplies belong to the host, which carries its own
-copy, and a script-supplied record whose values differ rejects before any
+copy, and a caller-supplied record whose values differ rejects before any
 check runs. The other record fields bind the evidence through the same
 freshness and path and key checks the pipeline entries run, so an attacker
 can only lower the count of a run by feeding evidence the pipeline
@@ -375,8 +376,8 @@ must ship together:
   (`SpongeMode::ACTIVE`).
 
 The challenge and checkpoint values differ between the two modes, so a
-proof verifies only in the transcript mode it was built in. A statement
-whose transcript mode does not match the active mode of the verifier build
+proof verifies only in the sponge mode it was built in. A statement
+whose sponge mode does not match the active mode of the verifier build
 rejects at container validation.
 
 The freshness digests stay blake3 through `multi-hash` in every

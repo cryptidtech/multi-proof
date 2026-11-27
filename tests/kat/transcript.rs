@@ -200,18 +200,26 @@ const fn mode_prefix() -> &'static str {
     }
 }
 
-/// one const span in the shape a string longer than the format width
-/// keeps: the assignment and the value stay on the same line, which
-/// rustfmt cannot break across lines
-fn one_line_const(name: &str, value: &str) -> String {
-    format!("    pub const {name}: &str = \"{value}\";\n")
-}
-
-/// one const span in the shape a short string keeps: the assignment
-/// exceeds the format width only with the value inline, so rustfmt keeps
-/// the value on the following line
-fn split_line_const(name: &str, value: &str) -> String {
-    format!("    pub const {name}: &str =\n        \"{value}\";\n")
+/// one const span in the shape rustfmt keeps
+///
+/// The shape follows the line widths. The inline form stays when the
+/// whole assignment fits the format width, the value moves to its own
+/// continuation line when only the inline form exceeds the width, and a
+/// string that cannot fit on a continuation line keeps the whole
+/// assignment on one line because splitting it gains nothing. A span
+/// regenerated in one shape holds an empty diff.
+fn const_span(name: &str, value: &str) -> String {
+    // the inline line: the indent, the `pub const` assignment, the value,
+    // and the quotes; the continuation line: the indent, the value, and
+    // the quotes
+    const INLINE_FIXED: usize = 26; // indent + `pub const ` + `: &str = ` + quotes + semicolon
+    const CONTINUATION_FIXED: usize = 11;
+    let inline_len = INLINE_FIXED + name.len() + value.len();
+    if inline_len <= 100 || CONTINUATION_FIXED + value.len() > 100 {
+        format!("    pub const {name}: &str = \"{value}\";\n")
+    } else {
+        format!("    pub const {name}: &str =\n        \"{value}\";\n")
+    }
 }
 
 /// the regeneration run of the active table
@@ -229,35 +237,35 @@ fn regen_table() {
     let blocks = [
         (
             "eddsa-attrs",
-            one_line_const("EDDSA_ATTRS", &hex(&canonical_attributes(&eddsa))),
+            const_span("EDDSA_ATTRS", &hex(&canonical_attributes(&eddsa))),
         ),
         (
             "eddsa-stmt",
-            one_line_const("EDDSA_STMT", &hex(&canonical_statement(&eddsa))),
+            const_span("EDDSA_STMT", &hex(&canonical_statement(&eddsa))),
         ),
         (
             "eddsa-ch-sign-message",
-            split_line_const("EDDSA_CH_SIGN_MESSAGE", &challenge(&eddsa, b"sign-message")),
+            const_span("EDDSA_CH_SIGN_MESSAGE", &challenge(&eddsa, b"sign-message")),
         ),
         (
             "eddsa-ch-mpcith-seed",
-            split_line_const("EDDSA_CH_MPCITH_SEED", &challenge(&eddsa, b"mpcith-seed")),
+            const_span("EDDSA_CH_MPCITH_SEED", &challenge(&eddsa, b"mpcith-seed")),
         ),
         (
             "site-attrs",
-            one_line_const("SITE_ATTRS", &hex(&canonical_attributes(&site))),
+            const_span("SITE_ATTRS", &hex(&canonical_attributes(&site))),
         ),
         (
             "site-stmt",
-            one_line_const("SITE_STMT", &hex(&canonical_statement(&site))),
+            const_span("SITE_STMT", &hex(&canonical_statement(&site))),
         ),
         (
             "site-ch-sign-message",
-            split_line_const("SITE_CH_SIGN_MESSAGE", &challenge(&site, b"sign-message")),
+            const_span("SITE_CH_SIGN_MESSAGE", &challenge(&site, b"sign-message")),
         ),
         (
             "site-ch-mpcith-seed",
-            split_line_const("SITE_CH_MPCITH_SEED", &challenge(&site, b"mpcith-seed")),
+            const_span("SITE_CH_MPCITH_SEED", &challenge(&site, b"mpcith-seed")),
         ),
     ]
     .into_iter()

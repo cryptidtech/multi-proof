@@ -266,13 +266,13 @@ mod error;
 /// Position-derived freshness derivation for publication entries
 pub mod freshness;
 
-/// the script-context host backend of the four script worlds
+/// the run-context host backend of the two-stage program runs
 pub mod host;
 
 /// the proposed-update-event input surface and the binding checks
 pub mod update;
 
-/// key-path script policy selection
+/// the key-path selection of pinned verifier programs
 pub mod policy;
 
 mod multiproof;
@@ -280,7 +280,7 @@ mod multiproof;
 /// The scheme-suite registry table and its accessors
 pub mod registry;
 
-/// the declaration of a multi-check verification script: the ordered
+/// the declaration of a multi-check verification run: the ordered
 /// coverage contract over its evidence slots
 pub mod declaration;
 

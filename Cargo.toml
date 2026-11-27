@@ -78,6 +78,12 @@ path = "tests/kat/xeddsa_kat.rs"
 name = "verify_cost"
 harness = false
 
+# the mpcith engine example names the engine proof surface of the family,
+# so the example builds only over the engine feature
+[[example]]
+name = "mpcith_engine"
+required-features = ["mpcith"]
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }

@@ -13,7 +13,7 @@ A Rust implementation of the multiformats multiproof evidence container and the 
 - [Introduction](#introduction)
 - [Wire Format](#wire-format)
 - [Attribute IDs](#attribute-ids)
-- [Proof Roles](#proof-roles)
+- [Container Header](#container-header)
 - [The Scheme-Suite Registry](#the-scheme-suite-registry)
 - [Views on the Multiproof](#views-on-the-multiproof)
 - [Creating Views](#creating-views)
@@ -48,9 +48,9 @@ The complete registry table with caps and statuses is in [The Scheme-Suite Regis
 
 ## Introduction
 
-Multiproofs are the evidence objects a key publishing system attaches to publication entries. A `Multiproof` carries a proof-system codec, a comment, and an ordered attribute table. The attributes hold the statement facts: the proof payload, the evidence kind (the proof-role attribute), the published key, the subject, the position attributes, and the position-derived freshness digest.
+Multiproofs are the evidence objects a key publishing system attaches to publication entries. A `Multiproof` carries a container header — the role, the family, and the purpose — a comment, an ordered attribute table, and the framed family payload. The attributes hold the statement facts: the published key, the subject, the position attributes, and the position-derived freshness digest. A prover container's family payload carries the proof material, and a verifier container's family payload carries the challenge program the verification run drives.
 
-A provenance log uses a multiproof as part of the evidence set for a publication entry. The evidence proves possession of the published key at the committed position of the entry. The layering is fixed: verification is protocol machinery, and the program policy is policy. This crate owns the machinery. Sites express policy through the verifier programs they pin and the key-path prefix entries they delegate, beside the proof roles and the allowlists.
+A provenance log uses a multiproof as part of the evidence set for a publication entry. The evidence proves possession of the published key at the committed position of the entry. The layering is fixed: verification is protocol machinery, and the program policy is policy. This crate owns the machinery. Sites express policy through the verifier programs they pin and the key-path prefix entries they delegate, beside the purposes and the allowlists.
 
 The container carries public evidence only. No secret material enters a `Multiproof`, and no secret key crosses a verification boundary.
 
@@ -59,11 +59,13 @@ The container carries public evidence only. No secret material enters a `Multipr
 The wire production of a `Multiproof` is:
 
 ```text
-<evidence> ::= 0xd04001 <varuint proof-system codec> <varbytes comment>
+<evidence> ::= 0xd04001 <varuint container version> <varuint role> <varuint family>
+               <varuint purpose> <varbytes comment>
                <varuint num attributes> (<varuint attribute id> <varbytes attribute value>)+
+               <varbytes family payload>
 ```
 
-The sigil `0xd04001` is the multicodec evidence container row of the 2.0.0 sigil allocation, re-exported as the constant `SIGIL`. The proof-system codec names the proof family that produced the proof payload. `<varuint>` and `<varbytes>` are the `Varuint` and `Varbytes` primitives of `multi-util`. Attributes sort by id in the encoding, so the bytes are a canonical form of the content. The decoder accepts at most `MAX_ATTRIBUTES` (256) attributes and at most `MAX_DECODED_SIZE` (16 MiB) in total.
+The sigil `0xd04001` is the multicodec evidence container row of the 2.0.0 sigil allocation, re-exported as the constant `SIGIL`. The container version `64` (`CONTAINER_VERSION`) follows the sigil, and a container whose version field carries another value rejects at decode, which is what keeps the retired 0.3.0 byte form closed. The header carries the role, the family, and the purpose as the varuints of their band-separated ids: `Role` names `verifier` = 0 and `prover` = 1, `Family` names `signed-challenge` = 0 and `mpcith` = 1 with the site-local band from 2^32 up, and `Purpose` names `log-event-authorization` = 0 and `key-publication-authorization` = 1 with the same site-local band. The framed family payload rides last — the proof material of a prover container, or the challenge program and family policy material of a verifier container. The proof-system codec is not a wire field: a statement of a built-in family resolves it through the `scheme-suite` attribute. `<varuint>` and `<varbytes>` are the `Varuint` and `Varbytes` primitives of `multi-util`. Attributes sort by id in the encoding, so the bytes are a canonical form of the content. The decoder accepts at most `MAX_ATTRIBUTES` (256) attributes and at most `MAX_DECODED_SIZE` (16 MiB) in total.
 
 The retired container sigils no longer decode: the retired statement, relay, and script container codes left the multicodec table in the 2.0.0 sigil allocation, and old wire data reports `MultiproofError::RemovedSigil(u64)`. The evidence decoder reports `MissingSigil` for any other opening varint.
 
@@ -73,8 +75,6 @@ Every attribute id, its value encoding, and its meaning:
 
 | id | attribute | value encoding | meaning |
 |----|-----------|----------------|---------|
-| `0x00` | `AttrId::ProofData` | varbytes, capped per proof suite | proof payload bytes |
-| `0x01` | `AttrId::ProofRole` | varuint role id | self-identifying role; the two protocol ids are the evidence kinds |
 | `0x02` | `AttrId::RoleName` | varbytes UTF-8 | site-local role name |
 | `0x03` | `AttrId::KeyAlgorithm` | varuint codec | key codec of the proven public key |
 | `0x04` | `AttrId::PublicKey` | varbytes | canonical `Multikey` wire bytes |
@@ -86,26 +86,35 @@ Every attribute id, its value encoding, and its meaning:
 | `0x0A` | `AttrId::AlgorithmName` | varbytes UTF-8 | site-local proof-system name for `Codec::Identity` |
 | `0x0B` | `AttrId::SpongeMode` | varuint | 0 Keccak default, 1 Shake256 fips |
 | `0x0C` | `AttrId::SeqNo` | varuint | the entry sequence number |
-| `0x0D` | `AttrId::PrevCid` | varbytes | the predecessor entry CID, canonical binary encoding |
-| `0x0E` | `AttrId::LipmaaCid` | varbytes | the lipmaa link CID, canonical binary encoding; the null CID when absent |
-| `0x0F` | `AttrId::GenesisCid` | varbytes | the log genesis entry CID, canonical binary encoding; the null CID when absent |
+| `0x0D` | `AttrId::PrevLink` | varbytes | canonical multihash encoding of the predecessor link |
+| `0x0E` | `AttrId::LipmaaLink` | varbytes | canonical multihash encoding of the lipmaa link; the null link when absent |
+| `0x0F` | `AttrId::GenesisLink` | varbytes | canonical multihash encoding of the genesis-entry link; the null link when absent |
 | `0x10` | `AttrId::EntryVersion` | varuint | the entry version |
 | `0x11` | `AttrId::ProtocolVersion` | varuint | the protocol version |
 
-The six attributes from `0x0C` on are the position attributes. They mirror the position fields of `PositionContext` (the subject is already carried by id `0x05`), so the container is self-describing about the log position the proof binds. A counter carries the canonical varuint of its value, and a link carries the canonical binary encoding of its CID, which the statement rules require to re-encode to its own bytes. A missing link carries the null CID, whose canonical encoding targets `Codec::Identity` — the `Cid::null()` convention of `multi-cid`.
+The codes `0x00` and `0x01` are retired: the proof material moved into the family payload and the evidence semantics moved into the container header, so a statement that carries either code rejects at decode.
 
-## Proof Roles
+The six attributes from `0x0C` on are the position attributes. They mirror the position fields of `PositionContext` (the subject is already carried by id `0x05`), so the container is self-describing about the log position the proof binds. A counter carries the canonical varuint of its value, and a link carries the canonical multihash encoding that re-encodes to its own bytes. A missing link carries the null link, the two-octet identity multihash that `role::null_link()` builds.
 
-A statement names the role its proof plays through the `proof-role` attribute. The attribute carries the varuint of the role id, and for the two protocol ids it is also the kind identifier: raw id 0 is the `ProofKind::Authorization` kind, and raw id 1 is the `ProofKind::ProofOfPossession` kind, the kind that rides as the key-publication role. `Multiproof::kind()` resolves the kind through the canonical varuint of the attribute value. A kind-consuming surface — the uniform pipeline and the program runs it drives — dispatches on the kind and rejects every other proof-role value with `MultiproofError::UnknownKind(u64)`. A site-local role has statements and views, but no kind.
+## Container Header
 
-| Role | Wire id | Mandatory attributes | Notes |
-|------|---------|----------------------|-------|
-| `ProofRole::Authorization` | 0 | freshness | the codec allowlist gates the proof-system codec |
-| `ProofRole::KeyPublication` | 1 | key-algorithm, public-key, context, freshness | publishes a key in an application context |
-| reserved | 2 to 4294967295 | — | every id in this range rejects with `ReservedRole` |
-| `ProofRole::SiteLocal(id)` | 4294967296 and above | role-name | the role name is non-empty UTF-8 of at most `ROLE_NAME_MAX` (64) bytes |
+A container's header names the side the container is for, the proof family its payload dispatches on, and the authorization semantics the pipeline and the allowlists dispatch on. All three are band-separated varuints of one enumeration family:
 
-The protocol roles are the two fixed ids. A site-local role identifies itself from `ROLE_SITE_LOCAL_BASE` (`1 << 32` = 4294967296) upward and carries its human-readable name in the `role-name` attribute. A protocol role forbids that attribute. Every statement also binds a scheme-suite string, or an algorithm name when the proof-system codec is `Codec::Identity`, and a transcript mode.
+| Enum | Wire ids |
+|------|----------|
+| `Role` | `verifier` = 0, `prover` = 1 |
+| `Family` | `signed-challenge` = 0, `mpcith` = 1, site-local band from `SITE_LOCAL_BASE` (2^32) up |
+| `Purpose` | `log-event-authorization` = 0, `key-publication-authorization` = 1, site-local band from `SITE_LOCAL_BASE` (2^32) up |
+
+The header purpose is the semantics the registry rows and the codec allowlists consult, and the statement rules make purpose-dependent attributes mandatory:
+
+| Purpose | Mandatory attributes | Notes |
+|---------|----------------------|-------|
+| `Purpose::LogEventAuthorization` | freshness | the codec allowlist gates the proof-system codec |
+| `Purpose::KeyPublicationAuthorization` | key-algorithm, public-key, context, freshness | publishes a key in an application context |
+| `Purpose::SiteLocal(id)` | role-name, algorithm-name | the role name is non-empty UTF-8 of at most `ROLE_NAME_MAX` (64) bytes, and the statement carries no scheme-suite attribute |
+
+A prover container's family payload carries the proof material, and a verifier container's family payload carries the challenge program. The registry constrains the two wire purposes only: a site-local purpose does not consult it, and the allowlist consult of a wire purpose reports `RoleNotAllowed` for a purpose the suite's registered purpose table does not serve. A statement of a site-local family carries no scheme-suite attribute, and every statement binds a sponge mode.
 
 ## The Scheme-Suite Registry
 
@@ -143,8 +152,8 @@ These rows publish their key codecs and carry no proof system in this version. `
 
 Views are abstract interfaces over the attributes and statement facts of a `Multiproof`. The crate carries three view traits:
 
-- `AttrView` reads the statement facts: the proof role, the key algorithm, the scheme suite, the subject, the key purpose, the context, the freshness digest, raw attribute values, and the attribute count.
-- `DataView` reads the proof payload and returns the public key decoded from its canonical `Multikey` wire form.
+- `AttrView` reads the statement facts: the role, the family, and the purpose of the header, the key algorithm, the scheme suite, the subject, the key purpose, the context, the freshness digest, raw attribute values, and the attribute count.
+- `DataView` reads the family payload and returns the public key decoded from its canonical `Multikey` wire form.
 - `StatementView` mutates a statement into a new `Multiproof`. Every method returns a new container with the single change, and the result revalidates against the complete statement rules. The mutation is evidence-neutral: the original proof does not speak for the mutated container until a prover signs it again.
 
 Built-in implementations serve the codecs of `PROOF_CODECS` (40 proof-system codecs: the 33 post-quantum signature codecs, the six classic codecs, and the XEdDSA codec). Every other codec dispatches to the caller factories registered for its kind.
@@ -154,38 +163,35 @@ Built-in implementations serve the codecs of `PROOF_CODECS` (40 proof-system cod
 The type-state builder `ViewBuilder<'mp, K: ViewKind>` creates the views. The kind selectors `.attr()`, `.data()`, and `.statement()` select the view kind. The built view borrows its `Multiproof`, so keep the container alive while the view is in use:
 
 ```rust
-use multi_codec::Codec;
-use multi_proof::{Builder, ProofRole, ViewBuilder};
+use multi_proof::{Builder, Family, Purpose, Role, ViewBuilder};
 use multi_sponge::SpongeMode;
 
-let mp = Builder::new(Codec::MlDsa65Msig)
-    .with_proof_data(b"proof payload")
-    .with_proof_role(0)
+let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
+    .with_payload(b"proof material".to_vec())
     .with_freshness(&[0u8; 32])
     .with_subject(b"subject identity")
-    .with_context(b"/published/path")
     .with_scheme_suite("ml-dsa-65-v1")
-    .with_transcript_mode(SpongeMode::ACTIVE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
 let attrs = ViewBuilder::new(&mp).attr().build().unwrap();
-assert_eq!(attrs.role().unwrap(), ProofRole::Authorization);
+assert_eq!(attrs.role().unwrap(), Role::Prover);
+assert_eq!(attrs.family().unwrap(), Family::SignedChallenge);
+assert_eq!(attrs.purpose().unwrap(), Purpose::LogEventAuthorization);
 assert_eq!(attrs.subject().unwrap(), b"subject identity");
-assert_eq!(attrs.context().unwrap(), b"/published/path");
 ```
 
 Built-in dispatch wins over factories. A codec outside `PROOF_CODECS` consults the caller factories registered through `with_local_codec`. See [Site-Local Codecs](#site-local-codecs) for the factory contract.
 
 ## Builder API
 
-`Builder::new(codec)` returns a consuming builder for a proof-system codec. Each typed setter maps one attribute:
+`Builder::new(role, family, purpose)` returns a consuming builder seeded with the container header. Each typed setter maps one attribute or header part:
 
 | Setter | Wire target |
 |--------|-------------|
 | `with_comment` | the container comment |
-| `with_proof_data` | `AttrId::ProofData` |
-| `with_proof_role` | `AttrId::ProofRole` |
+| `with_payload` | the framed family payload |
 | `with_role_name` | `AttrId::RoleName` |
 | `with_key_algorithm` | `AttrId::KeyAlgorithm` |
 | `with_public_key` | `AttrId::PublicKey` |
@@ -195,30 +201,28 @@ Built-in dispatch wins over factories. A codec outside `PROOF_CODECS` consults t
 | `with_freshness` | `AttrId::Freshness` |
 | `with_scheme_suite` | `AttrId::SchemeSuite` |
 | `with_algorithm_name` | `AttrId::AlgorithmName` |
-| `with_transcript_mode` | `AttrId::SpongeMode` |
+| `with_sponge_mode` | `AttrId::SpongeMode` |
 | `with_seq_no` | `AttrId::SeqNo` |
-| `with_prev_cid` | `AttrId::PrevCid` |
-| `with_lipmaa_cid` | `AttrId::LipmaaCid` |
-| `with_genesis_cid` | `AttrId::GenesisCid` |
+| `with_prev_link` | `AttrId::PrevLink` |
+| `with_lipmaa_link` | `AttrId::LipmaaLink` |
+| `with_genesis_link` | `AttrId::GenesisLink` |
 | `with_entry_version` | `AttrId::EntryVersion` |
 | `with_protocol_version` | `AttrId::ProtocolVersion` |
 | `with_attribute` | any id, the generic form for site-local facts |
 | `with_base_encoding` | the string encoding of `try_build_encoded` |
 
-The typed helpers stamp the canonical value encoding of their attribute: every counter records the canonical varuint of its value, and every CID helper records the canonical binary encoding of the `Cid`. `try_build()` validates the statement rules and returns the `Multiproof`. `try_build_encoded()` additionally encodes into an `EncodedMultiproof` string. Setting an id twice keeps the last value. Decode from wire bytes rejects duplicate ids.
+The typed helpers stamp the canonical value encoding of their attribute: every counter records the canonical varuint of its value, and every link helper records the canonical multihash encoding of the `Multihash`. `try_build()` validates the statement rules and returns the `Multiproof`. `try_build_encoded()` additionally encodes into an `EncodedMultiproof` string. Setting an id twice keeps the last value. Decode from wire bytes rejects duplicate ids.
 
 ```rust
-use multi_codec::Codec;
-use multi_proof::Builder;
+use multi_proof::{Builder, Family, Purpose, Role};
 use multi_sponge::SpongeMode;
 
-let mp = Builder::new(Codec::MlDsa65Msig)
+let mp = Builder::new(Role::Prover, Family::SignedChallenge, Purpose::LogEventAuthorization)
     .with_comment("example")
-    .with_proof_data(&[0u8; 64])
-    .with_proof_role(0)
+    .with_payload(vec![0u8; 64])
     .with_freshness(&[0u8; 32])
     .with_scheme_suite("ml-dsa-65-v1")
-    .with_transcript_mode(SpongeMode::ACTIVE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
@@ -235,28 +239,30 @@ A proof of possession (PoP) is a statement whose proof payload demonstrates that
 - `create_authorization_pop(secret_key, suite, position)` builds an authorization statement.
 - `create_site_local_pop(statement, factory)` builds a statement of a site-local proof system. See [Site-Local Codecs](#site-local-codecs).
 
-Every entry point returns `CreatedPop { proof, advanced_key }`. The flow runs in a fixed order. The scheme-suite resolution fails closed first. The role's codec allowlist consult follows, so the prover never emits a statement this build cannot verify. Key derivation, freshness derivation, and the signature follow. The prover derives the `sign-message` challenge from a placeholder statement. The placeholder carries a one-byte proof payload. A proof payload never enters an absorb history, so the placeholder and the final statement derive one identical challenge. A stateful signing key signs through `sign_advance` and returns the advanced key, and the ECDSA codecs Es256, Es384, and Es521 normalize their signature into the low-`s` form the verifier enforces. The final statement rebuilds around the proof payload and re-runs the full statement validation, so a constructed proof is valid by construction.
+Every entry point returns `CreatedPop { proof, advanced_key }`. The flow runs in a fixed order. The scheme-suite resolution fails closed first. The purpose's codec allowlist consult follows, so the prover never emits a statement this build cannot verify. Key derivation, freshness derivation, and the signature follow. The prover derives the `sign-message` challenge from a placeholder statement. The placeholder carries a one-byte family payload. A family payload never enters an absorb history, so the placeholder and the final statement derive one identical challenge. A stateful signing key signs through `sign_advance` and returns the advanced key, and the ECDSA codecs Es256, Es384, and Es521 normalize their signature into the low-`s` form the verifier enforces. The final statement rebuilds around the proof payload and re-runs the full statement validation, so a constructed proof is valid by construction.
 
-The verifier carries three entries. The uniform one-call entry `verify_evidence(mp, update, guard)` is the one mechanism that verifies both kinds: the evidence self-identifies its kind through the proof-role attribute, and the entry runs the canonical sequence of the uniform pipeline over the proposed update event. The two role-specific entries `verify_authorization_pop(mp, position, guard)` and `verify_key_publication_pop(mp, position, guard)` take the position values alone: they check the role first (`RoleMismatch` for another role), consult their role's codec allowlist, and run the same freshness and proof rules. The `guard` argument is `Option<&mut SignStateGuard>` on every entry.
+The verifier carries four entries. The policy-driven entry `verify(policy, mp, update, guard)` is the one mechanism that verifies both wire purposes over the whole pipeline, including the program run the policy consult drives. The native entry `verify_evidence(mp, update, guard)` runs the same canonical sequence with the canonical default program, and the evidence self-identifies its purpose through the container header. The two role-specific entries `verify_authorization_pop(mp, position, guard)` and `verify_key_publication_pop(mp, position, guard)` take the position values alone: they check the role first (`RoleMismatch` for another role), consult their purpose's codec allowlist, and run the same freshness and proof rules. The `guard` argument is `Option<&mut SignStateGuard>` on every entry.
 
 ### The Uniform Verification Pipeline
 
-The pipeline verifies both evidence kinds with one mechanism. The canonical sequence runs in the order the checks bind:
+The pipeline verifies both evidence purposes with one mechanism, over the policy-driven entry `verify(policy, evidence, context, guard)` and the native entry `verify_evidence(evidence, context, guard)`. The canonical sequence runs in the order the checks bind:
 
-1. the kind resolution and the container's statement rules — the evidence arrives decoded, and its decode already re-ran the rules;
-2. the codec allowlist consult of the self-identified kind, through `authorize_kind(kind, codec)`;
+1. the purpose resolution and the container's statement rules — the evidence arrives decoded, and its decode already re-ran the rules;
+2. the codec allowlist consult of the resolved purpose, through `authorize_purpose(purpose, codec)`;
 3. the freshness check against the pending entry's position values;
 4. the path binding check `check_path(mp, &update)`;
 5. the key binding check `check_key(mp, &update)`;
-6. the signature check: the `sign-message` challenge derives over the evidence transcript (`sign_message_challenge`) and the proof payload verifies for it (`verify_proof`).
+6. the program run: the policy consult resolves the pinned verifier program for the event's key path, the pin check compares the program digest, and the program run derives the `sign-message` challenge over the evidence sponge; a consult that selects nothing derives the challenge through the canonical default program;
+7. the family verification: the proof payload verifies under its family's rules for the recorded challenge (`verify_proof`);
+8. the one-time guard recording through the stateful-key bookkeeping.
 
-`UpdateContext` is the one input every binding check consumes: the proposed-update-event record. It carries the position values of the event's pending entry — `subject`, `seqno`, `prev_cid`, `lipmaa_cid`, `log_genesis_cid`, `entry_version`, and `protocol_version` — next to the two claims the event makes: `published_key`, the canonical `Multikey` wire bytes of the key the event publishes, and `published_path`, the key path the event modifies. `.position()` converts the record into the `PositionContext` the freshness derivation reads, and `.derived_freshness()` carries its digest.
+`UpdateContext` is the one input every binding check consumes: the proposed-update-event record. It carries the position values of the event's pending entry — `subject`, `seqno`, `prev_link`, `lipmaa_link`, `log_genesis_link`, `entry_version`, and `protocol_version` — next to the two claims the event makes: `published_key`, the canonical `Multikey` wire bytes of the key the event publishes, and `published_path`, the key path the event modifies. The record also carries the two host-owned values the freshness derivation folds in: `log_vlad`, the canonical VLAD bytes of the log, and `update_content`, the canonical proposal-content bytes of the pending entry. `.position()` converts the record into the `PositionContext` the freshness derivation reads, and `.derived_freshness()` carries its digest.
 
 `check_path` binds the evidence's claims to the key path. The `subject` attribute is mandatory and must equal the event's subject: a missing one rejects with `MultiproofError::MissingPositionAttribute(AttrId)`, and a foreign one with `PositionAttributeMismatch`. Every position attribute the evidence carries must equal its record value through the canonical encoding, or the check reports `PositionAttributeMismatch(id)`; an attribute the evidence does not carry compares not at all. The `context` attribute, when the evidence carries it, must equal the key path (`PathBindingMismatch` otherwise), so a key publication binds its path and an authorization statement binds nothing else of the path.
 
 `check_key` binds the evidence's proof of possession to the published key. The authorization kind carries no published-key binding and passes. The proof-of-possession kind must carry a `public-key` attribute that equals the published key byte for byte (`KeyBindingMismatch`) and a `key-algorithm` attribute that names the published key's codec (`KeyAlgorithmMismatch`); the record itself must carry a parseable key codec (`InvalidPublishedKey`). A missing mandatory key attribute rejects with `MissingAttribute` like the other statement rules.
 
-The policy step of a policy-driven verification run sits outside the one-call entry: the runtime resolves the pinned verifier program for the event's key path through the program policy before the program runs, and the native entry is the mechanism the canonical default run drives. See [Program Policy](#program-policy).
+The policy step sits inside the one-call entry: `verify` resolves the pinned verifier program for the event's key path through the program policy before the program runs, and the native entry `verify_evidence` is the mechanism the canonical default run drives. See [Program Policy](#program-policy).
 
 ### The Position Context
 
@@ -264,17 +270,19 @@ The caller supplies the position values of the freshness derivation through `Pos
 
 | Field | Meaning |
 |-------|---------|
-| `log_genesis_cid` | the CID of the genesis entry of the log |
-| `prev_cid` | the CID of the predecessor entry |
+| `log_genesis_link` | the canonical multihash of the genesis entry link of the log, or the null link for a genesis position |
+| `prev_link` | the canonical multihash of the predecessor entry |
 | `seqno` | the entry sequence number |
-| `lipmaa_cid` | the CID of the lipmaa link, or the null CID |
+| `lipmaa_link` | the canonical multihash of the lipmaa link, or the null link |
 | `entry_version` | the entry version |
 | `protocol_version` | the protocol version |
 | `subject` | the identity bytes of the log's subject |
+| `log_vlad` | the canonical VLAD bytes of the log, host-owned |
+| `update_content` | the canonical proposal-content bytes of the pending entry, host-owned |
 
-`derive_freshness()` computes the blake3 digest over the domain `b"wacc-pop-freshness-v1"` and the length-framed field values. `check_freshness(mp, ctx)` requires the statement's freshness attribute to equal the derived digest. The derivation reads the position as supplied. A genesis entry has no
-genesis CID and no predecessor CID, and a non-lipmaa position carries no
-lipmaa link, so callers supply `Cid::null()` for those fields. The `fips`
+`derive_freshness()` computes the blake3 digest over the freshness domain prefix (`freshness::FRESHNESS_DOMAIN`, the v3 prefix of the current protocol) and the length-framed field values. `check_freshness(mp, ctx)` requires the statement's freshness attribute to equal the derived digest. The derivation reads the position as supplied. A genesis entry has no
+genesis link and no predecessor link, and a non-lipmaa position carries no
+lipmaa link, so callers supply `role::null_link()` for those fields. The `fips`
 feature does not change this digest.
 
 The evidence binds its position through the freshness digest and the subject alone; the native prover stamps no position attributes. A container that self-describes its position carries the six position attributes (the ids `0x0C` to `0x11`), which the path binding check compares against the event's record, and the builder stamps their canonical encodings.
@@ -283,31 +291,28 @@ The examples below reuse these helpers:
 
 ```rust
 use multi_codec::Codec;
-use multi_hash::Builder as MultihashBuilder;
+use multi_hash::{Builder as MultihashBuilder, Multihash};
 use multi_proof::freshness::PositionContext;
 use multi_proof::UpdateContext;
-use multi_trait::Null as _;
+use multi_proof::role::null_link;
 
-fn fixed_cid(data: &[u8]) -> multi_cid::Cid {
+fn fixed_link(data: &[u8]) -> Multihash {
     let mut builder = MultihashBuilder::new(Codec::Sha2256).unwrap();
     builder.update(data);
-    let hash = builder.try_build().unwrap();
-    multi_cid::cid::Builder::new(Codec::Cidv1)
-        .with_target_codec(Codec::MultiproofEvidence)
-        .with_hash(&hash)
-        .try_build()
-        .unwrap()
+    builder.try_build().unwrap()
 }
 
 fn position() -> PositionContext {
     PositionContext {
-        log_genesis_cid: fixed_cid(b"genesis entry"),
-        prev_cid: fixed_cid(b"previous entry"),
+        log_genesis_link: fixed_link(b"genesis entry"),
+        prev_link: fixed_link(b"previous entry"),
         seqno: 42,
-        lipmaa_cid: multi_cid::Cid::null(),
+        lipmaa_link: null_link(),
         entry_version: 1,
         protocol_version: 1,
         subject: b"log subject".to_vec(),
+        log_vlad: b"log vlad".to_vec(),
+        update_content: b"proposal content".to_vec(),
     }
 }
 
@@ -316,13 +321,15 @@ fn update(published_key: &[u8]) -> UpdateContext {
     UpdateContext {
         subject: position.subject.clone(),
         seqno: position.seqno,
-        prev_cid: position.prev_cid.clone(),
-        lipmaa_cid: position.lipmaa_cid.clone(),
-        log_genesis_cid: position.log_genesis_cid.clone(),
+        prev_link: position.prev_link.clone(),
+        lipmaa_link: position.lipmaa_link.clone(),
+        log_genesis_link: position.log_genesis_link.clone(),
         entry_version: position.entry_version,
         protocol_version: position.protocol_version,
         published_key: published_key.to_vec(),
         published_path: "published/path".to_string(),
+        log_vlad: position.log_vlad.clone(),
+        update_content: position.update_content.clone(),
     }
 }
 ```
@@ -530,18 +537,19 @@ assert!(matches!(
 
 ## Site-Local Codecs
 
-A site-local proof system stores `Codec::Identity` as its proof-system codec and names itself through the `algorithm-name` attribute, as the custom-protocol keys of `multi-key` do. A site-local proof role adds the `role-name` attribute. See [Proof Roles](#proof-roles).
+A site-local proof system stores `Codec::Identity` as its proof-system codec and names itself through the `algorithm-name` attribute, as the custom-protocol keys of `multi-key` do. A site-local statement adds the `role-name` attribute. See [Container Header](#container-header).
 
 `create_site_local_pop` builds a site-local statement. The caller supplies the statement facts through `SiteLocalInputs` and a factory. The factory receives the placeholder statement and the 32-byte `sign-message` challenge, produces the proof payload, and acts as the proof-system view of that system:
 
 ```rust
 use multi_codec::Codec;
-use multi_proof::{ProofRole, SiteLocalInputs, create_site_local_pop};
+use multi_proof::{Family, Purpose, SITE_LOCAL_BASE, SiteLocalInputs, create_site_local_pop};
 use multi_util::CodecInfo as _;
 
 let pop = create_site_local_pop(
     SiteLocalInputs {
-        role: ProofRole::SiteLocal(1u64 << 32),
+        family: Family::SiteLocal(SITE_LOCAL_BASE),
+        purpose: Purpose::SiteLocal(SITE_LOCAL_BASE),
         role_name: Some("published-attestation"),
         comment: Some("example"),
         key_algorithm: None,
@@ -554,7 +562,7 @@ let pop = create_site_local_pop(
     },
     |_statement, challenge| {
         // a real site-local proof system signs the challenge with its
-        // own scheme. The payload binds as the proof-data attribute
+        // own scheme. The payload binds as the family payload
         Ok(challenge.to_vec())
     },
 )
@@ -571,16 +579,15 @@ The view layer dispatches site-local systems through caller factories. The facto
 ```rust
 use multi_codec::Codec;
 use multi_proof::{
-    AttrId, AttrView, Builder, Error, MultiproofError, ProofRole, ROLE_SITE_LOCAL_BASE, ViewBuilder,
+    AttrId, AttrView, Builder, Error, MultiproofError, Role, SITE_LOCAL_BASE, ViewBuilder,
 };
 use multi_sponge::SpongeMode;
 
-let mp = Builder::new(Codec::Identity)
-    .with_proof_data(b"site-local proof payload")
-    .with_proof_role(ROLE_SITE_LOCAL_BASE)
+let mp = Builder::new(Role::Prover, Family::SiteLocal(SITE_LOCAL_BASE + 3), Purpose::SiteLocal(SITE_LOCAL_BASE + 3))
+    .with_payload(b"site-local proof payload".to_vec())
     .with_role_name("example")
     .with_algorithm_name("example-protocol")
-    .with_transcript_mode(SpongeMode::ACTIVE)
+    .with_sponge_mode(SpongeMode::ACTIVE)
     .try_build()
     .unwrap();
 
@@ -589,8 +596,8 @@ struct SiteLocalAttr {
 }
 
 impl AttrView for SiteLocalAttr {
-    fn role(&self) -> Result<ProofRole, Error> {
-        Ok(ProofRole::SiteLocal(ROLE_SITE_LOCAL_BASE))
+    fn role(&self) -> Result<Role, Error> {
+        Ok(Role::Prover)
     }
 
     fn key_algorithm(&self) -> Result<Codec, Error> {
@@ -644,7 +651,7 @@ let view = ViewBuilder::new(&mp)
     .build()
     .unwrap();
 
-assert_eq!(view.role().unwrap(), ProofRole::SiteLocal(ROLE_SITE_LOCAL_BASE));
+assert_eq!(view.role().unwrap(), Role::Prover);
 assert_eq!(view.subject().unwrap(), b"example-protocol");
 ```
 
@@ -681,9 +688,13 @@ assert!(policy.select("another/path").is_none());
 
 ## Examples
 
-One runnable example walks the crate end to end.
+Three runnable examples walk the crate end to end.
 
-`cargo run --example update_pipeline` walks the uniform pipeline over one proposed update event. The example builds the event — a subject whose pending entry publishes an ML-DSA-65 key on a key path, with fixed example position values — and the event's evidence of both kinds through the native prover API. It then prints every step of the pipeline with its ok state or its failed error for each evidence: the decode, the statement validation, the freshness check, the path and key binding checks, and the signature check. The uniform one-call entry `verify_evidence`, which runs the same sequence over both kinds, closes the walk.
+`cargo run --example update_pipeline` walks the uniform pipeline over one proposed update event. The event is a subject whose pending entry publishes an ML-DSA-65 key on a key path, with fixed example link values. The example builds the event's evidence of both purposes through the native prover API, builds the verifier policy container whose family payload pins the canonical default program, and derives the prover counterpart from it. It then runs the two-stage handoff over one run context of `ScriptContext` per evidence — the prover program absorbs and seals, and the paired verifier program opens, re-traces, and re-derives the challenge — and closes the walk through the gate: the policy consult pins the program for the event's key path, and `verify` runs the full sequence over a fresh guard for each evidence, beside the empty-policy variant that drives the canonical default program.
+
+`cargo run --example container_pairs` walks one container pair for each wire purpose. It builds the verifier side of each pair with the `Builder` — a verifier container whose family payload pins the canonical default program, carrying the mandatory purpose attributes — builds the matching prover side through the native prover, pairs the sides over the two-stage handoff, and closes each pair through `verify` with the pair's program pinned on the gate.
+
+`cargo run --example mpcith_engine` (the `mpcith` feature) shows the engine proof surface. The example builds one site-local statement, derives the two binding inputs the shared sponge supplies to the `multi-mpcith` engine — the FS seed and the caller-supplied `statement_digest` — proves the key wire's relation, and verifies the proof over the same binding pair, while a foreign FS seed rejects the same proof.
 
 ## Workspace
 
@@ -691,7 +702,7 @@ The workspace covers three crates:
 
 | Crate | Responsibility |
 |-------|----------------|
-| `multi-proof` | the `Multiproof` evidence container, the attribute table and kind rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the program policy over pinned program digests, and the two-stage program-run executor. The framing and the policy machinery live here. |
+| `multi-proof` | the `Multiproof` evidence container with its header, the attribute table and the statement rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the program policy over pinned program digests, and the two-stage program-run executor. The framing and the policy machinery live here. |
 | `multi-sponge` | the `Multisponge` absorb-challenge transcript, the `SpongeMode` sponge modes, and the checkpoints. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 

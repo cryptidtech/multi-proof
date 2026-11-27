@@ -377,7 +377,7 @@ Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H
 
 ## 5. Prior-Audit Dispositions
 
-The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`, 2026-10-14) recorded fifteen findings against the pre-rebuild surface and archived three rejected hypotheses. The 0.4.0 rebuild removed the wasm guests, the relay, and the serde bridge. Each row below carries the reviewed evidence and a disposition. The container and statements audit confirmed the rows it owns, the remaining owning audits still review their rows, and the triage pass fixes the final values.
+The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`, 2026-10-14) recorded fifteen findings against the pre-rebuild surface and archived three rejected hypotheses. The 0.4.0 rebuild removed the wasm guests, the relay, and the serde bridge. Each row below carries the reviewed evidence and a disposition. Every owning audit confirmed and graded its rows, and the frozen verdicts below cross-reference the findings of section 6.
 
 | Id | Pri sev | Original finding | Current quick evidence | Provisional disposition |
 |----|---------|------------------|------------------------|-------------------------|
@@ -397,31 +397,457 @@ The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`
 | C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data and host-owned record values only (`src/freshness.rs:130-168`, `:194-204`), so the archived refutation stands | Rejected (archived), confirmed |
 | C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the lockfile pins `multi-key v3.0.0` (Cargo.lock:1454-1458), so the refutation stands | Rejected (archived), confirmed |
 
-Disposition state: confirmed verdicts stand for C1, C2, C3, C4, C5, C9, C10, C11, C14, and C15. The derivation audit re-verified C13 in place, and the engine audit re-verified C8's engine-side resolution in place. The rows C6, C7, and C12 await their owning audits' final review and the triage pass.
+Disposition state: confirmed verdicts stand for C1, C2, C3, C4, C5, C9, C10, C11, C14, and C15. The derivation audit re-verified C13 in place, and the engine audit re-verified C8's engine-side resolution in place. The boundary audit resolved C6 in place with the corollaries F-7A-2 and F-7A-3, and C7 and C12 stand resolved by their owning audits.
 
 ## 6. Findings
 
-Findings carry five bands. Each band lists its findings in priority order.
+The triage froze 31 findings on the audited tree (`src` at `7f68a48`, integration reads at provenance-log `0535e18` and multi-vlad `b585466`). Two independent scorers banded every finding blind to the other, and the one disagreement (F-4B-1) froze by adjudication over both verdicts, with the deciding rationale in the finding block. The bands: Critical 0, High 2, Medium 8, Low 15, Informational 6. Eight findings name a sibling repository as the primary fix site and carry the attribution in their blocks. The executed PoC battery of the appendix drives 25 experiments over the cited sites, and the findings without an experiment carry the source-verified facts both scorers confirmed.
 
 ### Critical
 
-(None confirmed yet.)
+None. No untrusted input defeats a core guarantee through a shipped composition without a downstream fail-closed gate: each high-band finding ends at a documented integration defect with the acceptance path bounded, and no candidate met the band.
 
 ### High
 
-(None confirmed yet.)
+#### F-7A-2 The committed consumption record does not survive decode, so the cross-instance half of P-2 stays open
+
+- Band: High.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering (replay of consumed one-time state across the decode boundary and across processes).
+- Boundary: B6, with the external half at the integration shared log state.
+- Location: the carriage `provenance-log/src/log.rs:164-168` and the equality exclusion `:171-183`, the wire writer `:217-239`, the decoder reset `:313-314`, the verify borrow `:735` and `:754`, the gate seed and commit `:766-806`, the export and import APIs `src/verifier.rs:685-740`, and the acceptance criterion P-2 in `multi-proof-plans/completion-plan.md` (two verifier instances with shared state cannot accept leaf `i` twice).
+- Violated guarantee: P-2. The in-process half is implemented and consistent, and the record never crosses the wire, so two instances that decode the same log bytes share one empty record.
+- Description: the log carries the committed one-time consumption record as a process-local field the wire never writes. The decoder rebuilds the log with an empty record and the equality contract excludes the record from log content, so every load boundary silently resets the one-time state.
+- Attack sketch: process A appends an entry whose verified containers consume one-time state `S` and commits the record in memory. Process B, or process A after a restart, decodes the log and holds an empty record, so `try_append` on a proposal reusing `S` passes the reuse check at the empty seed and the append admits it. A stateful signer that rolls back is undetected after any load boundary, and the same holds for racing processes.
+- Evidence: PoC `p7_f7a2_consumption_record_does_not_survive_a_decode_round_trip` (the 25-experiment battery). The record is reconstructible in memory through the verify walk (`provenance-log/src/log.rs:663-677`, exposed at `provenance-log/src/pairs.rs:299`), but no shipped operation performs the reconstruction and nothing documents it.
+- Remediation: encode the canonical record as a length-framed trailing section of the log wire, or ship a restore API that parses the blob through `OneTimePairs::parse` and rejects malformed bytes at every decode site, and expose or commit the rebuilt record from verify. Update the decode reset and the equality contract to match. Fix site provenance-log.
+- Prior cross-reference: C6 (log-side corollary), P-2, F-7A-3.
+
+#### F-7B-1 No site compares the mounted first lock to the container the VLAD signed
+
+- Band: High.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering and elevation of privilege.
+- Boundary: B14, with a B1 component.
+- Location: the specification MUST `provenance-specifications/specifications/vlad.md:263-266`, the independent builder inputs `provenance-log/src/log.rs:851-858`, the accepting builder `:899-935`, the verify pass governing by the first lock alone `:749`, and the comment-only consumption of the VLAD identity bytes `provenance-log/src/container.rs:293-309`, with zero call sites of `Vlad::message()` in provenance-log.
+- Violated guarantee: the VLAD specification, a provenance log built on a VLAD MUST verify that the bytes of its first-lock container equal `vlad.message()` byte for byte. No code in the integration performs the comparison. The B14 claimed property that the VLAD signs verifier containers only covers the VLAD ingest and not the log's mounted container.
+- Description: a log takes the VLAD and the first lock as independent values and governs the verify pass by the mounted container alone. The signature the VLAD holds commits a container no shipped reading ever consults, so the genesis anti-forgery story (the verifier container is the signed root lock) is inert at the only surface that matters.
+- Attack sketch: a deployer or assembler mounts any container as the governing first lock: a container whose framed program admits weaker declaration slots, different evidence classes, or a different canonical program. The executed experiment signs a VLAD over container `A`, mounts container `B`, and the log builds and fully verifies.
+- Evidence: PoC `p7_f7b1_log_mounts_a_first_lock_the_vlad_never_signed` (the 25-experiment battery).
+- Remediation: enforce both specification MUSTs where the log builds and verifies: reject a mounted first lock whose canonical bytes differ from `vlad.message()`, and reject the null VLAD identifier (F-7B-3). Correct the multi-vlad doc passages that claim the plog seeds its first lock from `vlad.message()`. Enforcement owned by provenance-log and the doc correction by multi-vlad.
+- Prior cross-reference: none (new).
 
 ### Medium
 
-(None confirmed yet.)
+#### F-4B-1 The guard record convention and the selection query convention use different key byte strings (keyspace seam)
+
+- Band: Medium (frozen by adjudication over the two scorer verdicts, scorer A Medium and scorer B High).
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering of a selection verdict.
+- Boundaries: B6, B10.
+- Location: the record site `src/signature.rs:463-475` (key-material bytes) against the query contract `src/ladder.rs:43-48` and `:133-139` (canonical Multikey wire bytes, `src/signature.rs:492-499`), with the one-key-one-record property at `src/verifier.rs:586-588` and the dependency framing in multi-key 3.0.0 (`src/mk.rs:291-302` wire form versus the family data views at `src/views/xmss.rs:269-273`).
+- Violated guarantee: `SECURITY.md:461-468` (a reuse drops out of the selection and an all-reuse set reports `LadderExhausted`) and `src/ladder.rs:31-36` (the selection reads the reuse state the verification itself writes).
+- Description: the guard records key-material bytes while the documented selection query reads canonical wire bytes, so the reuse rejection of the documented composition never fires: the consumed candidate ranks, and `LadderExhausted` is unobtainable in that composition.
+- Attack sketch: a site composing selection per `SECURITY.md:461-468` feeds `declared_public_key` output into `Candidate.declared_key`, the wire-keyed query reads no record, and the ladder ranks a candidate the site already consumed. For the Ed25519 probe key the wire form ran 40 bytes against 32 material bytes. No shipped path reaches the surface (`select_winner` is exported and unused, the H-N12 refutation), and the per-winner guard verification still rejects the replayed leaf (`StatefulLeafReuse`), so the exposure is the selection-layer admission guarantee, fail-closed downstream.
+- Evidence: PoC `f4b1_record_query_keyspace_seam_breaks_reuse_admission` (the 25-experiment battery).
+- Remediation: carry the record-key bytes the guard holds as a dedicated candidate field for the query, or re-key the surface on material bytes with the query doc and `SECURITY.md` sites aligned. Do not re-key the record site toward wire bytes: that direction admits a differently framed encoding of one key at the guard itself.
+- Prior cross-reference: none (new).
+
+#### F-3B-1 Verifier-role containers escape the per-suite proof cap and are proof-verified by the role-blind pipeline (CN2)
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Denial of service (resource-bound erosion), Tampering (spec invariant unenforced).
+- Boundaries: B2, B12.
+- Location: `src/role.rs:548-557` (the role-gated cap clause), the role-blind pipeline `src/verifier.rs:236-267`, `:169-187`, `:432-439`, `:447-480`, `:554-571`, and the 16 MiB bound `src/multiproof.rs:95` with `src/signature.rs:396-479` and `src/xeddsa.rs:332`.
+- Violated guarantee: per-suite caps as a verification-work bound (`src/role.rs:517-519`, `SECURITY.md:115-117`). Spec divergence: `multi-proof.md:557` and `:1123-1126` (the unqualified role rule) versus `SECURITY.md:57` (prover-scoped).
+- Description: the suite cap consults the prover role only and the pipeline is role-blind, so a verifier-role container rides the 16 MiB proof bound into a full proof verification where the prover twin rejects at the suite cap.
+- Attack sketch: an attacker replays a statement of a public log position, sets role `verifier`, and carries up to 16 MiB payload: decode, gate, and binding checks pass, and `verify_proof` spends up to 16 MiB parse plus one crypto verify per container, 64x to 4096x the suite caps. The role rides the transcript, so the signature fails and the erosion is the availability margin, not a forgery.
+- Evidence: PoC `cn2_verifier_role_payload_escapes_suite_cap` (the 25-experiment battery).
+- Remediation: enforce the suite cap on both roles with a documented verifier-role proof-material bound, or reconcile the spec and `SECURITY.md` and name the wire-level bound that replaces the role-gated clause.
+- Prior cross-reference: CN2.
+
+#### F-7B-3 The null VLAD is a valid wire-encodable identifier with constant subject bytes
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Spoofing at the identity layer.
+- Boundary: B14.
+- Location: the null exemption `multi-vlad/src/vlad.rs:164-175` and the Null impl `:288-303`, the presence-only identifier check `provenance-log/src/log.rs:899-935`, the specification MUST `provenance-specifications/specifications/vlad.md:267-268`, and the fixture aliasing pattern `provenance-log/src/pairs.rs:354`.
+- Violated guarantee: a provenance log MUST reject the null VLAD as its identifier. The plog builder accepts it because the `MissingVlad` check cannot distinguish a null value from an unset one.
+- Description: every null-VLAD log aliases the same constant subject bytes at the identity layer, and a second log adopts the subject without holding any key, since the sentinel carries no signature and no container.
+- Attack sketch: identity correlation that trusts subject equality accepts two distinct logs as one. Freshness still binds each log's own positions, so the exposure is correlation pressure, not position data.
+- Evidence: PoC `p7_f7b3_null_identity_round_trips_on_the_wire` (the 25-experiment battery), and every shipped plog fixture composes over the constant null identity.
+- Remediation: enforce the specification MUST where the log accepts its identifier, and make the wire decode of the null sentinel an explicit opt-in. Enforcement owned by provenance-log and decode policy by multi-vlad.
+- Prior cross-reference: none (new).
+
+#### F-3A-2 Key-purpose value rule unenforced: validated containers diverge in canonical statement bytes (CN1-adjacent)
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering, Repudiation.
+- Boundary: B1.
+- Location: `src/role.rs:400-560` (no presence, form, or range rule for `AttrId::KeyPurpose`), the spec bound `multi-proof.md:474-476` (the value is a varuint key purpose of 0..3), and the absorb site `src/program.rs:107-121`.
+- Violated guarantee: the single canonical accepted form for a spec-bounded value set.
+- Description: two spellings of one key-purpose attribute both validate into different canonical statement bytes, so one logical key purpose carries two plausible byte records.
+- Attack sketch: value bytes `[0x01]` and `[0x81, 0x01]` both decode into validated containers whose canonical statements differ: a re-canonicalizing relay or log layer produces two plausible records for one key purpose, and a proof pinned to one spelling fails at the other. Availability and repudiation seam, no forgery.
+- Evidence: PoC `f3a2_key_purpose_value_rule_missing_divergent_statements` (the 25-experiment battery).
+- Remediation: add the canonical varuint decode with the 0..3 range check for `AttrId::KeyPurpose` in `validate_statement`.
+- Prior cross-reference: none (new, CN1-adjacent).
+
+#### F-7A-3 The acceptance gate drops the advance duty the replay enforces, so an admitted entry can fail its own replay
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering (stateful rollback accepted by the admission path).
+- Boundary: B6, with the B3 mechanism.
+- Location: the gate `provenance-log/src/proposal.rs:558-589` (the fresh unseeded probe at `:564`, the duplication-only check `:573-582`, the additive import `:584-588`), the growth-only import `src/verifier.rs:698-704`, the advance rule `src/verifier.rs:634-646`, the replay seeding `provenance-log/src/log.rs:611-616`, and the pairing guard `provenance-log/src/container.rs:511-588`.
+- Violated guarantee: the one-guard semantics of `SECURITY.md:427-428` (a leaf index below a consumed one rejects) survive neither the probe-per-container pattern nor the additive import, while the replay reproduces them inside each seeded pairing. The admission predicate and the replay predicate are different sets over the same bytes.
+- Description: the gate enforces duplication only and imports additively, so two compositions of the same one-time state disagree on the advance rule, with the fail-closed direction at the shipped commit.
+- Attack sketch: a proposal consuming leaf `l` below the committed highest `h` passes the gate. The shipped `try_append` additionally replays the candidate clone before commit and rejects there with `VerifyFailed`, so the live reach is the exported gate and Builder commit composition a site may drive without the pre-commit replay, and the record that commits after the gate keeps its advance-gapped shape.
+- Evidence: source-verified at the cited sites, with the reach correction recorded by scorer A and verified in the tree at `provenance-log/src/log.rs:766-816`.
+- Remediation: enforce advance at the merge: compare the probe export per key against the committed highest before the import, or seed each container pipeline guard with a copy of the committed record and roll back the container positions after a failed verification. Fix site provenance-log.
+- Prior cross-reference: C6, P-2, H-N13, F-7A-2.
+
+#### F-7B-2 One public construction surface reaches a signed non-null VLAD without the container-form check
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering.
+- Boundaries: B14 and B1.
+- Location: `multi-vlad/src/vlad.rs:145-148` (the const constructor, no validation) behind the doc `:136-144`, the checked signing paths `:359`, `:380`, `:487`, the wire decode `:277-293`, and the serde paths `serde/de.rs:51` and `:59-60`.
+- Violated guarantee: the B14 mitigation (the container-form check before signing state) holds on every Builder, wire, and serde path except the constructor the doc names as intended for direct signing-view callers.
+- Description: one public construction surface reaches a signed, non-null VLAD without the container-form check, so the invalid value rides into every consumer that does not re-decode.
+- Attack sketch: a caller that signs a Multisig through a signing view directly wraps it with `Vlad::new`: the value rides the wire encode with no validation, and only a re-decode or the opt-in validate flags it. No in-repo caller uses the surface, which limits reachability to external callers the API invites.
+- Evidence: PoC `p7_f7b2_const_constructor_bypasses_the_container_form_check` (the 25-experiment battery).
+- Remediation: make the constructor validating, or make it private behind a documented `new_unchecked` with an explicit safety contract. Fix site multi-vlad.
+- Prior cross-reference: none (new).
+
+#### F-7A-1 The multi-proof update_content doc sites contradict the specification and the code
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Information disclosure as contract drift.
+- Boundary: B4, with the external half at the integration position binding.
+- Location: the authority `provenance-specifications/specifications/provenance-logs.md:392-397` (ops only, container regions and proofs map excluded), the composing implementation `provenance-log/src/proposal.rs:113-131`, the correct secondary definition `provenance-specifications/specifications/multi-proof.md:634-640`, and the three drift sites `src/freshness.rs:35-45`, `:113-118`, and `multi-proof.md:863-867`.
+- Violated guarantee: the doc-level integration contract that both sides compose the same update bytes. The code is ops-only and the authority is ops-only, and three multi-proof doc sites name ops, locks, and unlock while citing the same authority.
+- Description: an integrator implementing `PositionContext` from a drifted site composes the freshness over a different input set, and two deployments that follow the drift verify nothing outside the drifted pair. A composition that binds container bytes builds an unlock fixed point no implementation can compose. The shipped code agrees with the authority, so the defect is documentation.
+- Attack sketch: none at runtime. The interop hazard is composition drift across independently written implementations.
+- Evidence: the reconciliation covered every site in the sibling trees, with both scorer verdicts.
+- Remediation: rewrite the three drift sites to the ops-region definition with the authority citation, and pin both boundary extremes of `update_content` with a conformance test over an entry with a nonempty proofs map.
+- Prior cross-reference: CN13 (owning reconciliation), H-N11.
+
+#### F-3A-1 Non-minimal varuint forms accepted in structural container fields
+
+- Band: Medium.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering (canonical-form weakening).
+- Boundary: B1.
+- Location: `src/attribute.rs:161-168` (the u8 id decode), `src/multiproof.rs:358-376` (the header, version, and count fields), and the unsigned-varint decoder `decode.rs:70-101` (the wrap loses high bits silently and `NotMinimal` fires on a zero trailing byte only).
+- Violated guarantee: the single canonical accepted form (`multi-proof.md:370-373`).
+- Description: non-minimal varuint spellings of two-byte ids and 10-byte u64 forms decode to the same logical container with different wire bytes, and the canonical re-encode emits only the minimal form, so two wire forms map to one logical container.
+- Attack sketch: attribute id `0x02` accepts at least 63 two-byte spellings and every u64 structural field accepts 10-byte spellings with silent high-bit loss: decode accepts what the encoder never emits, which breaks the byte-for-byte premise of raw-bytes hashing, log-record repudiation, and any re-canonicalizing relay.
+- Evidence: PoC `f3a1_nonminimal_varuint_fields_accept_twin_encodings` (the 25-experiment battery).
+- Remediation: reject non-minimal varuint forms at every structural decode through u64 accumulation plus a shift and range guard, or pin the accepted spelling set in the spec and reject the remainder.
+- Prior cross-reference: none (new).
 
 ### Low
 
-(None confirmed yet.)
+#### F-3A-3 Decoded container exposes mutable `comment` and `attributes` past the validated state
+
+- Band: Low.
+- Confidence: Strong (both scorers).
+- STRIDE: Tampering (invariant weakening).
+- Boundary: B1 and the B2 seam.
+- Location: `src/multiproof.rs:131-133` (`pub comment`, `pub attributes`) against the structural-null exemption invariant `src/multiproof.rs:294-301`.
+- Violated guarantee: the validated state is not preserved under the crate public mutation API without an explicit revalidation. Every in-repo consumer re-gates and the structural fields stay crate-private, so this is hardening.
+- Description: a decoded container carries public `comment` and `attributes` fields that mutation can move away from the validated state.
+- Attack sketch: no in-repo bypass: mutation followed by use reaches a re-gate at every shipped consumer.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: make the fields private behind accessors, or document the revalidation duty per mutable field.
+- Prior cross-reference: none (new).
+
+#### F-3A-4 Mandatory context presence accepts an empty value
+
+- Band: Low.
+- Confidence: Strong (both scorers).
+- STRIDE: Information disclosure, policy weakening.
+- Boundary: B1.
+- Location: `src/role.rs:405-410` (the mandatory set) with no value rule for `AttributeId::Context`, against the spec `multi-proof.md:478-481`.
+- Violated guarantee: mandatory-set completeness reduces to a zero-byte value where a site event key path is also empty.
+- Description: presence-only enforcement accepts an empty context value, and the path check then compares an empty context against an empty event path.
+- Attack sketch: reachable only through a site event with an empty path: no bypass in a shipped composition.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: require a non-empty context value of at least one byte in the key-publication rule set.
+- Prior cross-reference: none (new).
+
+#### F-3B-2 Compat predicate is live at the public `verify_proof` step in a default build (CN11)
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Elevation of privilege (configuration posture).
+- Boundary: B12.
+- Location: `src/signature.rs:124-126` (the ungated OR), `src/verifier.rs:554-571` (the public step with no consult), and `src/role.rs:355-361`.
+- Violated guarantee: policy gating before crypto for callers that drive the public step directly. Every shipped pipeline entry consults first.
+- Description: in a default build the compat predicate stays live at the public step, so a compat-suite container verifies through the step with a signature-layer refusal instead of the policy error.
+- Attack sketch: `verify_authorization_pop` rejects `NonPqAuthorization` while `verify_proof` on the same container fails at the signature layer: the residual narrows to the prior C10 and CN11 surface.
+- Evidence: PoC `cn11_compat_reach_at_public_verify_proof` (the 25-experiment battery).
+- Remediation: document the `validate_statement` and `authorize_purpose` precondition on `verify_proof`, or re-consult the allowlist inside it.
+- Prior cross-reference: C10 and CN11 (narrowed).
+
+#### F-3B-3 StatementView revalidation contract is trait-level and unenforceable for factory-supplied views
+
+- Band: Low.
+- Confidence: Strong (both scorers).
+- STRIDE: Tampering (documented invariant not enforced).
+- Boundary: B12.
+- Location: `src/views.rs:169-180` (the trait docs), `src/views/statement.rs:25-52` (built-in enforcement), and `src/views/builder.rs:248-252` with `:427-440` (the caller-supplied factory).
+- Violated guarantee: a deployment-supplied `StatementView` can return mutants that never revalidate, while the built-in impl enforces the contract. No built-in impact.
+- Description: the revalidation contract for statement views is trait-level prose and unenforceable against factory-supplied views.
+- Attack sketch: the shipped factory path is where a site-supplied view can return unrevalidated mutants: no bypass of any built-in verification.
+- Evidence: PoC `statement_view_mutations_revalidate` (the built-in side, the 25-experiment battery) plus source verification of the factory path.
+- Remediation: restate the contract as built-in-impl-only in the trait docs, or expose a crate-internal revalidation helper.
+- Prior cross-reference: none (new).
+
+#### F-4B-2 Guard import accepts record shapes its own state machine can never produce
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering of the persisted record shape.
+- Boundary: B6.
+- Location: `src/verifier.rs:712-740` (import, the zero-position loop at `:723-729`), the `as usize` cast over u64 at `:757-759`, and the canonical contract of `:698-711` with the ascending export doc `:678-685`.
+- Violated guarantee: the canonical-form contract of the import (a duplicate key or position in the blob is malformed, and by extension the export canonical shapes).
+- Description: zero-position, empty-key, and descending rows import without rejection, and the zero-position key persists into the export.
+- Attack sketch: the reach requires a hostile site-owned record store, and a zero-position row answers false in the reuse query, so no admission error follows directly.
+- Evidence: PoC `f4b2_guard_import_accepts_noncanonical_shapes` (the 25-experiment battery).
+- Remediation: reject a position count of zero, empty key bytes, and non-ascending positions, or mirror the declaration re-encode check with a `usize::try_from` for the length cast.
+- Prior cross-reference: none (new, sharpening the H-N2 refutation).
+
+#### F-4B-3 Guard export, import, and the consumption query carry no test in the workspace
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: coverage gap on the persistence boundary.
+- Boundary: B6.
+- Location: `src/verifier.rs:685-696` (export), `:712-740` (import), `:671-675` (query).
+- Violated guarantee: `SECURITY.md:453-458` pins canonical export, merge-never-drops, and all-or-nothing import with no workspace test pinning any of the three, and the executed H-N2 refutation rides the disposition instead of an assertion.
+- Description: the guard persistence surface carries no test in the workspace.
+- Attack sketch: none direct. The gap is how F-4B-2 survived, and the keyspace seam of F-4B-1 sits between the tested halves.
+- Evidence: the double-scorer verification of the zero-call and zero-test grep.
+- Remediation: add unit tests for canonical export order, merge against an overlapping live guard, truncation, trailing bytes, duplicate keys, duplicate positions, and direct query cases.
+- Prior cross-reference: none (new).
+
+#### F-4B-4 Workspace feature unification silently decides the availability of the declared digests
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Denial of service through dependency feature drift.
+- Boundary: B12.
+- Location: `src/declaration.rs:421-433` and `src/freshness.rs:132` with the root manifest `Cargo.toml:38` (`multi-hash = "4.0"` with `default-features = false`) and no manifest edge enabling `multi-hash/blake3`.
+- Violated guarantee: the digest availability of `src/declaration.rs:322-334` and `SECURITY.md:209-213`.
+- Description: the declared blake3 digests are available today only through feature unification with another dependency default features, so a lockfile refresh flips the construction to a runtime failure. The errors fail closed, so no wrong digest reaches a pin.
+- Attack sketch: no adversary input: a dependency refresh that resolves multi-key 3.2.0, whose manifest drops the multi-hash default features, makes `declaration_digest` return `UnsupportedHash` at runtime.
+- Evidence: scorer-confirmed with the transitive feature read of both manifests.
+- Remediation: declare the needed multi-hash codec features in the root manifest, or pin a build-time or test-time assertion, so a transitive feature flip stops the build instead of failing statements at runtime.
+- Prior cross-reference: H-N15 territory, recorded alongside F-6A-1 and F-4B-5 (the unification pair).
+
+#### F-4A-1 The convenience verification entries and the pipeline entries diverge in check order and the module doc compresses the split
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Information disclosure on the entry surface (operator signal drift).
+- Boundaries: B2 and B3.
+- Location: `src/verifier.rs:447-480` (the convenience entry with no event binding checks), the pipeline order `:244-248` and `:436-438`, and the compressed module doc `:17-21`.
+- Violated guarantee: `SECURITY.md:82-95` assigns the binding duties to `verify_evidence` alone, and the module doc states both readings of the entry split at once.
+- Description: the two verification entry surfaces run different check orders over the same statement set, and the module doc compresses the split.
+- Attack sketch: an integrator classifying rejections by error kind sees different error identities for identical bytes across the surfaces, and one reading only the compressed claim can ship event verification through the convenience entries, which never run `check_path` or `check_key`.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: reword `src/verifier.rs:17-21` to the exact three-way split, and optionally hoist `validate_statement` to the head of the convenience entry.
+- Prior cross-reference: none (new).
+
+#### F-5A-1 The run check count equals the declared position only on a conformant feed the host does not enforce
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering of the count feeding the winner rules (repudiation at the log layer).
+- Boundaries: B11 and B6.
+- Location: `src/host.rs:1484-1494` (the first-admitting slot match with no cursor), `:1496-1504` (the count-to-position claim scoped to the conformant call order), `:2101-2168` (the program-run accumulation), and the first-slot admission `src/verifier.rs:396-419` with `src/declaration.rs:279-294`.
+- Violated guarantee: `SECURITY.md:348-349` (the run check count is the count the winner rules compare) holds only for a conformant feed nothing binds.
+- Description: the count equals the declared position only when the host feeds calls in declaration order with conformant content, and the in-code docs disclose the assumption.
+- Attack sketch: a host feeds a winner blob ahead of its declared position and the first-admitting slot backs the verdict with a low count, or pads the run with junk blobs for a high count: the consequence lands in the log winner comparison, which the shipped log does not perform (the H-N12 grade).
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: enforce conformancy where the count is born, with a declaration cursor on `ScriptContext`, or return the matched slot index beside the count so the winner rules compare the position directly.
+- Prior cross-reference: CN3 and CN4 (adjacent).
+
+#### F-5B-1 The exported `sign_message_challenge` helper skips the challenge-label and length guards of its pipeline twin
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering at a future-acceptance seam.
+- Boundary: B7 at the B3 semantics.
+- Location: `src/verifier.rs:499-530` (the composition loop), `src/program.rs:388-397` and `:431-443` (the suite fork), and the public re-export `src/lib.rs:336`.
+- Violated guarantee: the challenge-label and 32-octet rules of `src/verifier.rs:281-283` and the suite rule of `src/program.rs:435-443` apply to the pipeline twin and not to the exported helper, against the invariant `SECURITY.md:156-166`.
+- Description: the exported composition helper squeezes a challenge outside the suite rules its pipeline twin enforces.
+- Attack sketch: an integration calls the helper over a prepared transcript for an MPCitH-family statement and the helper squeezes a 32-byte challenge over the MPCitH absorb history: the challenge pairs to nothing shipped today (`verify_proof` rejects the family), so the seam opens only if a future family check accepts a caller-derived challenge.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: in the `Challenge` arm, require the label to equal the statement suite challenge label and the length to equal 32, and pin the refusal with an MPCitH-statement test.
+- Prior cross-reference: none (new).
+
+#### F-6B-1 The proof opening list reserves its capacity before any entry validation
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Denial of service (transient allocation amplification).
+- Boundary: B8.
+- Location: `multi-mpcith/src/proof.rs:309-320` (the u16 count at `:310`, the reserve at `:311`, the first entry read at `:313-318`) against the validated pattern `:208-214`.
+- Violated guarantee: the count-before-allocation discipline the same parser applies everywhere else, and the proportionality note of the B8 DoS mitigation.
+- Description: the proof opening list reserves capacity for a full u16 count before any entry validation, the one count of the parser that allocates before reading.
+- Attack sketch: a 58-byte framed proof declares 65535 openings and a successful challenge expansion reserves about 2.36 MB before the first read refuses: transient, repeatable, freed at the refusal, and inside the surface the 16 MiB cap already serves.
+- Evidence: source-verified with both scorer verdicts, with the arithmetic in the audit notes.
+- Remediation: bound the count against the unread region before reserving, or reserve lazily behind the per-entry refusal.
+- Prior cross-reference: none (new, tightening the B8 row).
+
+#### F-6B-2 The exported descriptor accessors unwrap a decode that rejects what construction accepts
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Denial of service (latent panic on an exported surface).
+- Boundaries: B8 and B14.
+- Location: `src/mpcith.rs:126-138` (`new` with the AND-gate rule only), the accessors `params()` at `:208-217` and `circuit()` at `:220-234` (expect on the capture), the gate-count rejection `:311-321`, and `CAP_GATES` at `:73-80`.
+- Violated guarantee: the accessor contract that the material of a constructed descriptor always decodes, and the rule that rejection paths return errors.
+- Description: a descriptor built over more than 2,097,152 gates constructs fine and panics at the first accessor call, because the capture rejects the gate count `new` never applied.
+- Attack sketch: an independent integrator under the default `mpcith` feature constructs the oversized descriptor and its first accessor panics the process: no shipped caller reaches it, since the engine path drives the accessors through decode of already-capped canonical material (`src/host.rs:2302-2309`).
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: apply `CAP_GATES` inside `CircuitSteps::new`, or convert the accessors to return `Result`.
+- Prior cross-reference: CN10-adjacent.
+
+#### F-6A-1 The multi-sponge member resolves no checkpoint codec without caller-side feature unification
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: none adversary-reachable, member configuration integrity.
+- Boundary: B12.
+- Location: `multi-sponge/Cargo.toml:19` and `:23` (the hash edge with no family features), the documented contract `multi-sponge/src/lib.rs:48-51`, and the registry fact that multi-hash 4.0.0 defines `fips = []`.
+- Violated guarantee: the documented checkpoint contract over every codec of `HASH_CODECS`. In a lone-member build every codec request fails and the member battery fails.
+- Description: the member declares the hash dependency with no family features, and the `fips` edge enables nothing, so its documented support and its own tests hold only under caller-side feature unification.
+- Attack sketch: no attacker: a lone release of the member fails its documented example and tests unless an unrelated dependency unifies the family features. The workspace build succeeds through the multi-key unification.
+- Evidence: reproduced by execution in the audit (12 default-build failures and 14 with the feature, recorded in the audit notes).
+- Remediation: declare the hash-family features the API requires, or gate the codec tests on the family presence, following the multi-transcript optional-dependency pattern.
+- Prior cross-reference: F-4B-4 (the unification pair).
+
+#### F-7B-4 The advanced-key contract places the whole one-time-slot duty on callers
+
+- Band: Low.
+- Confidence: Strong (both scorers).
+- STRIDE: Repudiation (rollback).
+- Boundary: B14.
+- Location: `multi-vlad/src/vlad.rs:366-385` (the persistence MUST) with the genesis advance `:430-444` and `:460-489`, against the multi-proof duty `SECURITY.md:419-437` and the guard story `src/verifier.rs:606-652`.
+- Violated guarantee: none in code. The crate records nothing of the producer duty: two genesis installs from one root key each claim leaf 0, and an advanced key regresses when the caller feeds the original again.
+- Description: the advanced-key contract places the whole one-time-slot duty on callers without a documented producer side.
+- Attack sketch: misuse requires the consumer side, which is the shared-log-state duty C6 tracks as open. The site rejects only when the committed record is imported and enforced.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: document the producer duty beside the container rule in the genesis docs, and pin the intended guard-key correlation (tree-root identity) in the multi-proof record. Fix site multi-vlad docs.
+- Prior cross-reference: CN3, C6.
+
+#### F-7B-6 An entry can claim a different record VLAD than the log identifier
+
+- Band: Low.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Spoofing at the identity seam, with a B4 component.
+- Boundary: B14.
+- Location: the gate composition `provenance-log/src/proposal.rs:376` over the record chain `:181-196`, the replay composition `provenance-log/src/log.rs:564` and `:582`, and the entry field `provenance-log/src/entry.rs:444-446`.
+- Violated guarantee: the specification equality `provenance-specifications/specifications/vlad.md:385-386` binds the genesis entry vlad field to the VLAD. The gate composes records from the entry-claimed VLAD while the replay composes from the log VLAD.
+- Description: an entry can claim a different record VLAD than the log identifier, and the acceptance gate trusts the claim while the replay refuses it.
+- Attack sketch: a hostile entry drives the gate subject with attacker-chosen bytes at the same positions: the replay refuses a genuinely divergent claim and consumption commits only after replay succeeds, so the live exposure is gate-side consistency and identity-correlation pressure, not persistence.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: bind the entry VLAD field to the log VLAD at the acceptance gate per the specification equality. Fix site provenance-log.
+- Prior cross-reference: none (new).
 
 ### Informational
 
-(None confirmed yet.)
+#### F-4B-5 The fips section of SECURITY.md omits the declaration digest from the fixed blake3 list
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: none.
+- Boundary: B12.
+- Location: `src/declaration.rs:407-433` against `SECURITY.md:366-387`.
+- Violated guarantee: documentation completeness only. The declaration digest is fixed blake3 in every build and interop succeeds across feature builds in both directions.
+- Description: the fips section of `SECURITY.md` omits the declaration digest from the fixed blake3 list.
+- Attack sketch: none. The evidence behind a declaration still runs the sponge-mode gate independently.
+- Evidence: executed byte-identical digest `f71d6aa578b529086a7c6cd1a5c39bb16fcceef757cb8174b52bab4c8d60578b` across the default build and the feature build.
+- Remediation: add one sentence to the fips section naming the declaration digest as a third fixed blake3 use.
+- Prior cross-reference: none (new).
+
+#### F-4A-2 The prover-side low-s doc comment contradicts the bound table it describes
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: none at runtime.
+- Boundary: B3.
+- Location: `src/signature.rs:458-460` (the stale comment above the unconditional `require_low_s` at `:461`), `src/prover.rs:407-419`, and the `normalize_low_s` doc `:257-259`, against the bound table `:209-212` and the tests `:738` and `:743-747`.
+- Violated guarantee: documentation accuracy only. The code and the tests pin the correct bound.
+- Description: three comment clauses claim secp256k1 carries no verifier-side low-s bound, while the bound table holds the `es256k-msig-v1` row and the verifier enforces it unconditionally.
+- Attack sketch: the false claim invites a future regression of the canonicalization defense, not a current one.
+- Evidence: source-verified with both scorer verdicts, and the CN7 regrade stands as recorded.
+- Remediation: replace the three comment clauses with the bound-table view.
+- Prior cross-reference: CN7 and the B3 residual (regraded refuted).
+
+#### F-5A-2 The signed-challenge arm skips its key-material binding silently when the material ids field is empty
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: Tampering of a compositional binding with no bypass.
+- Boundaries: B11 and B9.
+- Location: `src/host.rs:2205-2222` (the silent skip over resolve and the reason comparison on an empty ids field), the contract `:2172-2179`, and the strict mpcith arm `:2259-2277`.
+- Violated guarantee: none at the native layer: the family proof verifies against the statement own key regardless, and the non-empty scoping is the documented contract.
+- Description: the signed-challenge arm skips its key-material binding silently when the material ids field is empty, and a mis-composed program and a relaxed program look identical at the run.
+- Attack sketch: a governing program intending the material binding ships with an empty field and the omission is invisible.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: fail closed on the empty arm, or record an explicit no-material-bound reason.
+- Prior cross-reference: CN10-adjacent.
+
+#### F-5B-2 The empty-consult fallback wording says `default_program` while the code runs the canonical suite derivation
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: specification-code divergence.
+- Boundaries: B10 and B7.
+- Location: `SECURITY.md:266`, `src/verifier.rs:152-159` and `:211-212`, and `src/policy.rs:15-17`.
+- Violated guarantee: the empty-consult fallback wording names `default_program` while the code runs the family-forking derivation. The behavior fails closed.
+- Description: the wording drift would send a cross-implementation to a refusal of every XEdDSA statement or to a second code path.
+- Attack sketch: none in-tree: the drift is interop-facing wording only.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: align the four wordings to the canonical suite-program derivation.
+- Prior cross-reference: none (new).
+
+#### F-6B-3 The engine duplicate-rejection checks are unreachable defensive code and the public doc states them as behavior
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: specification-code divergence (doc overstatement).
+- Boundary: B8.
+- Location: the single derivation source `multi-mpcith/src/proof.rs:203-205` with the dedup-by-construction filter `:353-367`, the verify-side duplicate gate `multi-mpcith/src/engine.rs:426-433`, and the read duplicate gate `:520-522` behind the API doc `:497-508`.
+- Violated guarantee: none at runtime. The API doc states a malformed-proof rule no framed proof can trigger, and the module tests pin the reachable read rules (`multi-mpcith/src/engine.rs:837-908`).
+- Description: the duplicate-rejection gates of the engine are unreachable defensive code while the API doc states them as behavior.
+- Attack sketch: none. Fail-closed direction.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: state the invariant in the doc (the list is distinct by construction and the checks are defense in depth), or reword the API doc to the reachable refusals.
+- Prior cross-reference: CN14.
+
+#### F-7B-5 The RootPattern error variant names a genesis duty that no code path can report
+
+- Band: Informational.
+- Confidence: Confirmed (both scorers).
+- STRIDE: none (process hygiene).
+- Boundary: B14.
+- Location: `multi-vlad/src/error.rs:50-65` with the single test `:92-99`.
+- Violated guarantee: the dead-code discipline. The variant claims it stays reserved for the genesis first-lock duty and no path returns it.
+- Description: an auditor searching for root-pattern enforcement lands on the F-7B-1 seam instead of an enforcement site.
+- Attack sketch: none.
+- Evidence: source-verified with both scorer verdicts.
+- Remediation: remove the variant and fold its doc into `ContainerForm`, or implement the named duty. Fix site multi-vlad.
+- Prior cross-reference: none (new).
 
 ## 7. Rejected Hypotheses
 
@@ -441,14 +867,31 @@ The design review refuted these candidate hypotheses in section 4. Each row stat
 
 | Residual | Status |
 |----------|--------|
-| Shared-log-state deferral for the process-local `SignStateGuard` | (Pending audit) |
-| Completion-plan item P-2: record binding to committed log data | (Pending audit) |
+| Shared-log-state deferral for the process-local `SignStateGuard` | Still present as documented (`SECURITY.md:412-437`), re-verified in place, with the integration corollaries F-7A-2 and F-7A-3 (C6 disposition) |
+| Completion-plan item P-2: record binding to committed log data | Split disposition: the in-process half is implemented and PoC-verified (H-N2), and the cross-instance half stays open as F-7A-2 (High), the record lost at every decode boundary |
 | Governing-run statement-gate residual for raw host callers | Documented (`SECURITY.md:294-322`), tracked as CN4, graded by the host-executor audit |
-| Host responsibility list for composed records and run inputs | Design review confirms the record guard and composition derive at `src/freshness.rs:35-45` and `src/host.rs:1428-1436`. Full grading by the host-executor audit |
+| Host responsibility list for composed records and run inputs | Design review confirms the record guard and composition derive at `src/freshness.rs:35-45` and `src/host.rs:1428-1436`. Graded by the run audit as F-5A-1 and F-5A-2 |
 
 ## 9. Recommendations
 
-(Pending triage.)
+The recommendations roll the remediation sketches of the findings into one program, in priority order. Eight findings name a sibling tree as the primary fix site, and the rest recommend changes to the audited tree or its documents. The finding blocks of section 6 carry the full recommendation per finding.
+
+| # | Recommendation | Findings | Fix site |
+|---|----------------|----------|----------|
+| 1 | Restore the consumption record across the wire and the decode boundary: encode the record as a framed trailing log section, or ship a restore API over `OneTimePairs::parse` and expose the record rebuilt from verify | F-7A-2 | provenance-log |
+| 2 | Enforce the genesis anti-forgery MUSTs where the log builds and verifies: reject a first lock whose canonical bytes differ from the VLAD-signed container, and reject the null identifier | F-7B-1, F-7B-3 | provenance-log, with the multi-vlad doc correction for F-7B-1 |
+| 3 | Align the acceptance gate with the replay: enforce the advance rule at the record merge, and bind the entry vlad field to the log identifier | F-7A-3, F-7B-6 | provenance-log |
+| 4 | Validate in the const VLAD constructor, or expose it behind a documented unchecked contract | F-7B-2 | multi-vlad |
+| 5 | Reconcile the guard record and the selection query on one key byte string: carry the material-byte key on the candidate, or re-key the query | F-4B-1 | multi-proof |
+| 6 | Enforce the per-suite cap on both roles, or reconcile the spec, the code, and `SECURITY.md` on a documented verifier-role bound | F-3B-1 | multi-proof |
+| 7 | Enforce the canonical-form rules at decode: reject non-minimal varuint spellings, and add the key-purpose presence, form, and range rule | F-3A-1, F-3A-2 | multi-proof |
+| 8 | Tighten the guard persistence boundary: reject non-canonical import shapes, and pin export, import, merge, and query with unit tests | F-4B-2, F-4B-3 | multi-proof |
+| 9 | Rewrite the composition-contract documents: the three `update_content` drift sites, the module doc of the entry split, and the fips digest list | F-7A-1, F-4A-1, F-4B-5 | multi-proof src, with the multi-proof.md site in the sibling specifications tree |
+| 10 | Harden the validated-state and policy surfaces: private mutable container fields or a documented revalidation duty, a non-empty context value rule, the built-in-impl-only view contract, and the policy consult at the public `verify_proof` step | F-3A-3, F-3A-4, F-3B-3, F-3B-2 | multi-proof |
+| 11 | Guard the run and helper seams: a declaration cursor for the count, the challenge label and length rules in the exported helper, and a fail-closed empty material binding | F-5A-1, F-5A-2, F-5B-1 | multi-proof |
+| 12 | Remove the resource and configuration surprises: bound the opening-list reserve against the unread region, apply `CAP_GATES` in `CircuitSteps::new`, and declare the multi-hash codec features in the manifests | F-6B-1, F-6B-2, F-4B-4, F-6A-1 | multi-proof workspace, F-6B-1 and F-6B-2 in multi-mpcith, F-6A-1 in multi-sponge |
+| 13 | Repair the stale documentation: the low-s comments, the fallback wording, the engine doc overstatement, and the unrealizable error variant | F-4A-2, F-5B-2, F-6B-3, F-7B-5 | multi-proof, F-6B-3 in multi-mpcith, F-7B-5 in multi-vlad |
+| 14 | Document the producer duty beside the advanced-key container rule, and pin the guard-key correlation in the record | F-7B-4 | multi-vlad docs, with the multi-proof record pin |
 
 ## 10. Appendix
 
@@ -646,4 +1089,4 @@ The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, out
 | `p7_f7b2_const_constructor_bypasses_the_container_form_check` | F-7B-2 | Confirmed |
 | `p7_f7a2_consumption_record_does_not_survive_a_decode_round_trip` | F-7A-2 | Confirmed |
 
-All 25 experiments pass against the audited tree with default features. The last seven drive the sibling members and trees directly: the engine experiments add the multi-mpcith member dependency, and the boundary experiments add the multi-vlad and provenance-log dependencies. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.
+All 25 experiments pass against the audited tree with default features. The last seven drive the sibling members and trees directly: the engine experiments add the multi-mpcith member dependency, and the boundary experiments add the multi-vlad and provenance-log dependencies. The full finding records with evidence and remediation sketches live in the findings section.

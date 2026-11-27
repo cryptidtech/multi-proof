@@ -289,9 +289,9 @@ Claimed properties:
 
 | Class | Scenario | Disposition | Evidence |
 |---|---|---|---|
-| Spoofing | Attacker-served values route to the engine or family checks | Open through the engine arm (CN10) | The engine arm resolves the run datum (src/host.rs:2240-2283), while the signed-challenge arm checks key binding (:2204-2239) |
+| Spoofing | Attacker-served values route to the engine or family checks | Open through the engine arm (CN10). The run audit records the silent skip on the signed-challenge arm: the key binding runs only for a non-empty material ids field (F-5A-2) | The engine arm resolves the run datum (src/host.rs:2240-2283), while the signed-challenge arm checks key binding (:2205-2222) |
 | Tampering | Absorb history diverges between paired runs | Mitigated | Checkpoint equality against the opened seal, and the host frames every seal (src/host.rs:1850-1856, :1914-1927, :1942-1958) |
-| Repudiation | One-time state double-charges or commits phantom consumption | Mitigated | Consumed-count rules, and the probe guard isolates before merge (src/host.rs:822-832, :1505-1548, provenance-log/src/proposal.rs:558-587) |
+| Repudiation | One-time state double-charges or commits phantom consumption | Mitigated in the guard, with the run audit's conformancy note: the count carries the declared check position only on the conformant feed the host does not enforce (F-5A-1, CN3) | Consumed-count rules, and the probe guard isolates before merge (src/host.rs:822-832, :1505-1548, provenance-log/src/proposal.rs:558-587) |
 | Information disclosure | Squeeze or challenge spoofing | Mitigated | `check_sig` requires 32 bytes equal to the namespace squeeze, and label and length must match (src/host.rs:1449-1467, :1762-1778) |
 | Denial of service | Unbounded absorb or squeeze | Mitigated | Every resolved value caps at 1 MiB (src/host.rs:1745-1755) with bounded exemptions (src/program.rs:88-97), and the sponge primitive stays uncapped by design |
 | Elevation of privilege | A forged record enters the checks | Mitigated | The record guard precedes every check and consumes nothing (src/host.rs:1428-1436, src/freshness.rs:35-45) |
@@ -358,10 +358,10 @@ Residual: lock programs ride entry content only for later entries, and the first
 |----|----------|-------|
 | CN1 | B1, B2 | Unbounded `comment` and `algorithm-name` values ride the canonical absorb up to the 16 MiB caps. Availability theme. PoC-confirmed with exact numbers: a container at the 16 MiB wire cap (16,777,133 bytes) absorbs 16,777,132 bytes into `attributes` and the same into `statement`, 246,723 sponge permutations, 2.00 times the wire bytes, and both lists are exempt from the run-layer value cap. |
 | CN2 | B2 | Verifier-role containers escape the per-suite proof cap. Availability theme. PoC-confirmed: an 8 MiB verifier-role container decodes and validates where the prover twin rejects with `ProofTooLarge`. |
-| CN3 | B6, B11 | Stateful codecs are unusable on the declared-slot surface. Fail-closed capability seam. |
+| CN3 | B6, B11 | Stateful codecs are unusable on the declared-slot surface. Fail-closed capability seam. The run audit staged the count-semantics note F-5A-1 on the same seam: the count carries the declared check position only on the conformant feed the host does not enforce. |
 | CN4 | B7, B9, B14 | The governing run trusts its own trace and composition-provenance programs without a pin. Documented residual. |
-| CN5 | B7, B8 | The engine statement-digest coupling rests on the suite layer. |
-| CN6 | B2, B10 | A policy-pinned program may derive its challenge over a non-canonical absorb set. Config-integrity residual. |
+| CN5 | B7, B8 | The engine statement-digest coupling rests on the suite layer. The derivation audit verified the coupling on this surface: both binding inputs derive from one immutable container in one call chain, and the caveat stands only at the direct engine boundary outside this repo. |
+| CN6 | B2, B10 | A policy-pinned program may derive its challenge over a non-canonical absorb set. Config-integrity residual. The derivation audit verified the program side: the descriptor pin binds the full canonical wire form, so a pinned program derives over exactly the absorb set its pinned bytes name, the family check binds the derived challenge, and the residual is the site's config-integrity decision. |
 | CN7 | B3 | secp256k1 carries no verifier-side low-s bound. `compat` builds only. The low-s code audit regrades this refuted: the only shipped secp256k1 statement codec is `es256k-msig-v1`, its half-order bound row sits in the bound table (`src/signature.rs:212`), the bound enforces unconditionally (`:461`), and the tests pin both sides. What remains is the stale comment claim the record flags for repair. |
 | CN8 | B1 | The string form pre-parses through the permissive multibase layer. Verified minor: string and byte ingest agree on the container bytes, and the multibase layer accepts spelling variants. |
 | CN9 | B4 | The path check compares carried attributes only. Documented design gap. The path-check audit grades it mitigated with the documented residual: the transitive binding through the freshness digest closes the replay window, and the carried-only rest is by design (`SECURITY.md:84-90`). |
@@ -373,7 +373,7 @@ Residual: lock programs ride entry content only for later entries, and the first
 | CN15 | B8 | The blake3 part stream carries no length separators. Hardening. |
 | CN16 | B10, B8 | The container and member audits re-check the runtime enforcement of every declaration and shape cap. Carried prior item. |
 
-Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H-N2 refuted (PoC-confirmed with the import probes), H-N3 confirmed (PoC-confirmed on the absorb set, CN9 mitigated with the documented residual), H-N4 refuted on the verifier side with the config residual remaining on the program surface (CN6), H-N5 refuted (PoC-confirmed), H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted (PoC-confirmed: the surface is unused and its rules hold), H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11 (PoC-confirmed at the public step). The pipeline and state audits re-verified H-N2, H-N3, H-N4, and H-N12 at depth, and the remaining owning audits re-verify the rest.
+Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H-N2 refuted (PoC-confirmed with the import probes), H-N3 confirmed (PoC-confirmed on the absorb set, CN9 mitigated with the documented residual), H-N4 refuted on the verifier side with the config residual remaining on the program surface (CN6), H-N5 refuted (PoC-confirmed), H-N6 mitigated with a caveat (CN5, re-verified at depth: the caveat stands only at the direct engine boundary), H-N7 confirmed as a composition design fact (CN4, re-verified at depth and by execution), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer (re-verified by execution), H-N11 confirmed as a doc bug (CN13), H-N12 refuted (PoC-confirmed: the surface is unused and its rules hold), H-N13 refuted by design with the documented residual (CN4, re-verified by execution), H-N14 refuted (re-verified by execution), H-N15 mitigated except CN11 (PoC-confirmed at the public step). The pipeline and state audits re-verified H-N2, H-N3, H-N4, and H-N12 at depth, the derivation audit re-verified H-N6 at depth, and the run audit re-verified H-N7, H-N10, H-N13, and H-N14 at depth and by execution. The remaining owning audits re-verify the rest.
 
 ## 5. Prior-Audit Dispositions
 
@@ -393,11 +393,11 @@ The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`
 | C10 | Medium | Compat codecs reached key publication unconditioned | `authorize_key_publication` gates the compat list behind the feature (`src/allowlist.rs:161-170`), the consult sites (`src/verifier.rs:245`, `:437`, `:465`) verify it, and the PoC pins the consult rejecting the compat codec. The one remaining seam is the public `verify_proof` step with no consult (CN11, Low) | Resolved, confirmed |
 | C11 | Low | Two policy predicates lacked production call sites | `SuiteRoles::allows` has its production call site (`src/role.rs:538`), and `is_kem_pop_codec` (`src/allowlist.rs:120`) carries shipped consistency tests (`tests/registry.rs:105`, `:179`, `:332-341`), which the prior audit accepted in place of a call site | Resolved, confirmed |
 | C12 | Low | Guest relay trusted host verdicts and carried test-only caps | Commit `32fc39e` removed the wasm surface, and `components/` holds untracked build debris only | Resolved |
-| C13 | Medium | Live transcript derived `Clone` with no seal transition | The live `Multisponge` is not `Clone`, `seal` consumes it, and only the sealed state clones (`multi-sponge/src/lib.rs:249-288`) | Resolved |
+| C13 | Medium | Live transcript derived `Clone` with no seal transition | The live `Multisponge` is not `Clone`, `seal` consumes it, and only the sealed state clones (`multi-sponge/src/lib.rs:249-288`). The derivation audit re-verified the record at citation precision, including the private sponge module and the three seal-transition tests (`multi-sponge/tests/transcript.rs:301-316`, `:324-351`, `:356-374`) | Resolved, re-verified |
 | C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data and host-owned record values only (`src/freshness.rs:130-168`, `:194-204`), so the archived refutation stands | Rejected (archived), confirmed |
 | C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the lockfile pins `multi-key v3.0.0` (Cargo.lock:1454-1458), so the refutation stands | Rejected (archived), confirmed |
 
-Disposition state: confirmed verdicts stand for C1, C2, C3, C4, C5, C9, C10, C11, C14, and C15. The rows C6, C7, C8, C12, and C13 await their owning audits' final review and the triage pass.
+Disposition state: confirmed verdicts stand for C1, C2, C3, C4, C5, C9, C10, C11, C14, and C15. The derivation audit re-verified C13 in place. The rows C6, C7, C8, and C12 await their owning audits' final review and the triage pass.
 
 ## 6. Findings
 
@@ -634,5 +634,9 @@ The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, out
 | `f4b1_record_query_keyspace_seam_breaks_reuse_admission` | F-4B-1 | Confirmed |
 | `hn12_ladder_reuse_rejects_first_and_ties_terminate` | H-N12 | Confirmed refutation |
 | `f4c_prover_placeholder_payload_free_absorb` | Prover soundness | Confirmed |
+| `hn7_consult_pin_gates_the_run` | H-N7 | Confirmed |
+| `hn10_run_caps_bound_script_values` | H-N10 | Confirmed refutation |
+| `hn13_record_guard_and_handoff_fail_closed` | H-N13 | Confirmed refutation |
+| `hn14_stateful_check_sig_fails_closed_unguarded` | H-N14 | Confirmed refutation |
 
-All 14 experiments pass against the audited tree with default features. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.
+All 18 experiments pass against the audited tree with default features. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.

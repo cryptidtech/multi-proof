@@ -144,7 +144,7 @@ Claimed properties:
 | Denial of service | An oversized family payload | Mitigated | Suite caps for the prover role (src/registry.rs:32-47, :604-611) |
 | Elevation of privilege | Small-order or mixed-order XEdDSA public keys | Mitigated | Canonical `u` plus the lift matrix (src/xeddsa.rs:106-128) |
 
-Residual: secp256k1 carries no verifier-side low-s bound (src/signature.rs:458-461), reachable in `compat` builds only (CN7).
+Residual, regraded by the low-s code audit: the claim carries no verifier-side low-s bound for secp256k1 is refuted. The only shipped secp256k1 statement codec (`es256k-msig-v1`) rides the bound table with its half-order constants (`src/signature.rs:212`), and `require_low_s` enforces the bound unconditionally (`:461`) with the tests pinning both sides (`:738`, `:743-747`). The stale comments at `src/signature.rs:458-460`, `:257-259`, and `src/prover.rs:410-411` claim the old form and await repair (CN7).
 
 ### B4 Context binding
 
@@ -194,7 +194,7 @@ Claimed properties:
 
 | Class | Scenario | Disposition | Evidence |
 |---|---|---|---|
-| Spoofing | A one-time leaf replays across entries | Mitigated | Record and consumed query (src/verifier.rs:634-646, :671-675, src/ladder.rs:133-139) |
+| Spoofing | A one-time leaf replays across entries | Mitigated at the guard, with a composition seam: the record keys on key-material bytes and the consumed query reads the declared wire bytes, so the documented selection composition misses the record (F-4B-1, exported surface unused by shipped callers). | Record and consumed query (src/verifier.rs:634-646, :671-675, src/ladder.rs:133-139) |
 | Tampering | An attacker-trimmed record imports | Mitigated | Import appends only, and duplicate key or position, truncation, and trailing bytes reject (src/verifier.rs:712-740) |
 | Repudiation | A rollback hides a consumed leaf | Not applicable | Rollback runs on verify failure only (src/signature.rs:471-474) |
 | Information disclosure | — | Not applicable | The state carries key positions only |
@@ -362,9 +362,9 @@ Residual: lock programs ride entry content only for later entries, and the first
 | CN4 | B7, B9, B14 | The governing run trusts its own trace and composition-provenance programs without a pin. Documented residual. |
 | CN5 | B7, B8 | The engine statement-digest coupling rests on the suite layer. |
 | CN6 | B2, B10 | A policy-pinned program may derive its challenge over a non-canonical absorb set. Config-integrity residual. |
-| CN7 | B3 | secp256k1 carries no verifier-side low-s bound. `compat` builds only. |
+| CN7 | B3 | secp256k1 carries no verifier-side low-s bound. `compat` builds only. The low-s code audit regrades this refuted: the only shipped secp256k1 statement codec is `es256k-msig-v1`, its half-order bound row sits in the bound table (`src/signature.rs:212`), the bound enforces unconditionally (`:461`), and the tests pin both sides. What remains is the stale comment claim the record flags for repair. |
 | CN8 | B1 | The string form pre-parses through the permissive multibase layer. Verified minor: string and byte ingest agree on the container bytes, and the multibase layer accepts spelling variants. |
-| CN9 | B4 | The path check compares carried attributes only. Documented design gap. |
+| CN9 | B4 | The path check compares carried attributes only. Documented design gap. The path-check audit grades it mitigated with the documented residual: the transitive binding through the freshness digest closes the replay window, and the carried-only rest is by design (`SECURITY.md:84-90`). |
 | CN10 | B8, B11 | The engine-family run path anchors the circuit to the run datum with no external pin. Potential bypass through a deployed engine-family program. |
 | CN11 | B12 | The compat list reaches the family predicate without a build gate. Prior C10, narrowed. PoC-confirmed in the default build at the public `verify_proof` step: every shipped entry consults before verification, so only direct `verify_proof` callers skip the consult. |
 | CN12 | B13 | Vulnerable transitive dependencies, no advisory enforcement, unpinned CI actions, and CI commands that run without `--locked`. |
@@ -373,7 +373,7 @@ Residual: lock programs ride entry content only for later entries, and the first
 | CN15 | B8 | The blake3 part stream carries no length separators. Hardening. |
 | CN16 | B10, B8 | The container and member audits re-check the runtime enforcement of every declaration and shape cap. Carried prior item. |
 
-Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H-N2 refuted, H-N3 confirmed as documented (CN9), H-N4 refuted on the network path with a config residual (CN6), H-N5 refuted (PoC-confirmed), H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted, H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11 (PoC-confirmed at the public step). The remaining owning audits re-verify each one at depth.
+Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H-N2 refuted (PoC-confirmed with the import probes), H-N3 confirmed (PoC-confirmed on the absorb set, CN9 mitigated with the documented residual), H-N4 refuted on the verifier side with the config residual remaining on the program surface (CN6), H-N5 refuted (PoC-confirmed), H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted (PoC-confirmed: the surface is unused and its rules hold), H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11 (PoC-confirmed at the public step). The pipeline and state audits re-verified H-N2, H-N3, H-N4, and H-N12 at depth, and the remaining owning audits re-verify the rest.
 
 ## 5. Prior-Audit Dispositions
 
@@ -628,5 +628,11 @@ The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, out
 | `cn11_compat_reach_at_public_verify_proof` | CN11 | Confirmed |
 | `h_n5_null_container_exempt_only_at_decode` | H-N5 | Confirmed refutation |
 | `statement_view_mutations_revalidate` | F-3B-3 (built-in side) | Confirmed |
+| `hn3_freshness_absorb_set_complete` | H-N3 | Confirmed |
+| `hn2_guard_export_round_trip_and_import_all_or_nothing` | H-N2 | Confirmed refutation |
+| `f4b2_guard_import_accepts_noncanonical_shapes` | F-4B-2 | Confirmed |
+| `f4b1_record_query_keyspace_seam_breaks_reuse_admission` | F-4B-1 | Confirmed |
+| `hn12_ladder_reuse_rejects_first_and_ties_terminate` | H-N12 | Confirmed refutation |
+| `f4c_prover_placeholder_payload_free_absorb` | Prover soundness | Confirmed |
 
-All 8 experiments pass against the audited tree with default features. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.
+All 14 experiments pass against the audited tree with default features. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.

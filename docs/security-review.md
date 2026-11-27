@@ -1,0 +1,323 @@
+# Multi-Proof Security Review
+
+This report records the security design review and the code audit of the multi-proof workspace, its member crates, and its two integration boundaries.
+
+## 1. Scope and Method
+
+### Scope
+
+- The audit covers the multi-proof workspace on branch `feat/hardening` at commit `7f68a48`: the root crate `multi-proof 0.4.0`, and the members `multi-sponge 0.3.0`, `multi-transcript 0.1.0`, and `multi-mpcith 0.3.0`.
+- The audit also covers the integration boundaries of two sibling repositories: `provenance-log` on branch `feat/hardening`, and `multi-vlad` on branch `master`.
+- The remediation scope is report-only. Each confirmed fault carries a remediation recommendation instead of a fix. The audit changes no production code, no tests, and no metadata.
+
+### Method
+
+- The audit reads only. It changes only this report and scratch evidence outside the repository.
+- Every claim cites a file, a symbol, and the line range of the audited tree. Line numbers drift without note.
+- Proof-of-concept experiments live in a scratch crate outside the repository that path-depends on the workspace. PoC work uses test fixtures only. The audit uses, generates, and records no secret material.
+- The audit exercises `mpcith`, `compat`, and `fips` features as needed.
+
+### Severity rubric
+
+| Band | Rule |
+|------|------|
+| Critical | Untrusted input alone defeats a core guarantee: possession, freshness, path or key binding, one-time key use, fail-closed decode, or challenge integrity. |
+| High | The fault weakens a core guarantee in a composition the shipped code permits, through the documented public APIs, without preconditions beyond the documented entry points. A documented deferral does not lower the band. |
+| Medium | The defect exposes a security weakness with no bypass shown inside a shipped composition. It covers cap gaps, attacker-forced DoS amplification, and cross-repository definition drift that misleads a safe independent integration. |
+| Low | Hardening gaps, latent invariants, exported but unused policy surfaces, minor resource nits, and supply-chain or configuration concerns. |
+| Informational | Documented residual deferrals, documentation corrections, and quality notes with no direct weakness. |
+
+Severity measures the defect as it exists in the present composition. Both sides of one log use the log's own `update_content` composer consistently, so the `update_content` drift starts in Medium until the audit shows a shipped path that bypasses a guarantee.
+
+### Confidence
+
+| Level | Meaning |
+|-------|---------|
+| Confirmed | A reproduction or a direct code path exists. |
+| Strong | Several independent citations support the fault. |
+| Tentative | One citation supports the fault, and no reproduction exists. |
+
+### Finding record
+
+Every confirmed finding carries: a stable id, a title, the severity band, the confidence, the STRIDE class, the trust boundary, the location with file and symbol, the violated guarantee, the description, the attack sketch, the evidence, the remediation recommendation, and the prior-audit cross-reference when one exists.
+
+### Citation and freeze rules
+
+- The prior-audit baseline is `multi-proof-plans/security-audit.md` and `required-fixes.md`: finding ids `C1` through `C15` against commit `e13762c`, with three archived rejections. Each prior id gets one disposition: `Resolved`, `Still present`, `Superseded`, `Rejected (archived)`, or `Uncertain` with a recorded reason. A row that awaits its analysis keeps a provisional verdict.
+- Old boundary ids map to this report as: old `B-10` (supply chain) to `B13`, old `B-11` (features) to `B12`, and old `B-9` (wasm relay) retired with the removed wasm surface.
+- The `components/` directory holds untracked build-cache leftovers of the removed wasm surface. The audit records that fact and audits no content there.
+
+## 2. Assets and Adversary Model
+
+### Assets
+
+- The core guarantees: possession, freshness, path and key binding, one-time key use, fail-closed decode, and challenge integrity.
+- Secret key material and its isolation from containers.
+- One-time key state, carried by the `SignStateGuard` state and its shared-log-state replacement on the integration boundary.
+- Policy and declaration integrity: registry, allowlists, declarations, program pins.
+- Log correctness on the provenance-log boundary: linkage, genesis, and replay.
+
+### Adversary
+
+- The attacker holds no credentials and reaches only network inputs.
+- The attacker controls every prover-supplied field and every program container that rides entry content as untrusted bytes.
+- The audit treats the host composition as trusted. Supply-chain drift is an integrity surface.
+- The wasm guest language of the earlier review no longer exists. Program containers and the executor take its place.
+
+The STRIDE analysis of section 4 re-derives this model against the 0.4.0 surface.
+
+## 3. Trust-Boundary Map
+
+| ID | Boundary | Key evidence |
+|----|----------|--------------|
+| B1 | Wire decode | `Multiproof::try_decode_from` (`src/multiproof.rs:349-431`), strict `TryFrom` (`:330-347`), caps (`:76-95`), null container (`:286-302`) |
+| B2 | Statement policy | `validate_statement` (`src/role.rs:373-561`), canonical helpers (`:266-325`), proof cap (`:548-557`) |
+| B3 | Proof family | `verify_proof` (`src/verifier.rs:554-571`), `src/signature.rs` low-`s` and bounds, `src/xeddsa.rs` point rules |
+| B4 | Freshness and record | `src/freshness.rs` (`FRESHNESS_DOMAIN:76`, framing `:154-168`), `src/update.rs` composer and checks |
+| B5 | Secret key | `src/prover.rs`. No secret type enters containers (SECURITY.md memory-safety claims) |
+| B6 | One-time state | `SignStateGuard` (`src/verifier.rs:573-765`), record sites in `src/signature.rs:439-473` |
+| B7 | Transcript and two-stage runs | `multi-sponge` duplex and seal, `src/host.rs` transcript ops and pairing (`:93-105`, `:1584`, `:1685-1736`, `:1832-1932`) |
+| B8 | MPCitH engine | `multi-mpcith/src/{engine,proof,seed_tree,hash,shape,params}.rs`, `src/mpcith.rs`, `engine_family_verification` (`src/host.rs:2296-2317`) |
+| B9 | Program containers and pins | `multi-transcript/src/{descriptor,program,instruction,wire}.rs`, `derive_prover_program` (`src/program.rs:592-630`) and the verifier-side `derive` (`src/program.rs:664`) |
+| B10 | Policy, declaration, ladder | `src/policy.rs` select (`:80-94`), `src/declaration.rs` root pattern (`:206-221`, digest `:421-433`), `src/ladder.rs` (`:98-150`) |
+| B11 | Host executor run surface | `src/host.rs` ops and caps (`:15-43`, `:112-119`, `:252-281`), record guard (`:846-854`), check-count and evidence ops |
+| B12 | Feature configuration | `Cargo.toml` features, cfg sites, unification effects |
+| B13 | Supply chain | lockfiles, KAT pins, `cargo audit`, `.github/workflows/rust.yml`, examples and benches as claim-surface reads |
+| B14 | Use-case integration | The sibling call sites the use-case audit covers (record composition, guard persistence, VLAD form) |
+
+## 4. STRIDE Analysis
+
+(Pending. The audit adds one STRIDE table per boundary.)
+
+## 5. Prior-Audit Dispositions
+
+The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`, 2026-10-14) recorded fifteen findings against the pre-rebuild surface and archived three rejected hypotheses. The 0.4.0 rebuild removed the wasm guests, the relay, and the serde bridge. Each row below carries the current quick evidence and a provisional verdict. The assigned code-audit sections confirm or revise the verdicts, and the triage pass fixes the final values.
+
+| Id | Pri sev | Original finding | Current quick evidence | Provisional disposition |
+|----|---------|------------------|------------------------|-------------------------|
+| C1 | Medium | Human-readable serde decode ran without the count and size caps | No `src/serde` module, no serde dependency, and no serde feature in the root manifest | Superseded |
+| C2 | Medium | `Multiproof::try_from` discarded trailing bytes | The strict `TryFrom` rejects a nonzero remainder (`src/multiproof.rs:340-346`) and tests pin it (`tests/multiproof.rs:190`) | Resolved |
+| C3 | Low | Rejected in archive: `MAX_DECODED_SIZE` accounting excludes the header | `start_len` covers the whole input (`src/multiproof.rs:353-354`), so the archived refutation holds on the live wire surface | Rejected (archived) |
+| C4 | Low | Docs described a `[patch.crates-io]` pin the manifest lacks | No `[patch]` section in any manifest, and SECURITY.md states the root manifest carries none | Resolved |
+| C5 | Medium | Cargo.lock files were untracked | `Cargo.lock` is tracked at commit `7f68a48` | Resolved |
+| C6 | Medium | `SignStateGuard` is process-local, so cross-session leaf reuse is invisible | SECURITY.md (`:412-437`) documents the residual and the shared-log-state duty, and `export`/`import` move guard state across processes | Still present (documented residual) |
+| C7 | Medium | `compat` authorized classic codecs build-wide with no documentation | The manifest documents `compat = []` as the classic-codec authorization switch, and SECURITY.md names the feature-unification caveat | Resolved |
+| C8 | Medium | Raw engine export lacked suite-layer digest coupling | `engine_family_verification` derives both binding inputs internally (`src/host.rs:2296-2317`) | Resolved |
+| C9 | Low | `CAP_UNSET` rows skipped the per-suite proof cap | The skip remains (`src/role.rs:550`), and the registry build invariant forbids active rows with `CAP_UNSET` (`src/registry.rs:589-612`) | Resolved |
+| C10 | Medium | Compat codecs reached key publication unconditioned | `authorize_key_publication` gates the compat list behind the feature (`src/allowlist.rs:161-170`), and the consult sites (`src/verifier.rs:245`, `:437`, `:465`) verify it | Resolved |
+| C11 | Low | Two policy predicates lacked production call sites | Production calls `SuiteRoles::allows` (`src/role.rs:538`). `is_kem_pop_codec` (`src/allowlist.rs:120`) has no production call site | Needs analysis |
+| C12 | Low | Guest relay trusted host verdicts and carried test-only caps | Commit `32fc39e` removed the wasm surface, and `components/` holds untracked build debris only | Resolved |
+| C13 | Medium | Live transcript derived `Clone` with no seal transition | The live `Multisponge` is not `Clone`, `seal` consumes it, and only the sealed state clones (`multi-sponge/src/lib.rs:249-288`) | Resolved |
+| C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data, so the archived refutation holds | Rejected (archived) |
+| C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the refutation is unchanged | Rejected (archived) |
+
+Provisional verdicts: Resolved 9, Superseded 1, Still present 1, Rejected (archived) 3, Needs analysis 1. Every verdict is provisional until its analysis confirms it.
+
+## 6. Findings
+
+Findings carry five bands. Each band lists its findings in priority order.
+
+### Critical
+
+(None confirmed yet.)
+
+### High
+
+(None confirmed yet.)
+
+### Medium
+
+(None confirmed yet.)
+
+### Low
+
+(None confirmed yet.)
+
+### Informational
+
+(None confirmed yet.)
+
+## 7. Rejected Hypotheses
+
+(Pending. Refuted candidates land here with their reasons.)
+
+## 8. Residual Risk Register
+
+| Residual | Status |
+|----------|--------|
+| Shared-log-state deferral for the process-local `SignStateGuard` | (Pending audit) |
+| Completion-plan item P-2: record binding to committed log data | (Pending audit) |
+| Governing-run statement-gate residual for raw host callers | (Pending audit) |
+| Host responsibility list for composed records and run inputs | (Pending audit) |
+
+## 9. Recommendations
+
+(Pending triage.)
+
+## 10. Appendix
+
+### Audited commit ids
+
+| Repository | Branch | Audited commit |
+|------------|--------|----------------|
+| multi-proof | feat/hardening | `7f68a48` |
+| provenance-log | feat/hardening | `0535e18` |
+| multi-vlad | master | `b585466` |
+| provenance-specifications | main | `39944a6` |
+
+### Verification battery
+
+| Command | Result | Notes |
+|---------|--------|-------|
+| `cargo test --workspace` | Pass | 36 test binaries, 599 tests |
+| `cargo test --features fips,compat` | Pass | 23 test binaries, 469 tests |
+| `cargo test --no-default-features` | Pass | 23 test binaries, 425 tests |
+| `cargo check --all-features --all-targets` | Pass | no warnings |
+| `cargo audit` | Completed with findings | 2 vulnerabilities and 9 allowed warnings. The advisory scan below holds the details. |
+
+The battery ran from the workspace root at commit `7f68a48`.
+
+### Advisory scan
+
+| Crate (locked version) | Advisory | Class | Pull chain | Patched in |
+|-------------------------|----------|-------|------------|------------|
+| `crypto-bigint` 0.5.5 | RUSTSEC-2026-0387: timing variability in operations intended to be constant-time | vulnerability | `elliptic-curve` 0.13.8, `bls12_381_plus`, `blstrs_plus`, `blsful` 4.1.0, `multi-key` and `multi-sig` 3.0 | 0.7.6 and above (the lockfile also carries 0.7.10 on another path) |
+| `sad-rsa` 0.2.3 | RUSTSEC-2026-0583: panics during RSA private-key construction (severity 5.3) | vulnerability | `multi-key` 3.0 | 0.10.4 and above |
+| `heapless` 0.9.3 | RUSTSEC-2026-0574 through RUSTSEC-2026-0582: nine unsound advisories | allowed warnings | `elliptic-curve-tools`, `vsss-rs` 6.0.1, `blsful` 4.1.0, `multi-key` and `multi-sig` 3.0 | 0.9.4 and above |
+
+The root manifest carries no `[advisories]` allowlist section. All three crates enter through the `multi-key`/`multi-sig` dependency family.
+
+### Evidence inventory
+
+Gathered at commit `7f68a48`. All paths are relative to `/home/user/Projects/cryptid/multi-proof`. Line references target the frozen trees of the table above.
+
+#### Public API entry points (root crate)
+
+| Symbol | Location | Role |
+|---|---|---|
+| `Multiproof::try_decode_from` | src/multiproof.rs:352 | Cap-guarded wire decode. Enforces `CONTAINER_VERSION`, `MAX_ATTRIBUTES`, `MAX_DECODED_SIZE`, `TrailingBytes`. |
+| `Multiproof` accessors `payload` / `proof_codec` / `set_payload` / `validate_statement` | src/multiproof.rs:164 / :181 / :209 / :237 | Container access and the statement-rule self-check |
+| `verify_key_publication_pop` | src/verifier.rs:97 | Key-publication POP verification |
+| `verify_authorization_pop` | src/verifier.rs:123 | Log-event-authorization POP verification |
+| `verify_evidence` | src/verifier.rs:169 | Evidence verification against a proposed update |
+| `verify` | src/verifier.rs:236 | Full pipeline: statement rules, allowlist, freshness, path and key binding, policy select, `verify_proof` (verifier.rs:237-262) |
+| `verify_declaration` | src/verifier.rs:390 | Ordered declared-slot run under a governing declaration |
+| `freshness_gate` | src/verifier.rs:432 | `pub(crate)` freshness gate, called from `verify_evidence` (verifier.rs:178) and the host (src/host.rs:2380) |
+| `verify_statement` | src/verifier.rs:447 | Private statement-rule core |
+| `sign_message_challenge` | src/verifier.rs:499 | Canonical sign-message challenge derivation |
+| `verify_proof` | src/verifier.rs:554 | Family dispatch and one-time guard recording |
+| `SignStateGuard` and `new` | src/verifier.rs:606 and :616 | Stateful one-time leaf guard |
+| `SignStateGuard::record` | src/verifier.rs:634 | Leaf-use record. Rejects reuse and regression. |
+| `SignStateGuard::rollback` | src/verifier.rs:654 | Records a rollback on a failed path |
+| `SignStateGuard::consumed_position` | src/verifier.rs:671 | Consumed-position query |
+| `SignStateGuard::export` / `import` | src/verifier.rs:685 and :712 | State export and guarded import (`StatefulGuardInvalid`) |
+| `CreatedPop`, `create_key_publication_pop` | src/prover.rs:63 and :92 | Key-publication POP creation |
+| `create_authorization_pop` | src/prover.rs:116 | Authorization POP with the allowlist consult before signature work (prover.rs:104-114) |
+| `create_site_local_pop` | src/prover.rs:219 | Site-local family POP |
+| `run_prover_program` | src/host.rs:1685 | Prover script run |
+| `run_verifier_program` | src/host.rs:1832 | Verifier script run |
+| `update_position` | src/host.rs:2405 | Host position update through the freshness gate at host.rs:2380 |
+| `ScriptContext` and `new` | src/host.rs:722 and :767 | Capped executor run context |
+| `Candidate`, `select_winner` | src/ladder.rs:50 and :129 | Ladder winner selection, `LadderExhausted` on an empty ladder |
+| `ProgramPolicy`, `Policy::select` | src/policy.rs:48 and :80 | Prefix-longest-match program consult |
+| `Declaration::validate_root_pattern` | src/declaration.rs:247 | Declaration shape check (`RootPatternMismatch`) |
+| `declaration_digest` | src/declaration.rs:421 | 32-octet declaration digest |
+| `Builder::try_build` / `try_build_encoded` | src/builder.rs:237 and :214 | Statement construction |
+| `update::check_path` / `check_key` | src/update.rs:176 and :252 | Path and key binding checks |
+| `freshness::derive_freshness` / `check_freshness` | src/freshness.rs:130, :178, :194 | Position-derived freshness binding |
+| `allowlist` predicates and gates | src/allowlist.rs:106, :113, :120, :136, :161, :185 | Codec class predicates and the fail-closed purpose gates |
+| `role::validate_statement` | src/role.rs:373 | Header, suite, family, and purpose validation with the per-suite payload cap (role.rs:520-557) |
+| `statement::canonical_statement` / `statement_digest` | src/statement.rs:142 and :204 | Canonical challenge input construction |
+| `registry::suite_for_name` / `suite_for_key_codec` / `suite_for_proof_codec` | src/registry.rs:619, :629, :639 | Suite lookups. GatePending rows reject with `UnsupportedSuite`. |
+| `mpcith::CircuitSteps::new` / `check` / `decode` | src/mpcith.rs:126, :151, :183 | Circuit capture, self-check, and capped decode |
+| `mpcith::encode_verifier_payload` / `decode_verifier_payload` / `statement_bits` | src/mpcith.rs:573, :596, :641 | Verifier-side mpcith payload plumbing |
+
+#### Resource caps
+
+| Cap or check | Value | Location | Runs before the work |
+|---|---|---|---|
+| `CONTAINER_VERSION` gate | 64 | src/multiproof.rs:76, check :363 | Yes, before any field decode |
+| `MAX_ATTRIBUTES` | 256 | src/multiproof.rs:84, check :380-382 | Yes, before the attribute fill |
+| `MAX_DECODED_SIZE` | 16 MiB | src/multiproof.rs:95, checks :398-405 and :409-415 | Yes, per attribute and before the payload |
+| Per-`Varbytes` cap (external `DEFAULT_MAX`) | 16 MiB | src/multiproof.rs:93, applied at :389 and :408 | Yes, inside `Varbytes::try_decode_from` |
+| Per-suite prover payload caps | `CAP_PQ_SIG` 256 KiB, `CAP_COMPAT_SIG` 4 KiB, `CAP_XEDDSA` 4 KiB, `CAP_ML_KEM` 2 MiB, `CAP_FRODOKEM` 4 MiB | src/registry.rs:35-47, enforced at role.rs:549-556 | Yes, before any proof work. Prover containers only. |
+| `CAP_UNSET` sentinel | 0 | src/registry.rs:32 | Registry build invariant forbids active uncapped rows (registry.rs:589-597, assertion :611) |
+| `LABEL_CAP` | 128 | src/host.rs:252, checks :1174 and :1211 | Yes |
+| `SCRIPT_ABSORB_CAP` | 1 MiB | src/host.rs:256, checks :927, :994, :1174 | Yes |
+| `SCRIPT_CHALLENGE_CAP` | 1024 | src/host.rs:259, check :1211 | Yes |
+| `TRANSCRIPT_NAME_CAP` | 128 | src/host.rs:265, check :1128 | Yes |
+| `KVP_KEY_CAP` | 256 | src/host.rs:269, check :900-901 | Yes |
+| `PSTACK_CAP` | 256 | src/host.rs:272, check :892 | Yes |
+| `CHECK_FAIL_CAP` | 256 | src/host.rs:278, checks :824, :833, :862, :874 | Yes, before each check operation |
+| `LOG_CAP` | 64 KiB | src/host.rs:281, check :1104 | Yes |
+| `MAX_CHALLENGE_BYTES` | 4096 | multi-sponge/src/lib.rs:93, check :208-213 | Yes, before the duplex frames |
+| transcript `MAX_INSTRUCTIONS` | 256 | multi-transcript/src/program.rs:23, checks :128 and :200-204 | Yes, before the instruction fills |
+| transcript `MAX_ID_LEN` | 256 | multi-transcript/src/program.rs:26, check instruction.rs:280-288 | Yes, per argument |
+| transcript `MAX_LABEL_LEN` | 128 | multi-transcript/src/program.rs:29, check instruction.rs:291-299 | Yes |
+| transcript `MAX_CHALLENGE_LEN` | 1024 | multi-transcript/src/program.rs:32, check instruction.rs:302-310 | Yes |
+| transcript `MAX_VALUE_LEN` | 1 MiB | multi-transcript/src/program.rs:37, `check_value_len` :48-56 | Yes, before the value absorb |
+| mpcith `MAX_PROOF_BYTES` | 16 MiB | multi-mpcith/src/proof.rs:29, check :168-172 | Yes, before the framing parse |
+| mpcith `CAP_GATES` | 1 << 20 | multi-mpcith/src/shape.rs:13, check :109 | Yes, before gate-octet parsing |
+| root mpcith local decode cap | 2 << 20, above the engine cap by design | src/mpcith.rs:80, check :316 | Yes. A test pins the rejection before any gate octet parses (src/mpcith.rs:946-947). |
+| mpcith `EXPAND_BLOCK_BUDGET` | 1024 | multi-mpcith/src/hash.rs:71, check :158-161 | Yes, challenge draw budget to `ChallengeMismatch` |
+| declaration `MAX_SLOTS` / `MAX_SLOT_ENTRIES` | 256 / 256 | src/declaration.rs:49 and :52, checks :191, :121, :352 | Yes, before slot processing |
+
+#### Error taxonomy
+
+| Enum | Location | Variants |
+|---|---|---|
+| `Error` (umbrella, multi-proof) | src/error.rs:11 | `Attributes`, `Multiproof`, `Multicodec`, `Multiutil`, `Multitrait`, `Multikey`, `Multisig`, `Multisponge`, `Multihash`, `MultiTranscript`, `Utf8`, all through `#[from]` |
+| `MultiproofError` | src/error.rs:76 | `MissingSigil`, `UnknownSigil`, `RemovedSigil`, `UnknownContainerVersion`, `ReservedRole`, `ReservedFamily`, `ReservedPurpose`, `MissingPositionAttribute`, `DuplicateAttribute`, `TooManyAttributes`, `InputTooLarge`, `TrailingBytes`, `MissingRoleName`, `UnexpectedRoleName`, `UnexpectedSchemeSuite`, `UnsupportedProofCodec`, `InvalidProofPayload`, `KeyAlgorithmMismatch`, `MissingAttribute`, `InvalidRoleName`, `InvalidSchemeSuite`, `InvalidAttribute`, `UnsupportedSuite`, `RoleNotAllowed`, `FamilyMismatch`, `ProofTooLarge`, `FreshnessMismatch`, `SpongeModeMismatch`, `NonPqAuthorization`, `NonPqKeyPublication`, `CodecMismatch`, `PurposeMismatch`, `StatefulKeyUnguarded`, `StatefulLeafReuse`, `StatefulLeafRegression`, `PositionAttributeMismatch`, `PathBindingMismatch`, `KeyBindingMismatch`, `InvalidPublishedKey`, `InvalidDeclaration`, `RootPatternMismatch`, `LadderExhausted`, `StatefulGuardInvalid` |
+| `AttributesError` | src/error.rs:379 | `InvalidAttributeValue`, `InvalidAttributeName` |
+| `multi_sponge::Error` | multi-sponge/src/error.rs:9 | `UnsupportedHash`, `ChallengeTooLarge`, `UnknownMode`, `Multihash` |
+| `multi_transcript::Error` | multi-transcript/src/error.rs:13 | `UnknownSigil`, `SigilRoleMismatch`, `NonCanonicalVarint`, `TooManyInstructions`, `UnknownInstruction`, `SideMismatch`, `Truncated`, `TrailingBytes`, `MalformedArguments`, `IdTooLarge`, `LabelTooLarge`, `ChallengeTooLarge`, `ValueTooLarge`, `DigestMismatch` |
+| `multi_mpcith::Error` | multi-mpcith/src/error.rs:15 | `InvalidParams`, `InvalidCircuit`, `InvalidWitness`, `InvalidStatement`, `ProofTooLarge`, `MalformedProof`, `OpeningMismatch`, `ChallengeMismatch`, `CommitmentMismatch`, `OutputMismatch`, `Multihash` |
+
+Fail-closed guarantee carriers: `TrailingBytes` (src/error.rs:145), `UnsupportedProofCodec` (src/error.rs:163), `FreshnessMismatch` (src/error.rs:234), `RemovedSigil` (src/error.rs:97), `UnknownContainerVersion` (src/error.rs:102), `UnsupportedSuite` (src/error.rs:198, the rejection path for `SuiteStatus::GatePending`), `NonPqAuthorization` and `NonPqKeyPublication` (src/error.rs:247 and :256), `StatefulLeafReuse`, `StatefulLeafRegression`, `PathBindingMismatch`, `KeyBindingMismatch`, `RootPatternMismatch` (src/error.rs:312), `LadderExhausted` (src/error.rs:316), `StatefulGuardInvalid` (src/error.rs:320), and mpcith `ChallengeMismatch` (the recomputed Fiat-Shamir gate, multi-mpcith/src/error.rs:45-49). `GatePending` itself is a `SuiteStatus` variant (src/registry.rs:56), not an error variant.
+
+#### Test inventory
+
+| Test file | `#[test]` | Pins |
+|---|---:|---|
+| tests/allowlist.rs | 6 | Key-path program-policy selection, prefix policy, longest-prefix order, ties |
+| tests/compat.rs | 14 | Classic-codec round trips. The whole file is `cfg(feature = "compat")` (tests/compat.rs:14). |
+| tests/custom_codec_tests.rs | 12 | Site-local proof systems (`Codec::Identity` registry-free statements) |
+| tests/edge_case_tests.rs | 19 | Edge cases across container and statement surfaces |
+| tests/key_publication_gate.rs | 17 | Key-publication codec gate including non-PQ rejections |
+| tests/mpcith.rs | 5 | mpcith family end-to-end coupling. Whole file `cfg(feature = "mpcith")` (tests/mpcith.rs:11), fips block :43. |
+| tests/multiproof.rs | 17 | Multiproof wire serialization |
+| tests/pipeline.rs | 8 | Uniform `verify_evidence` pipeline for both purposes |
+| tests/pop_signature.rs | 42 | Signature-family round trips and rejections with 12 `cfg(compat)` blocks. The slow-tests gate sits at :385 before the XMSS test at :387. |
+| tests/pop_statement.rs | 5 | Cross-attribute statement rules firing named errors |
+| tests/pop_xeddsa.rs | 15 | XEdDSA family round trip and rejections |
+| tests/proptest_tests.rs | 11 | Property-based generation of valid statements |
+| tests/registry.rs | 20 | Registry rows, pairing, lookups, per-class caps, cap-status invariant |
+| tests/role.rs | 14 | Header tables, site-local bands, reserved bands, suite-cap enforcement |
+| tests/transcript.rs | 16 | Transcript protocol integration, fips block :378 |
+| tests/views.rs | 18 | View-layer reads, mutations, codec dispatch |
+| tests/kat/freshness.rs | 3 | Freshness KAT vectors |
+| tests/kat/scheme_suite.rs | 3 | Registry-wide KAT over committed literals |
+| tests/kat/signature.rs | 4 | Signature KAT, fips segment :341 |
+| tests/kat/transcript.rs | 6 | Transcript challenge KAT, fips segment :99, in-source hex vectors between regen markers |
+| tests/kat/xeddsa_kat.rs | 4 | XEdDSA KAT, fips segment :178 |
+| tests/kat/kat_regen.rs | 0 | Regeneration driver under env `MULTIPROOF_KAT_REGEN` (tests/kat/kat_regen.rs:35) |
+
+Five KAT targets live in the root manifest (Cargo.toml:57-75): `transcript_kat`, `freshness_kat`, `scheme_suite_kat`, `signature_kat`, `xeddsa_kat`. The vectors are in-source, not separate data files.
+
+Member tests: multi-sponge transcript.rs (21 tests, relative assertions across both sponge modes), multi-sponge kat/transcript_kat.rs (2, framing KAT, fips segment :74), multi-sponge fips_tests.rs (4, whole-file fips gate), multi-transcript wire.rs (27, program-container wire round trip and rejection matrix), multi-mpcith engine.rs (9, public API round trip), multi-mpcith kat/engine_kat.rs (5, prover byte-output KAT), multi-mpcith kat/ml_kem_kat.rs (8, ML-KEM keygen gate-count KAT).
+
+Feature-gated claims: `compat` gates the whole of tests/compat.rs and 12 blocks of tests/pop_signature.rs. `mpcith` gates tests/mpcith.rs. `fips` gates the KAT segments in five root test files and multi-sponge fips_tests.rs. `slow-tests` gates one XMSS round trip (tests/pop_signature.rs:385-387).
+
+#### Toolchain
+
+| Fact | Value |
+|---|---|
+| rustc | 1.100.0 (0ef1bc386 2026-11-09) |
+| cargo | 1.100.0 (3acc79c0c 2026-11-05) |
+| cargo-audit | 0.23.0 at /home/user/.cargo/bin/cargo-audit |
+| Root crate | multi-proof 0.4.0, edition 2024, `rust-version 1.99` (Cargo.toml:1-6), `unsafe_code = "deny"` (Cargo.toml:94) |
+| Members | `multi-sponge` 0.3.0, `multi-mpcith` 0.3.0, `multi-transcript` 0.1.0 |
+
+### PoC reproduction instructions
+
+The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, outside the repository, path-depending on the multi-proof workspace. Each code-audit packet adds named tests for its hypotheses. Reproduction steps land with the first experiments.

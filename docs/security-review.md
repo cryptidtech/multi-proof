@@ -356,48 +356,48 @@ Residual: lock programs ride entry content only for later entries, and the first
 
 | Id | Boundary | Theme |
 |----|----------|-------|
-| CN1 | B1, B2 | Unbounded `comment` and `algorithm-name` values ride the canonical absorb up to the 16 MiB caps. Availability theme. |
-| CN2 | B2 | Verifier-role containers escape the per-suite proof cap. Availability theme. |
+| CN1 | B1, B2 | Unbounded `comment` and `algorithm-name` values ride the canonical absorb up to the 16 MiB caps. Availability theme. PoC-confirmed with exact numbers: a container at the 16 MiB wire cap (16,777,133 bytes) absorbs 16,777,132 bytes into `attributes` and the same into `statement`, 246,723 sponge permutations, 2.00 times the wire bytes, and both lists are exempt from the run-layer value cap. |
+| CN2 | B2 | Verifier-role containers escape the per-suite proof cap. Availability theme. PoC-confirmed: an 8 MiB verifier-role container decodes and validates where the prover twin rejects with `ProofTooLarge`. |
 | CN3 | B6, B11 | Stateful codecs are unusable on the declared-slot surface. Fail-closed capability seam. |
 | CN4 | B7, B9, B14 | The governing run trusts its own trace and composition-provenance programs without a pin. Documented residual. |
 | CN5 | B7, B8 | The engine statement-digest coupling rests on the suite layer. |
 | CN6 | B2, B10 | A policy-pinned program may derive its challenge over a non-canonical absorb set. Config-integrity residual. |
 | CN7 | B3 | secp256k1 carries no verifier-side low-s bound. `compat` builds only. |
-| CN8 | B1 | The string form pre-parses through the permissive multibase layer. Minor. |
+| CN8 | B1 | The string form pre-parses through the permissive multibase layer. Verified minor: string and byte ingest agree on the container bytes, and the multibase layer accepts spelling variants. |
 | CN9 | B4 | The path check compares carried attributes only. Documented design gap. |
 | CN10 | B8, B11 | The engine-family run path anchors the circuit to the run datum with no external pin. Potential bypass through a deployed engine-family program. |
-| CN11 | B12 | The compat list reaches the family predicate without a build gate. Prior C10, narrowed. |
-| CN12 | B13 | Vulnerable transitive dependencies, no advisory enforcement, and unpinned CI actions. |
+| CN11 | B12 | The compat list reaches the family predicate without a build gate. Prior C10, narrowed. PoC-confirmed in the default build at the public `verify_proof` step: every shipped entry consults before verification, so only direct `verify_proof` callers skip the consult. |
+| CN12 | B13 | Vulnerable transitive dependencies, no advisory enforcement, unpinned CI actions, and CI commands that run without `--locked`. |
 | CN13 | B14, B4 | The multi-proof `update_content` doc comment contradicts the specification and the log code. Doc bug with an interop hazard. |
 | CN14 | B8 | The engine `state_positions` accepts unbacked proof framing by design, and the documented after-verification consumption ordering has no in-repo wiring. Integration duty. |
 | CN15 | B8 | The blake3 part stream carries no length separators. Hardening. |
 | CN16 | B10, B8 | The container and member audits re-check the runtime enforcement of every declaration and shape cap. Carried prior item. |
 
-Hypothesis resolution: H-N1 confirmed (CN1), H-N2 refuted, H-N3 confirmed as documented (CN9), H-N4 refuted on the network path with a config residual (CN6), H-N5 refuted, H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted, H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11. The owning code audits re-verify each one at depth.
+Hypothesis resolution: H-N1 confirmed (CN1, PoC-confirmed with exact numbers), H-N2 refuted, H-N3 confirmed as documented (CN9), H-N4 refuted on the network path with a config residual (CN6), H-N5 refuted (PoC-confirmed), H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted, H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11 (PoC-confirmed at the public step). The remaining owning audits re-verify each one at depth.
 
 ## 5. Prior-Audit Dispositions
 
-The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`, 2026-10-14) recorded fifteen findings against the pre-rebuild surface and archived three rejected hypotheses. The 0.4.0 rebuild removed the wasm guests, the relay, and the serde bridge. Each row below carries the current quick evidence and a provisional verdict. The assigned code-audit sections confirm or revise the verdicts, and the triage pass fixes the final values.
+The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`, 2026-10-14) recorded fifteen findings against the pre-rebuild surface and archived three rejected hypotheses. The 0.4.0 rebuild removed the wasm guests, the relay, and the serde bridge. Each row below carries the reviewed evidence and a disposition. The container and statements audit confirmed the rows it owns, the remaining owning audits still review their rows, and the triage pass fixes the final values.
 
 | Id | Pri sev | Original finding | Current quick evidence | Provisional disposition |
 |----|---------|------------------|------------------------|-------------------------|
-| C1 | Medium | Human-readable serde decode ran without the count and size caps | No `src/serde` module, no serde dependency, and no serde feature in the root manifest | Superseded |
-| C2 | Medium | `Multiproof::try_from` discarded trailing bytes | The strict `TryFrom` rejects a nonzero remainder (`src/multiproof.rs:340-346`) and tests pin it (`tests/multiproof.rs:190`) | Resolved |
+| C1 | Medium | Human-readable serde decode ran without the count and size caps | No `src/serde` module and no serde dependency or feature anywhere in the root manifest. The only ingest surfaces are the wire decode, the builder, and the string form, all strict | Superseded, confirmed |
+| C2 | Medium | `Multiproof::try_from` discarded trailing bytes | The strict `TryFrom` rejects a nonzero remainder (`src/multiproof.rs:340-346`) and every ingest path uses it: wire, string form, builder round trip, and all host evidence sites (`src/host.rs:1323`, `:1360`, `:1395`, `:1415`, `:1433`, `:1464`, `:1524`, `:2379`, `src/verifier.rs:406`) | Resolved, confirmed |
 | C3 | Low | Rejected in archive: `MAX_DECODED_SIZE` accounting excludes the header | `start_len` covers the whole input under the comment "Track total consumed bytes to enforce MAX_DECODED_SIZE" (`src/multiproof.rs:353-354`), so the archived refutation stands on the live wire surface | Rejected (archived), confirmed |
-| C4 | Low | Docs described a `[patch.crates-io]` pin the manifest lacks | No `[patch]` section in any manifest, and SECURITY.md states the root manifest carries none | Resolved |
-| C5 | Medium | Cargo.lock files were untracked | `Cargo.lock` is tracked at commit `7f68a48` | Resolved |
+| C4 | Low | Docs described a `[patch.crates-io]` pin the manifest lacks | No `[patch]` section in any manifest, no `.cargo/config.toml`, and SECURITY.md states the root manifest carries none (`SECURITY.md:201-206`) | Resolved, confirmed |
+| C5 | Medium | Cargo.lock files were untracked | `Cargo.lock` is tracked at commit `7f68a48`. The CI story carries one residue: the workflow jobs run `cargo check`, `cargo test`, `cargo build`, and `cargo clippy` without `--locked` (`.github/workflows/rust.yml:19-127`), and CN12 tracks the residue | Resolved, confirmed |
 | C6 | Medium | `SignStateGuard` is process-local, so cross-session leaf reuse is invisible | SECURITY.md (`:412-437`) documents the residual and the shared-log-state duty, and `export`/`import` move guard state across processes | Still present (documented residual) |
 | C7 | Medium | `compat` authorized classic codecs build-wide with no documentation | The manifest documents `compat = []` as the classic-codec authorization switch, and SECURITY.md names the feature-unification caveat | Resolved |
 | C8 | Medium | Raw engine export lacked suite-layer digest coupling | `engine_family_verification` derives both binding inputs internally (`src/host.rs:2296-2317`) | Resolved |
-| C9 | Low | `CAP_UNSET` rows skipped the per-suite proof cap | The skip remains (`src/role.rs:550`), and the registry build invariant forbids active rows with `CAP_UNSET` (`src/registry.rs:589-612`) | Resolved |
-| C10 | Medium | Compat codecs reached key publication unconditioned | `authorize_key_publication` gates the compat list behind the feature (`src/allowlist.rs:161-170`), and the consult sites (`src/verifier.rs:245`, `:437`, `:465`) verify it | Resolved |
-| C11 | Low | Two policy predicates lacked production call sites | Production calls `SuiteRoles::allows` (`src/role.rs:538`). `is_kem_pop_codec` (`src/allowlist.rs:120`) has no production call site | Needs analysis |
+| C9 | Low | `CAP_UNSET` rows skipped the per-suite proof cap | The compile-time invariant `registry_caps_complete` forces `CAP_UNSET` rows GatePending and validation rejects every GatePending statement in both roles (`src/registry.rs:589-612`, `src/role.rs:528-530`). Dispatch rejects the Mpcith family outright (`src/verifier.rs:567-569`). The PoC pins both suite classes (`ml-kem-768-vg-v1`, `sntrup-761-vg-v1` rejecting `UnsupportedSuite` in both roles) | Resolved, confirmed |
+| C10 | Medium | Compat codecs reached key publication unconditioned | `authorize_key_publication` gates the compat list behind the feature (`src/allowlist.rs:161-170`), the consult sites (`src/verifier.rs:245`, `:437`, `:465`) verify it, and the PoC pins the consult rejecting the compat codec. The one remaining seam is the public `verify_proof` step with no consult (CN11, Low) | Resolved, confirmed |
+| C11 | Low | Two policy predicates lacked production call sites | `SuiteRoles::allows` has its production call site (`src/role.rs:538`), and `is_kem_pop_codec` (`src/allowlist.rs:120`) carries shipped consistency tests (`tests/registry.rs:105`, `:179`, `:332-341`), which the prior audit accepted in place of a call site | Resolved, confirmed |
 | C12 | Low | Guest relay trusted host verdicts and carried test-only caps | Commit `32fc39e` removed the wasm surface, and `components/` holds untracked build debris only | Resolved |
 | C13 | Medium | Live transcript derived `Clone` with no seal transition | The live `Multisponge` is not `Clone`, `seal` consumes it, and only the sealed state clones (`multi-sponge/src/lib.rs:249-288`) | Resolved |
 | C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data and host-owned record values only (`src/freshness.rs:130-168`, `:194-204`), so the archived refutation stands | Rejected (archived), confirmed |
 | C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the lockfile pins `multi-key v3.0.0` (Cargo.lock:1454-1458), so the refutation stands | Rejected (archived), confirmed |
 
-Provisional verdicts: Resolved 9, Superseded 1, Still present 1, Rejected (archived) 3, Needs analysis 1. The three archived rejections (C3, C14, C15) are re-verified against the live surface and stand. Every remaining verdict is provisional until its analysis confirms it.
+Disposition state: confirmed verdicts stand for C1, C2, C3, C4, C5, C9, C10, C11, C14, and C15. The rows C6, C7, C8, C12, and C13 await their owning audits' final review and the triage pass.
 
 ## 6. Findings
 
@@ -616,4 +616,17 @@ Feature-gated claims: `compat` gates the whole of tests/compat.rs and 12 blocks 
 
 ### PoC reproduction instructions
 
-The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, outside the repository, path-depending on the multi-proof workspace. Each code-audit packet adds named tests for its hypotheses. Reproduction steps land with the first experiments.
+The audit experiments run in a scratch package at `/tmp/opencode/audit-poc`, outside the repository, path-depending on the multi-proof workspace (`multi-proof` and `multi-sponge`, edition 2024). Run with `cargo test` in that directory. The package stays out of version control.
+
+| Test id | Candidate | Result |
+|---------|-----------|--------|
+| `f3a1_nonminimal_varuint_fields_accept_twin_encodings` | F-3A-1 | Confirmed |
+| `f3a2_key_purpose_value_rule_missing_divergent_statements` | F-3A-2 | Confirmed |
+| `cn1_maximal_algorithm_name_absorb_cost` | CN1 | Confirmed: 16,777,133 wire bytes, 16,777,132 absorbed bytes per list, 246,723 permutations, 2.00 times the wire bytes |
+| `gatepending_and_cap_unset_suites_reject` | C9 | Confirmed |
+| `cn2_verifier_role_payload_escapes_suite_cap` | CN2 | Confirmed |
+| `cn11_compat_reach_at_public_verify_proof` | CN11 | Confirmed |
+| `h_n5_null_container_exempt_only_at_decode` | H-N5 | Confirmed refutation |
+| `statement_view_mutations_revalidate` | F-3B-3 (built-in side) | Confirmed |
+
+All 8 experiments pass against the audited tree with default features. The full finding records with evidence and remediation sketches live in the triage worksheet, and the findings section carries the confirmations after the triage pass.

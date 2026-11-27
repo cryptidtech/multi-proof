@@ -87,7 +87,293 @@ The STRIDE analysis of section 4 re-derives this model against the 0.4.0 surface
 
 ## 4. STRIDE Analysis
 
-(Pending. The audit adds one STRIDE table per boundary.)
+The tables below carry one row per STRIDE class per boundary. Dispositions are `Mitigated` with a citation, `Open` with a candidate id, or `Not applicable` with a reason. Candidate ids (`CN1` upward) are open themes. A later code audit verifies each one, and the findings section resolves the confirmed set.
+
+### B1 Container wire boundary
+
+Claimed properties:
+
+- Fail-closed decode enforces pre-allocation-bounded caps and the 16 MiB container cap (provenance-specifications/multi-proof.md:393-399, src/multiproof.rs:84-95).
+- The strict `TryFrom` rejects trailing bytes, and retired sigils decode as named errors, not as missing sigils (src/multiproof.rs:50-66, :336-345).
+- The container string form inherits the strict byte decode (src/multiproof.rs:98), over the external multibase layer of the `multi-util` dependency (Cargo.toml:45).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A forged header purpose or class dispatches a wrong gate | Mitigated | Every consumer re-consults purpose and codec (src/verifier.rs:245, :437, :463-467), and `evidence_decode` reports the header only (src/host.rs:1322-1324) |
+| Tampering | Non-canonical framing or trailing bytes decode again later | Mitigated | `TrailingBytes` (src/multiproof.rs:336-345) and canonical re-encode rules downstream (src/signature.rs:410-424) |
+| Repudiation | The null-container exemption accepts a decode without statement rules | Mitigated | The exemption skips `validate_statement` at decode only (src/multiproof.rs:424-428), and every verify path re-gates (src/verifier.rs:244, :436, src/host.rs:1536) |
+| Information disclosure | The purpose report exposes site-local band ids | Not applicable | The report reads the header only (src/host.rs:1310-1324) |
+| Denial of service | Decode amplification | Mitigated | Count check before allocation (:380-382), cumulative in-loop check (:398-405), payload cap (:409-415), and 16 MiB per-value and total caps |
+| Elevation of privilege | An untyped null container flows into attribute views | Mitigated | The null value is the exact default, and the views reject it (src/views.rs:207-211, src/multiproof.rs:286-302) |
+
+Residual: a single attribute value absorbs up to 16 MiB into the canonical transcript (CN1), and the string decode pre-parses through the permissive multibase layer (CN8).
+
+### B2 Statement-rule gate
+
+Claimed properties:
+
+- Purpose-then-allowlist ordering runs before any verification work, and codec consults fail closed (src/verifier.rs:447-480).
+- GatePending suites fail closed, family and registry pairing holds, and sponge mode binds to the active build (src/role.rs:384-398, :528-540).
+- Role names stay bounded at 64 bytes, and the suite payload cap applies to prover-role containers (src/role.rs:438-443, :494-498, :548-557).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A wrong purpose gains admission | Mitigated | `PurposeMismatch` (src/verifier.rs:456-458) and the per-purpose allowlist |
+| Tampering | Unbounded algorithm-name or comment values shape the canonical absorb | Open (CN1) | `role.rs:494-498` documents no length bound, and the values ride the absorb (src/statement.rs:142-160, :107-123) |
+| Repudiation | A null container skips mandatory attributes | Mitigated | The skip stays decode-only (src/multiproof.rs:424-428), and consumers re-validate |
+| Information disclosure | Site-local raw ids appear in reports | Not applicable | Documented meaning (src/host.rs:1310-1317) |
+| Denial of service | A verifier-role container escapes the per-suite proof cap | Open (CN2) | The proof cap consults the prover role only (src/role.rs:548-557), and the verifier-role payload bound is the transcript-crate program cap, a distinct mechanism (src/role.rs:544-547) |
+| Elevation of privilege | A gate-pending suite acts as active | Mitigated | GatePending rejects closed (src/role.rs:528-530, src/prover.rs:296-300) |
+
+Residual: value-length freedom inside the absorb list is the availability surface (CN1, CN2).
+
+### B3 Proof-family payload boundary
+
+Claimed properties:
+
+- Family payloads decode completely, reject trailing bytes, and re-encode canonically (src/signature.rs:406-424).
+- Low-s enforcement normalizes with the `s' = n - s` rule (src/signature.rs:230-242, src/prover.rs:385, orders :87-104).
+- XEdDSA enforces canonical `u` and the full point-validation lift matrix (src/xeddsa.rs:106-128).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A proof speaks for a key the statement does not publish | Mitigated | The key must equal the public-key attribute and match the codec (src/signature.rs:448-456) |
+| Tampering | Malleable or non-canonical framing survives decode | Mitigated | Trailing rejection (:410-415) and the re-encode rule (:416-424) |
+| Repudiation | A high-s re-serialization re-verifies | Mitigated | `require_low_s` (src/signature.rs:461) |
+| Information disclosure | Secret key material enters containers | Not applicable | Only proofs and advanced keys leave, and no secret type enters a payload (src/prover.rs:346-365) |
+| Denial of service | An oversized family payload | Mitigated | Suite caps for the prover role (src/registry.rs:32-47, :604-611) |
+| Elevation of privilege | Small-order or mixed-order XEdDSA public keys | Mitigated | Canonical `u` plus the lift matrix (src/xeddsa.rs:106-128) |
+
+Residual: secp256k1 carries no verifier-side low-s bound (src/signature.rs:458-461), reachable in `compat` builds only (CN7).
+
+### B4 Context binding
+
+Claimed properties (freshness, path, key):
+
+- Freshness v3 folds the whole pending record including the host-owned `log_vlad` and `update_content` (src/freshness.rs:76, :154-168, SECURITY.md:84-90).
+- The path check requires a subject and compares carried position attributes only, by design (src/update.rs:176-214, :37-46).
+- The key check binds the published key for the proof-of-possession kind (src/update.rs:252-291).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | Old evidence replays at a new position | Mitigated | The freshness attribute must equal the derived digest (src/freshness.rs:194-204) |
+| Tampering | Evidence re-binds to a foreign record | Mitigated | The digest folds every record field including the host-owned values (src/freshness.rs:154-168, record guard src/host.rs:846-854) |
+| Repudiation | Uncarried position attributes escape the comparison | Open, documented (CN9) | The check compares carried attributes only (src/update.rs:189-205), and uncarried fields bind transitively through the freshness digest |
+| Information disclosure | — | Not applicable | The binding checks leak no extra state |
+| Denial of service | — | Not applicable | The checks run linear over attributes |
+| Elevation of privilege | Authorization-kind evidence claims a key it does not prove | Mitigated by design | The possession kind requires the published key (src/update.rs:257-260), and the authorization kind binds the actor key over the same fresh digest |
+
+Residual: binding of uncarried attributes rests on the freshness digest alone (CN9, documented).
+
+### B5 Prover core
+
+Claimed properties:
+
+- The placeholder challenge equals the final challenge because the absorb history excludes the family payload (src/transcript.rs:37-44, src/prover.rs:226-232).
+- Registry and allowlist consults precede signature work (src/prover.rs:296-314).
+- The rebuild re-runs full validation, and stateful keys return the advanced key (src/prover.rs:374-380, :389-405).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | Placeholder and final challenge diverge | Mitigated | Proof-free absorb rule (src/transcript.rs:37-44, src/prover.rs:351, :367-370) |
+| Tampering | Secret material rides the container | Not applicable | The payload holds only signed, challenge, and advanced material (src/prover.rs:346-365) |
+| Repudiation | — | Not applicable | Prover-side boundary |
+| Information disclosure | — | Not applicable | No secret content in the output payload |
+| Denial of service | — | Not applicable | Single-sign flow |
+| Elevation of privilege | The prover signs an unauthorized suite | Mitigated | Unknown and GatePending suites fail closed before signature work (src/prover.rs:296-300) |
+
+Residual: stateful leaf loss is an operational caller duty (src/prover.rs:77-81, documented).
+
+### B6 One-time key state
+
+Claimed properties:
+
+- Reuse and regression rejection run per declared key, record precedes verification, and failure rolls back (src/verifier.rs:634-646, :654-661, src/signature.rs:463-475).
+- Export merges only, and consumed state never shrinks (src/verifier.rs:685-740).
+- Winner selection applies reuse rejection before the rungs (src/ladder.rs:129-150).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A one-time leaf replays across entries | Mitigated | Record and consumed query (src/verifier.rs:634-646, :671-675, src/ladder.rs:133-139) |
+| Tampering | An attacker-trimmed record imports | Mitigated | Import appends only, and duplicate key or position, truncation, and trailing bytes reject (src/verifier.rs:712-740) |
+| Repudiation | A rollback hides a consumed leaf | Not applicable | Rollback runs on verify failure only (src/signature.rs:471-474) |
+| Information disclosure | — | Not applicable | The state carries key positions only |
+| Denial of service | Huge claimed counts ride an import blob | Mitigated | Import pre-allocates nothing, each entry consumes at least 2 bytes, and truncation rejects (src/verifier.rs:714-734) |
+| Elevation of privilege | A stateful verify runs without a guard | Mitigated | `StatefulKeyUnguarded` fires before crypto work (src/signature.rs:437-441), and the program runs thread guards (src/host.rs:2073, :2231-2234) |
+
+Residual: the declared-slot surface passes no guard (src/host.rs:1536), so stateful codecs fail closed there (CN3).
+
+### B7 Transcript and two-stage run boundary
+
+Claimed properties:
+
+- One namespace carries one run shape, and script and program operations stay disjoint (src/host.rs:426-439, :492-506).
+- Host-owned record fields compare before any check, and a rejected guard consumes no check (src/host.rs:846-854, :1505-1509).
+- Seal and open pair only blobs the host framed itself, and program runs pair on absorb equality (src/host.rs:1242-1268, :1283-1299, :1917-1927, :1942-1957).
+- Programs are pinned by digest, declared-slot check instructions reject in policy runs, and the squeeze must be `sign-message` and 32 bytes (multi-transcript/src/descriptor.rs:19-29, src/verifier.rs:295-341).
+- Engine proofs bind to caller-supplied FS material, and the suite layer owns the coupling (multi-mpcith lib.rs:10-34, src/host.rs:2186-2245).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A seal replays across runs | Mitigated | Open requires equality with the host-recorded seal (src/host.rs:1286, :1946-1957) |
+| Tampering | Attacker-supplied instructions ride a canonical run | Mitigated | Canonical programs reject stage and check steps (src/program.rs:447-452), role and sigil disagreement rejects at decode, and the pin digest gates (multi-transcript/src/descriptor.rs:19-29) |
+| Repudiation | A governing run bypasses the statement gate through its own trace | Open, documented (CN4) | `check_sig` trusts the run trace (src/host.rs:1442-1467), and SECURITY.md:294-322 records the residual |
+| Information disclosure | Reporting operations read purpose and registry data | Not applicable | Intended read-only reporting (src/host.rs:1322, :2330-2356) |
+| Denial of service | Script-driven absorb and squeeze amplification | Mitigated | The cap set (src/host.rs:252-281) and `MAX_INSTRUCTIONS` 256 (multi-transcript/src/program.rs:23) |
+| Elevation of privilege | An undeclared evidence slot gains admission through an earlier slot | Mitigated | First-admitting logic with no cursor, and undeclared evidence consumes no check (src/host.rs:1505-1548, :2101-2168, provenance-specifications/provenance-logs.md:555-560) |
+
+Residual: the engine-level digest coupling stays an engine caveat for the suite layer (CN5).
+
+### B8 MPCitH engine boundary
+
+Claimed properties:
+
+- Decode is fail-closed and canonical-only, with a soundness gate at 2^-128 (multi-mpcith/src/shape.rs, multi-mpcith/src/params.rs).
+- Engine proofs bind to the FS seed and the statement digest, and the suite layer derives both (src/host.rs:2262-2278, :2297-2317).
+- Caps bound the decode and the work.
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | An attacker-chosen circuit reaches the engine arm through the run datum | Open (CN10) | The run-datum resolution serves attacker-reachable caller-supplied, deposited, and canonical-label values (src/host.rs:1627-1664, src/program.rs:274-316), `CircuitSteps::check` is self-consistency only (src/mpcith.rs:151-160), and the framed steps material is never compared to the resolved material (src/program.rs:664-701). Reachable only when a deployed verifier program names such a datum, and the policy path cannot carry `VerifyFamily` (src/verifier.rs:295-304). |
+| Tampering | Binding inputs substitute into the engine | Mitigated | The suite layer derives and validates both bindings internally (src/host.rs:2262-2278, :2297-2317), and the host requires the recorded squeeze to equal the replayed binding (src/program.rs:417-427, :536-547) |
+| Repudiation | State or proof replay | Not applicable | The engine is stateless, and one-time state lives in the host-boundary layers |
+| Information disclosure | Cross-part-set ambiguity in the blake3 part stream | Open, low (CN15) | The part stream carries no length separators (multi-mpcith/src/hash.rs:74-83), and shape and FS coupling block exploitation in practice |
+| Denial of service | Malformed proof, seed tree, or gate flood | Mitigated | The 16 MiB proof cap (multi-mpcith/src/proof.rs:29), minimal-form canonical material, and a fail-closed tree opening (multi-mpcith/src/seed_tree.rs:215-249) |
+| Elevation of privilege | Draw-budget or label abuse | Mitigated | Challenge draws beyond the budget reject with `ChallengeMismatch` (multi-mpcith/src/hash.rs:71, :157-171), and challenge label equality is enforced (multi-mpcith/src/engine.rs:479-483) |
+
+Residual: the engine trusts the calling suite for binding, and the run path anchors the circuit to the run datum alone with no external pin (CN10). `state_positions` accepts unbacked framing by design (multi-mpcith/src/engine.rs:498-502, :876-892), and no in-repo caller enforces the documented after-verification ordering (SECURITY.md:446-448) (CN14).
+
+### B9 Program container and pin boundary
+
+Claimed properties:
+
+- The descriptor digest pin rejects before execution (multi-transcript/src/descriptor.rs:53-63, src/verifier.rs:257-262).
+- Strict wire decode carries instruction caps and role and side rules (multi-transcript/src/program.rs:23-37, instruction.rs:103-108).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A malicious verifier program reaches execution | Mitigated | The policy consult runs `descriptor.check()` first (src/verifier.rs:257-262), and policy programs may carry no check instruction |
+| Tampering | A program substitutes in the delegated run paths | Open, composition-residual (CN4) | Host dispatch, the container two-stage path, and the log replay trust program provenance (src/host.rs:1848-1932, provenance-log/src/container.rs:535, :557-565) instead of a descriptor pin |
+| Repudiation | A run's program execution goes unattributed | Not applicable | Program containers carry no logging or acknowledgment duty, and run attribution rests on the transcript pairing the host checks (src/host.rs:1914-1927) |
+| Information disclosure | Digest codec drift between builds | Mitigated | The fips-switched digest rejects pins made in the other configuration (multi-transcript/src/descriptor.rs:15-29) |
+| Denial of service | Wire bombs through counts, ids, labels, or challenge values | Mitigated | The decode cap set (multi-transcript/src/program.rs:23-37) and the host re-bind (src/host.rs:252-269) |
+| Elevation of privilege | A prover-side instruction appears in a verifier program | Mitigated | The side rule and the host reject (multi-transcript/src/instruction.rs:103-108, src/host.rs:1910-1911) |
+
+Residual: pin coverage is entrypoint-only, and the delegated composition paths lean on the governing-run trust model (CN4).
+
+### B10 Policy, declaration, ladder boundary
+
+Claimed properties:
+
+- The declaration digest stays stable across builds (src/declaration.rs:407-415).
+- Prefix policy selection is pure and complete (src/policy.rs:74-95).
+- Ladder ordering is canonical, and reuse rejection runs first (src/ladder.rs:100-150).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | Ladder tie or order manipulation | Mitigated | The rung order is fixed, and every full tie picks the earlier candidate (src/ladder.rs:100-122) |
+| Tampering | A declaration digest substitutes | Mitigated | blake3 stays fixed in every build and never follows fips (src/declaration.rs:407-415) |
+| Information disclosure | Class or flag byte confusion | Mitigated | Strict varuint reads in minimal form reject unknown values (src/declaration.rs:400-405, :64-70) |
+| Denial of service | Slot or entry floods | Mitigated | Construct-level and wire-level bounds (src/declaration.rs:60-63, :395-405). The container audit re-checks the runtime coverage of every cap (CN16). |
+| Elevation of privilege | Policy consult ambiguity | Mitigated | Longest prefix, the earlier-entry tie, and the canonical default program on no match (src/policy.rs:74-95, :101-107) |
+| Repudiation | — | Not applicable | Declarations carry no logging or state behavior |
+
+Residual: the registry still classifies every KEM suite GatePending, so the engine-family pairing rides the site-local path (the composition surface of CN10).
+
+### B11 Host run-context boundary
+
+Claimed properties:
+
+- Host work stays bounded, and the record guard runs before any check (src/host.rs:846-854, :252-281).
+- Challenge pairing and consumed-count honesty hold, and the two-stage handoff pairs on checkpoints.
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | Attacker-served values route to the engine or family checks | Open through the engine arm (CN10) | The engine arm resolves the run datum (src/host.rs:2240-2283), while the signed-challenge arm checks key binding (:2204-2239) |
+| Tampering | Absorb history diverges between paired runs | Mitigated | Checkpoint equality against the opened seal, and the host frames every seal (src/host.rs:1850-1856, :1914-1927, :1942-1958) |
+| Repudiation | One-time state double-charges or commits phantom consumption | Mitigated | Consumed-count rules, and the probe guard isolates before merge (src/host.rs:822-832, :1505-1548, provenance-log/src/proposal.rs:558-587) |
+| Information disclosure | Squeeze or challenge spoofing | Mitigated | `check_sig` requires 32 bytes equal to the namespace squeeze, and label and length must match (src/host.rs:1449-1467, :1762-1778) |
+| Denial of service | Unbounded absorb or squeeze | Mitigated | Every resolved value caps at 1 MiB (src/host.rs:1745-1755) with bounded exemptions (src/program.rs:88-97), and the sponge primitive stays uncapped by design |
+| Elevation of privilege | A forged record enters the checks | Mitigated | The record guard precedes every check and consumes nothing (src/host.rs:1428-1436, src/freshness.rs:35-45) |
+
+Residual: stateful codecs reject as unguarded through `check_sig` (src/host.rs:1465, src/verifier.rs:543-545), so they fail closed. CN3 carries the declared-slot seam.
+
+### B12 Feature-configuration boundary
+
+Claimed properties:
+
+- Build features switch digests and coercions consistently (`unsafe_code` denied).
+- Caps and predicates follow the build.
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | — | Not applicable | Features carry no identity semantics |
+| Tampering | Compat predicate drift (prior C10) | Open, narrowed (CN11) | `is_signature_codec` ORs the compat list without a gate (src/signature.rs:124-128), while the pipeline purpose consult gates it (src/verifier.rs:244-246) and pairing re-validates |
+| Repudiation | — | Not applicable | Features carry no logging or state behavior |
+| Information disclosure | Cross-build pin or digest confusion | Mitigated | fips switches exactly the pin and suite digest codecs and rejects across builds, and the declaration digest stays deliberately fixed (multi-transcript/src/descriptor.rs:15-29, src/declaration.rs:409-413) |
+| Denial of service | Cap unification drift | Mitigated | The engine gate cap stays below the wire-decode cap with documented headroom (multi-mpcith/src/shape.rs:13, src/mpcith.rs:73-80) |
+| Elevation of privilege | The engine feature is absent and an open path remains | Mitigated | No-engine rejects closed in dispatch and derivation (src/host.rs:2281-2282, src/program.rs:686-691) |
+
+Residual: the prior cap-coverage note stands for declaration and shape caps (CN16). No new unification gaps beyond CN11.
+
+### B13 Supply-chain boundary
+
+Claimed properties:
+
+- The lockfile is tracked and pinned, and KAT anchors are committed constants (src/signature.rs:80-100, multi-mpcith/src/params.rs:19-22).
+- CI is reproducible, and the advisory posture is declared.
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | A vulnerable dependency rides the runtime graph | Open (CN12) | The lock pins the graph but carries `crypto-bigint` 0.5.5 (RUSTSEC-2026-0387), `sad-rsa` 0.2.3 (RUSTSEC-2026-0583), and `heapless` 0.9.3 (nine unsound advisories) through `multi-key` and `multi-sig` 3.0, and the manifest carries no `[advisories]` enforcement |
+| Tampering | CI actions drift | Open (CN12) | `actions/checkout@v4` is tag-only, and the toolchain action floats `@stable` on three build jobs (.github/workflows/rust.yml:19-22, :41-44, :85-87, :118-121) |
+| Repudiation | — | Not applicable | The layer carries no logging surface |
+| Information disclosure | KAT or constant drift | Mitigated | Curve orders and half-orders are pinned constants, and engine pin tests encode reference peaks (src/signature.rs:80-100, multi-mpcith/src/params.rs:19-22) |
+| Denial of service | Claim-surface explosion | Mitigated | Examples and benches compile only under their features and carry no runtime weight |
+| Elevation of privilege | — | Not applicable | Build configuration cannot elevate a runtime identity |
+
+Residual: every vulnerable crate enters through the upstream `multi-key`/`multi-sig` stack, and no workspace path exercises the named weaknesses directly, so the lockfile alone is not a policy (CN12).
+
+### B14 Use-case integration boundary
+
+Claimed properties:
+
+- Two-stage pairing authorizes, governing locks succeed in order, and consumption commits only after replay succeeds (provenance-log/src/container.rs:511-588, provenance-log/src/log.rs:788-805).
+- Freshness composes from the host-owned record, and the VLAD signs verifier containers only (multi-vlad/src/vlad.rs:82-100).
+
+| Class | Scenario | Disposition | Evidence |
+|---|---|---|---|
+| Spoofing | An entry bypasses authorization | Mitigated | Pairing rejects non-`SignedChallenge` locks, requires role and family forms, validates statements, and re-checks a canonical signature when the lock program carries no family check (provenance-log/src/container.rs:511-588, provenance-log/src/log.rs:749, :774-777) |
+| Tampering | Freshness composition drifts on `update_content` semantics | Open as a doc bug (CN13) | The specification and the log compose the ops region only, while the multi-proof doc comment names ops, locks, and unlock (provenance-specifications/provenance-logs.md:391-397, provenance-log/src/proposal.rs:113-131, src/freshness.rs:35-41) |
+| Repudiation | One-time state reuses or commits phantom consumption | Mitigated | Probe-guard verify-then-merge with committed-record reuse rejection, and consumption commits only after full replay succeeds (provenance-log/src/proposal.rs:578-587, provenance-log/src/log.rs:788-805) |
+| Information disclosure | A caller supplies `update_content` or `log_vlad` | Mitigated | The host derives both from the composed pending entry, and a caller-supplied record with differing values rejects through the record guard (src/freshness.rs:35-45, provenance-log/src/log.rs:582-583) |
+| Denial of service | Replay or fork work amplifies | Mitigated | Replay runs under the caps, and append replays a candidate clone before commit (provenance-log/src/log.rs:730-734, :787-800) |
+| Elevation of privilege | A VLAD genesis spoof | Mitigated | `check_container_form` fails closed on the three prefix varuints before signing state, and stateful VLAD keys return the advanced state (multi-vlad/src/vlad.rs:82-100, :355-376) |
+
+Residual: lock programs ride entry content only for later entries, and the first authorization gates under the site's `first_lock`, consistent with the governing-run residual (CN4).
+
+### Consolidated candidate themes
+
+| Id | Boundary | Theme |
+|----|----------|-------|
+| CN1 | B1, B2 | Unbounded `comment` and `algorithm-name` values ride the canonical absorb up to the 16 MiB caps. Availability theme. |
+| CN2 | B2 | Verifier-role containers escape the per-suite proof cap. Availability theme. |
+| CN3 | B6, B11 | Stateful codecs are unusable on the declared-slot surface. Fail-closed capability seam. |
+| CN4 | B7, B9, B14 | The governing run trusts its own trace and composition-provenance programs without a pin. Documented residual. |
+| CN5 | B7, B8 | The engine statement-digest coupling rests on the suite layer. |
+| CN6 | B2, B10 | A policy-pinned program may derive its challenge over a non-canonical absorb set. Config-integrity residual. |
+| CN7 | B3 | secp256k1 carries no verifier-side low-s bound. `compat` builds only. |
+| CN8 | B1 | The string form pre-parses through the permissive multibase layer. Minor. |
+| CN9 | B4 | The path check compares carried attributes only. Documented design gap. |
+| CN10 | B8, B11 | The engine-family run path anchors the circuit to the run datum with no external pin. Potential bypass through a deployed engine-family program. |
+| CN11 | B12 | The compat list reaches the family predicate without a build gate. Prior C10, narrowed. |
+| CN12 | B13 | Vulnerable transitive dependencies, no advisory enforcement, and unpinned CI actions. |
+| CN13 | B14, B4 | The multi-proof `update_content` doc comment contradicts the specification and the log code. Doc bug with an interop hazard. |
+| CN14 | B8 | The engine `state_positions` accepts unbacked proof framing by design, and the documented after-verification consumption ordering has no in-repo wiring. Integration duty. |
+| CN15 | B8 | The blake3 part stream carries no length separators. Hardening. |
+| CN16 | B10, B8 | The container and member audits re-check the runtime enforcement of every declaration and shape cap. Carried prior item. |
+
+Hypothesis resolution: H-N1 confirmed (CN1), H-N2 refuted, H-N3 confirmed as documented (CN9), H-N4 refuted on the network path with a config residual (CN6), H-N5 refuted, H-N6 mitigated with a caveat (CN5), H-N7 confirmed as a composition design fact (CN4), H-N8 confirmed present and mitigated in practice (CN15), H-N9 confirmed as designed (CN14), H-N10 refuted at the run layer, H-N11 confirmed as a doc bug (CN13), H-N12 refuted, H-N13 refuted by design with the documented residual (CN4), H-N14 refuted, H-N15 mitigated except CN11. The owning code audits re-verify each one at depth.
 
 ## 5. Prior-Audit Dispositions
 
@@ -97,7 +383,7 @@ The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`
 |----|---------|------------------|------------------------|-------------------------|
 | C1 | Medium | Human-readable serde decode ran without the count and size caps | No `src/serde` module, no serde dependency, and no serde feature in the root manifest | Superseded |
 | C2 | Medium | `Multiproof::try_from` discarded trailing bytes | The strict `TryFrom` rejects a nonzero remainder (`src/multiproof.rs:340-346`) and tests pin it (`tests/multiproof.rs:190`) | Resolved |
-| C3 | Low | Rejected in archive: `MAX_DECODED_SIZE` accounting excludes the header | `start_len` covers the whole input (`src/multiproof.rs:353-354`), so the archived refutation holds on the live wire surface | Rejected (archived) |
+| C3 | Low | Rejected in archive: `MAX_DECODED_SIZE` accounting excludes the header | `start_len` covers the whole input under the comment "Track total consumed bytes to enforce MAX_DECODED_SIZE" (`src/multiproof.rs:353-354`), so the archived refutation stands on the live wire surface | Rejected (archived), confirmed |
 | C4 | Low | Docs described a `[patch.crates-io]` pin the manifest lacks | No `[patch]` section in any manifest, and SECURITY.md states the root manifest carries none | Resolved |
 | C5 | Medium | Cargo.lock files were untracked | `Cargo.lock` is tracked at commit `7f68a48` | Resolved |
 | C6 | Medium | `SignStateGuard` is process-local, so cross-session leaf reuse is invisible | SECURITY.md (`:412-437`) documents the residual and the shared-log-state duty, and `export`/`import` move guard state across processes | Still present (documented residual) |
@@ -108,10 +394,10 @@ The prior audit (`multi-proof-plans/security-audit.md`, audited commit `e13762c`
 | C11 | Low | Two policy predicates lacked production call sites | Production calls `SuiteRoles::allows` (`src/role.rs:538`). `is_kem_pop_codec` (`src/allowlist.rs:120`) has no production call site | Needs analysis |
 | C12 | Low | Guest relay trusted host verdicts and carried test-only caps | Commit `32fc39e` removed the wasm surface, and `components/` holds untracked build debris only | Resolved |
 | C13 | Medium | Live transcript derived `Clone` with no seal transition | The live `Multisponge` is not `Clone`, `seal` consumes it, and only the sealed state clones (`multi-sponge/src/lib.rs:249-288`) | Resolved |
-| C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data, so the archived refutation holds | Rejected (archived) |
-| C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the refutation is unchanged | Rejected (archived) |
+| C14 | Low | Rejected in archive: non-constant-time comparison over freshness inputs | The compared operands are public evidence data and host-owned record values only (`src/freshness.rs:130-168`, `:194-204`), so the archived refutation stands | Rejected (archived), confirmed |
+| C15 | Low | Rejected in archive: the `multi-key` floor could resolve lower | The floor stays `multi-key = "3.0"` and the lockfile pins `multi-key v3.0.0` (Cargo.lock:1454-1458), so the refutation stands | Rejected (archived), confirmed |
 
-Provisional verdicts: Resolved 9, Superseded 1, Still present 1, Rejected (archived) 3, Needs analysis 1. Every verdict is provisional until its analysis confirms it.
+Provisional verdicts: Resolved 9, Superseded 1, Still present 1, Rejected (archived) 3, Needs analysis 1. The three archived rejections (C3, C14, C15) are re-verified against the live surface and stand. Every remaining verdict is provisional until its analysis confirms it.
 
 ## 6. Findings
 
@@ -139,7 +425,17 @@ Findings carry five bands. Each band lists its findings in priority order.
 
 ## 7. Rejected Hypotheses
 
-(Pending. Refuted candidates land here with their reasons.)
+The design review refuted these candidate hypotheses in section 4. Each row states the hypothesis and the reason, in the form of the prior audit's section 4.5. The owning code audits re-verify each refutation before the findings freeze.
+
+| Id | Hypothesis | Reason |
+|----|------------|--------|
+| H-N2 | The guard-import key-count varuint amplifies allocation (`src/verifier.rs:716`) | Import pre-allocates nothing, every entry consumes at least 2 bytes, and truncation, duplicate keys or positions, and trailing bytes reject (`src/verifier.rs:712-740`) |
+| H-N4 | A policy-pinned program derives its challenge over a non-canonical absorb set (`policy_run_challenge`, `src/verifier.rs:290-341`) | The run rejects check instructions, gates the squeeze on `sign-message` and 32 bytes, and pins the program by digest (`src/verifier.rs:260`, `:295-341`, `multi-transcript/src/descriptor.rs:19-29`), so the network attacker cannot force the divergence. The config-substitution residual stays open as CN6 |
+| H-N5 | The structurally-null container exemption reaches a verdict without validation (`src/multiproof.rs:286-302`) | The exemption skips `validate_statement` at decode only (`src/multiproof.rs:424-428`), and every consumer re-gates (`src/verifier.rs:244`, `:436`, `src/host.rs:1536`) |
+| H-N10 | The sponge absorbs an unbounded value history (`multi-sponge/src/lib.rs:189-194`) | The run layer caps every resolved value at 1 MiB with bounded exemptions (`src/host.rs:1745-1755`, `src/program.rs:88-97`), and the primitive carries no cap by documented design |
+| H-N12 | `ladder::select_winner` is a generally exported attack surface (`src/lib.rs:385`) | The rungs compare site-derived evidence facts only and terminate deterministically with reuse rejection first (`src/ladder.rs:93-150`), and no sibling integration calls it |
+| H-N13 | A raw host caller bypasses the statement gate outside the log's composition (`container.rs:526-533` compensates) | The host-owned record values derive from the entry and the record guard precedes every check (`src/freshness.rs:35-45`, `src/host.rs:1428-1436`), so the residual is the documented governing-run note (`SECURITY.md:294-322`), tracked as CN4, not a bypass |
+| H-N14 | A stateful codec verifies through run-context `check-sig` with no guard (`src/host.rs:1449-1466`) | `check_sig` passes no guard and the family rule rejects stateful codecs without one before crypto work (`src/host.rs:1465`, `src/verifier.rs:543-545`), so the path fails closed |
 
 ## 8. Residual Risk Register
 
@@ -147,8 +443,8 @@ Findings carry five bands. Each band lists its findings in priority order.
 |----------|--------|
 | Shared-log-state deferral for the process-local `SignStateGuard` | (Pending audit) |
 | Completion-plan item P-2: record binding to committed log data | (Pending audit) |
-| Governing-run statement-gate residual for raw host callers | (Pending audit) |
-| Host responsibility list for composed records and run inputs | (Pending audit) |
+| Governing-run statement-gate residual for raw host callers | Documented (`SECURITY.md:294-322`), tracked as CN4, graded by the host-executor audit |
+| Host responsibility list for composed records and run inputs | Design review confirms the record guard and composition derive at `src/freshness.rs:35-45` and `src/host.rs:1428-1436`. Full grading by the host-executor audit |
 
 ## 9. Recommendations
 

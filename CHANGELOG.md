@@ -5,23 +5,104 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-11-26
+
+The program-container release of the statement protocol. The evidence
+container rebuilds into the version-64 layout: the header carries the
+role, the family, and the purpose, the proof material rides the framed
+family payload, and the verifier program the executor runs is a pinned,
+digest-checked program container selected by key-path policy. The
+challenge derivation moves with it: `PROTOCOL_VERSION` is 2 and the
+freshness domain is `wacc-pop-freshness-v3`, so committed known-answer
+constants regenerate. The member crates release with the root: the
+absorb-challenge sponge member renamed to `multi-sponge` 0.3.0, the
+`multi-transcript` name moved to a new 0.1.0 program-container crate, and
+`multi-mpcith` 0.3.0 joins the 2.0 codec graph.
 
 ### Changed
 
-- **Breaking**: the `multi-transcript` member crate renamed to `multi-sponge`
-  (version 0.3.0 continues the 0.2.0 lineage). The types `Multitranscript`,
+#### multi-proof
+
+- **Breaking — the container layout.** The evidence container is the
+  sigil `0xd04001` followed by the header version tag
+  `CONTAINER_VERSION` (`64`), the `Role`/`Family`/`Purpose` header
+  varuints, the comment field, the ordered attribute table, and the
+  framed family payload. The container version is the internal layout
+  tag that separates this form from the 0.3.0 byte form: a container
+  whose version field carries another value rejects at decode with
+  [`MultiproofError::UnknownContainerVersion`]. The proof material moves
+  into the framed family payload, and the retired `proof-data` (0x00)
+  and `proof-role` (0x01) attribute codes are undefined: a statement that
+  carries either rejects at decode. The retired script container sigils
+  `0xd04000` and `0xd04002` report `RemovedSigil(u64)` like the retired
+  statement and relay sigils.
+- **Breaking — program containers and the executor run surface.** A
+  verifier program is a `multi_transcript::ProgramDescriptor` — a
+  program and its `program_digest` pin — and the policy consult selects
+  it by key-path prefix through `PrefixPolicy` and `ProgramPolicy`. The
+  run surface is
+  `verify(policy, evidence, context)`: the policy resolves the pinned
+  verifier program for the event's key path, the pin check compares the
+  descriptor's digest before execution, and the program run derives the
+  `sign-message` challenge over the evidence sponge; a consult that
+  selects nothing derives the challenge through the canonical default
+  program. Prover programs come from `derive` over the verifier
+  multiproof, and both stages of a paired run ride the executor's
+  seal/open handoff.
+- **Breaking — the wasm script container surface is removed.** The
+  prover and verifier script containers, the canonical script components
+  and their pinned constants, the `component` module, and the wasmtime
+  test harness are gone; evidence containers reject the retired script
+  container sigils with `RemovedSigil(u64)`.
+- **Breaking — the link attributes.** The position attributes `0x0d`,
+  `0x0e`, and `0x0f` rename to `prev-link`, `lipmaa-link`, and
+  `genesis-link`, and their values are the canonical multihash encodings
+  of the links — no CID object rides the wire. The null link is the
+  default multihash encoding (the two-octet identity form of
+  `Multihash::default()`, re-exported as `role::null_link`), which
+  replaces the `Codec::Identity` null of the 0.3.0 attribute table. The
+  builder setters rename to `with_prev_link`, `with_lipmaa_link`, and
+  `with_genesis_link`, and the `PositionContext` fields carry
+  `Multihash` values. The link attributes bind the derivation the
+  freshness check runs.
+- **Breaking — the serde CBOR bridge is removed.** The `serde` feature,
+  the `src/serde` module, and the ciborium dev-dependency left the
+  crate; the container is a wire object only, and callers encode it
+  through the multiformats codecs. Stored statements and evidence built
+  with the 0.3.0 wire forms stop decoding (see the container-layout
+  break above).
+- **Breaking — the sponge member renamed with the absorbed label.** The
+  `multi-transcript` member crate renamed to `multi-sponge` (version
+  0.3.0 continues the 0.2.0 lineage). The types `Multitranscript`,
   `SealedMultitranscript`, and `TranscriptMode` renamed to `Multisponge`,
-  `SealedMultisponge`, and `SpongeMode`, and the identifiers named after them
-  followed (`SpongeMode` attribute id, `SpongeModeMismatch` error variant);
-  wire ids are unchanged.
-- **Breaking**: the wasm script container surface is removed. The prover
-  and verifier script containers, the canonical script components and
-  their pinned constants, the `component` module, and the wasmtime test
-  harness are gone; verifier programs are pinned and selected by program
-  digest through `PrefixPolicy` and `ProgramPolicy` over
-  `multi_transcript::ProgramDescriptor`, and evidence containers continue
-  to reject the retired script container sigils with `RemovedSigil(u64)`.
+  `SealedMultisponge`, and `SpongeMode`, and the identifiers named after
+  them followed (`SpongeMode` attribute id, `SpongeModeMismatch` error
+  variant); wire ids are unchanged. The statement transcript absorbs the
+  active mode under the label `b"sponge-mode"`, which replaces the
+  `b"transcript-mode"` label of the 0.3.0 absorb sequence.
+- **Breaking — the challenge derivation changes.** `PROTOCOL_VERSION`
+  moves from 1 to 2 to mark the new challenge derivation, and the
+  freshness domain becomes `b"wacc-pop-freshness-v3"`; the position
+  inputs hash their canonical multihash encodings, and the
+  `wacc-pop-freshness-v1` and `v2` domains derive no digest in this
+  release. Challenge bytes change; every statement re-proved under the
+  new protocol produces and verifies only in this release's shapes.
+  Stored logs, stored evidence, and VLADs built with the old forms stop
+  loading; the crates are pre-release, and no compatibility path exists.
+
+### Known-answer vector notes
+
+The release renews the committed known-answer constants whose input
+bytes change: the transcript KAT (the absorbed labels and the program
+steps of the new pipeline), the freshness KAT (`PROTOCOL_VERSION` 2 and
+the `wacc-pop-freshness-v3` domain over multihash links), the
+scheme-suite KAT, and the signature and XEdDSA vectors (the attribute
+rename). The `multi-sponge` member carries its own committed
+transcript-KAT suite from the rename, and the `multi-mpcith` engine KAT
+keeps its constants: the engine continues to take caller-supplied
+binding inputs. The renewal runs through the committed regeneration
+procedure (`MULTIPROOF_KAT_REGEN=1`), heals to the HEAD bytes, and the
+no-drift check covers the default and `fips` modes.
 
 ### CI
 
@@ -651,6 +732,7 @@ and `multi-mpcith`.
   suites is registered but fail-closed (`GatePending`) in this release.
   See `SECURITY.md` and the gate report.
 
+[0.4.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.4.0
 [0.3.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.1.0

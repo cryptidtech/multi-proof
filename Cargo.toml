@@ -1,6 +1,6 @@
 [package]
 name = "multi-proof"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -37,7 +37,7 @@ multi-base = { version = "1.1", default-features = false }
 multi-codec = "2.0"
 multi-hash = { version = "4.0", default-features = false }
 multi-key = "3.0"
-multi-mpcith = { path = "multi-mpcith", version = "0.2", optional = true }
+multi-mpcith = { path = "multi-mpcith", version = "0.3", optional = true }
 multi-sig = "3.0"
 multi-sponge = { path = "multi-sponge", version = "0.3" }
 multi-transcript = { path = "multi-transcript", version = "0.1" }

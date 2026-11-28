@@ -3,8 +3,9 @@
 //! Wire roundtrip and rejection matrix of the program container.
 
 use multi_transcript::{
-    Instruction, MAX_CHALLENGE_LEN, MAX_ID_LEN, MAX_INSTRUCTIONS, MAX_LABEL_LEN, MAX_VALUE_LEN,
-    PROVER_PROGRAM_SIGIL, Program, ProgramRole, VERIFIER_PROGRAM_SIGIL, check_value_len,
+    Instruction, MAX_CHALLENGE_LEN, MAX_ID_LEN, MAX_INSTRUCTIONS, MAX_LABEL_LEN, MAX_PUBLIC_INPUTS,
+    MAX_VALUE_LEN, PROVER_PROGRAM_SIGIL, Program, ProgramRole, VERIFIER_PROGRAM_SIGIL,
+    check_value_len, public_input_id,
 };
 
 /// a minimal unsigned-varint encoding for hand-crafted wire bytes
@@ -36,11 +37,31 @@ fn wire_instruction(tag: u64, args: &[u8]) -> Vec<u8> {
     out
 }
 
-/// a verifier program carrying every verifier-side instruction
+/// the public-input block of the full verifier fixture: the three
+/// context values and one key-material value
+fn full_public_inputs() -> Vec<Vec<u8>> {
+    vec![
+        b"cryptid".to_vec(),
+        b"2".to_vec(),
+        b"0".to_vec(),
+        b"key-material".to_vec(),
+    ]
+}
+
+/// a verifier program carrying every verifier-side instruction, zoo
+/// instructions included, over the public-input form of the three
+/// context values
 fn full_verifier_instructions() -> Vec<Instruction> {
     vec![
-        Instruction::Open {
-            seal_id: b"seal".to_vec(),
+        Instruction::Open,
+        Instruction::Absorb {
+            data_id: public_input_id(0),
+        },
+        Instruction::Absorb {
+            data_id: public_input_id(1),
+        },
+        Instruction::Absorb {
+            data_id: public_input_id(2),
         },
         Instruction::Absorb {
             data_id: b"statement".to_vec(),
@@ -63,25 +84,42 @@ fn full_verifier_instructions() -> Vec<Instruction> {
         Instruction::CheckFreshness,
         Instruction::CheckPath,
         Instruction::CheckKey,
+        Instruction::PushData {
+            path: b"/entry/subject".to_vec(),
+        },
+        Instruction::PushProof {
+            path: b"/proofs/entry".to_vec(),
+            expected_type: b"multisig".to_vec(),
+        },
+        Instruction::PushVladSignature,
+        Instruction::CheckCombinedSignature {
+            key_id: public_input_id(3),
+        },
+        Instruction::CheckDetachedSignature {
+            key_id: public_input_id(3),
+        },
+        Instruction::And {
+            first: 15,
+            second: 16,
+        },
     ]
 }
 
-/// a prover program carrying every prover-side instruction plus `absorb`
+/// a push-only prover program
 fn full_prover_instructions() -> Vec<Instruction> {
-    vec![
-        Instruction::Absorb {
-            data_id: b"statement".to_vec(),
-        },
-        Instruction::Push {
-            data_id: b"value".to_vec(),
-        },
-        Instruction::Seal,
-    ]
+    vec![Instruction::Push {
+        data_id: b"value".to_vec(),
+    }]
 }
 
 #[test]
 fn verifier_program_roundtrips() {
-    let program = Program::new(ProgramRole::Verifier, full_verifier_instructions()).expect("valid");
+    let program = Program::new_with_public_inputs(
+        ProgramRole::Verifier,
+        full_verifier_instructions(),
+        full_public_inputs(),
+    )
+    .expect("valid");
     let bytes = program.encode();
     assert_eq!(Program::decode(&bytes).expect("roundtrip"), program);
     assert_eq!(Program::decode(&bytes).expect("roundtrip").encode(), bytes);
@@ -95,34 +133,66 @@ fn prover_program_roundtrips() {
 }
 
 #[test]
-fn empty_program_roundtrips() {
-    let program = Program::new(ProgramRole::Verifier, Vec::new()).expect("valid");
+fn empty_program_side_rules() {
+    let program =
+        Program::new(ProgramRole::Prover, Vec::new()).expect("a prover program with no pushes yet");
     let bytes = program.encode();
     assert_eq!(Program::decode(&bytes).expect("roundtrip"), program);
+    let error = Program::new(ProgramRole::Verifier, Vec::new())
+        .expect_err("a verifier absorb list starts with the three context values");
+    assert_eq!(error.kind(), "AbsorbPrefixMismatch");
 }
 
 #[test]
 fn canonical_wire_prefixes() {
     // the verifier sigil is the four octets `91 80 c1 06`, the verifier
-    // role encodes `0x00`, and one argument-less instruction is tag,
-    // length: the canonical default program's shape
-    let program =
-        Program::new(ProgramRole::Verifier, vec![Instruction::CheckFreshness]).expect("valid");
+    // role encodes `0x00`: sigil, role, count, and three absorbed
+    // context-value ids as the prefix rule's structural minimum
+    let program = full_context_only_verifier().expect("valid");
     assert_eq!(
         program.encode(),
-        vec![0x91, 0x80, 0xc1, 0x06, 0x00, 0x01, 0x04, 0x00]
+        vec![
+            0x91, 0x80, 0xc1, 0x06, 0x00, 0x03, 0x00, 0x02, 0x01, 0x61, 0x00, 0x02, 0x01, 0x62,
+            0x00, 0x02, 0x01, 0x63,
+        ]
     );
-    // the prover sigil is the four octets `90 80 c1 06` with role `0x01`
-    let program = Program::new(ProgramRole::Prover, vec![Instruction::Seal]).expect("valid");
+    // the prover sigil is the four octets `90 80 c1 06` with role `0x01`:
+    // sigil, role, count, one push of the data id `value`
+    let program = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
     assert_eq!(
         program.encode(),
-        vec![0x90, 0x80, 0xc1, 0x06, 0x01, 0x01, 0x02, 0x00]
+        vec![
+            0x90, 0x80, 0xc1, 0x06, 0x01, 0x01, 0x0a, 0x06, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65,
+        ]
     );
+}
+
+/// a three-absorb verifier program over the opaque ids `a`, `b`, `c`
+fn full_context_only_verifier() -> Result<Program, multi_transcript::Error> {
+    Program::new(
+        ProgramRole::Verifier,
+        vec![
+            Instruction::Absorb {
+                data_id: b"a".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"b".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"c".to_vec(),
+            },
+        ],
+    )
 }
 
 #[test]
 fn program_digest_follows_the_wire() {
-    let program = Program::new(ProgramRole::Verifier, full_verifier_instructions()).expect("valid");
+    let program = Program::new_with_public_inputs(
+        ProgramRole::Verifier,
+        full_verifier_instructions(),
+        full_public_inputs(),
+    )
+    .expect("valid");
     assert_eq!(program.digest().len(), 32);
     let other = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
     assert_ne!(program.digest(), other.digest());
@@ -208,7 +278,7 @@ fn truncation_rejects() {
 
 #[test]
 fn trailing_octets_reject() {
-    let program = Program::new(ProgramRole::Prover, vec![Instruction::Seal]).expect("valid");
+    let program = Program::new(ProgramRole::Prover, full_prover_instructions()).expect("valid");
     let mut bytes = program.encode();
     bytes.push(0x00);
     let error = Program::decode(&bytes).expect_err("trailing octets reject");
@@ -216,8 +286,8 @@ fn trailing_octets_reject() {
 }
 
 #[test]
-fn unknown_tags_reject() {
-    for tag in [11u64, 255, 9_876] {
+fn unknown_and_removed_tags_reject() {
+    for tag in [2u64, 17, 255, 9_876] {
         let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
         bytes.extend(varuint(0));
         bytes.extend(varuint(1));
@@ -230,15 +300,14 @@ fn unknown_tags_reject() {
     let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
     bytes.extend(varuint(0));
     bytes.extend(varuint(1));
-    bytes.extend(varuint(2)); // seal, on the wrong side
-    bytes.push(0x00);
+    bytes.extend(wire_instruction(10, &varbytes(b"value"))); // push, on the verifier side
     let error = Program::decode(&bytes).expect_err("a wrong-side tag rejects");
     assert_eq!(error.kind(), "SideMismatch");
 }
 
 #[test]
 fn side_rules_reject_cross_side_instructions() {
-    // a verifier program must not carry seal or push
+    // a verifier program must not carry push
     let error = Program::new(
         ProgramRole::Verifier,
         vec![Instruction::Push {
@@ -248,8 +317,11 @@ fn side_rules_reject_cross_side_instructions() {
     .expect_err("push is prover-side");
     assert_eq!(error.kind(), "SideMismatch");
 
-    // a prover program must not carry challenge or any check
+    // a prover program must not carry challenge, absorb, or any check
     for instruction in [
+        Instruction::Absorb {
+            data_id: b"statement".to_vec(),
+        },
         Instruction::Challenge {
             label: b"sign-message".to_vec(),
             out_len: 32,
@@ -279,12 +351,24 @@ fn side_rules_reject_cross_side_instructions() {
     let error = Program::decode(&bytes).expect_err("a verifier instruction on the prover side");
     assert_eq!(error.kind(), "SideMismatch");
 
-    // `absorb` is the one instruction both sides carry
-    let both = Instruction::Absorb {
-        data_id: b"statement".to_vec(),
+    // `absorb` is verifier only: the producer builder traces the absorb
+    // list instead
+    let absorb = Instruction::Absorb {
+        data_id: b"protocol".to_vec(),
     };
-    Program::new(ProgramRole::Verifier, vec![both.clone()]).expect("absorb on the verifier side");
-    Program::new(ProgramRole::Prover, vec![both]).expect("absorb on the prover side");
+    Program::new(
+        ProgramRole::Verifier,
+        vec![
+            absorb,
+            Instruction::Absorb {
+                data_id: b"version".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"sponge-mode".to_vec(),
+            },
+        ],
+    )
+    .expect("absorb on the verifier side");
 }
 
 #[test]
@@ -306,8 +390,13 @@ fn identifier_caps_reject() {
             }],
         )
         .expect_err("over the cap"),
-        verifier_side(Instruction::Open {
-            seal_id: over.clone(),
+        // the zoo paths and key ids cap as data ids
+        verifier_side(Instruction::PushData { path: over.clone() }),
+        verifier_side(Instruction::CheckCombinedSignature {
+            key_id: over.clone(),
+        }),
+        verifier_side(Instruction::CheckDetachedSignature {
+            key_id: over.clone(),
         }),
         verifier_side(Instruction::CheckEvidence {
             slot_id: over.clone(),
@@ -325,7 +414,15 @@ fn identifier_caps_reject() {
     }
     Program::new(
         ProgramRole::Verifier,
-        vec![Instruction::Absorb { data_id: under }],
+        vec![
+            Instruction::Absorb { data_id: under },
+            Instruction::Absorb {
+                data_id: b"version".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"sponge-mode".to_vec(),
+            },
+        ],
     )
     .expect("the cap itself fits");
 }
@@ -351,23 +448,32 @@ fn label_caps_reject() {
 
 #[test]
 fn squeeze_cap_rejects() {
-    let error = Program::new(
-        ProgramRole::Verifier,
-        vec![Instruction::Challenge {
-            label: b"sign-message".to_vec(),
-            out_len: MAX_CHALLENGE_LEN + 1,
-        }],
-    )
-    .expect_err("an over-cap squeeze rejects");
+    let context = || {
+        vec![
+            Instruction::Absorb {
+                data_id: b"protocol".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"version".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"sponge-mode".to_vec(),
+            },
+        ]
+    };
+    let mut over = context();
+    over.push(Instruction::Challenge {
+        label: b"sign-message".to_vec(),
+        out_len: MAX_CHALLENGE_LEN + 1,
+    });
+    let error = Program::new(ProgramRole::Verifier, over).expect_err("an over-cap squeeze rejects");
     assert_eq!(error.kind(), "ChallengeTooLarge");
-    Program::new(
-        ProgramRole::Verifier,
-        vec![Instruction::Challenge {
-            label: b"sign-message".to_vec(),
-            out_len: MAX_CHALLENGE_LEN,
-        }],
-    )
-    .expect("the cap itself fits");
+    let mut under = context();
+    under.push(Instruction::Challenge {
+        label: b"sign-message".to_vec(),
+        out_len: MAX_CHALLENGE_LEN,
+    });
+    Program::new(ProgramRole::Verifier, under).expect("the cap itself fits");
 }
 
 #[test]
@@ -382,7 +488,8 @@ fn malformed_argument_framing_rejects() {
     let error = Program::decode(&bytes).expect_err("extra argument octets reject");
     assert_eq!(error.kind(), "MalformedArguments");
 
-    // an argument-less instruction with a non-empty blob    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    // an argument-less instruction with a non-empty blob
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
     bytes.extend(varuint(0));
     bytes.extend(varuint(1));
     bytes.extend(wire_instruction(4, &[0x00]));
@@ -514,7 +621,7 @@ fn decode_path_side_rules_reject() {
     // a prover program must not carry open, check-path, check-key, or
     // check-evidence on the wire
     let cases = [
-        (3u64, varbytes(b"seal")),
+        (3u64, Vec::new()),
         (5u64, Vec::new()),
         (6u64, Vec::new()),
         (8u64, varbytes(b"slot")),
@@ -541,10 +648,21 @@ fn prover_roundtrip_is_byte_exact() {
 fn cap_boundaries_accept() {
     Program::new(
         ProgramRole::Verifier,
-        vec![Instruction::Challenge {
-            label: vec![0u8; MAX_LABEL_LEN],
-            out_len: 32,
-        }],
+        vec![
+            Instruction::Absorb {
+                data_id: b"protocol".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"version".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"sponge-mode".to_vec(),
+            },
+            Instruction::Challenge {
+                label: vec![0u8; MAX_LABEL_LEN],
+                out_len: 32,
+            },
+        ],
     )
     .expect("the label cap itself fits");
 }
@@ -558,6 +676,83 @@ fn mid_container_truncation_rejects() {
     bytes.extend(wire_instruction(0, &varbytes(b"x")));
     let error = Program::decode(&bytes).expect_err("a count above the carried instructions");
     assert_eq!(error.kind(), "Truncated");
+}
+
+#[test]
+fn decode_level_validation_rules_reject() {
+    // a verifier program carries the three context absorps
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("an absorb-less verifier program rejects");
+    assert_eq!(error.kind(), "AbsorbPrefixMismatch");
+
+    // an open is the first instruction when carried, on the decode path too
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(2));
+    bytes.extend(wire_instruction(0, &varbytes(b"protocol")));
+    bytes.extend(wire_instruction(3, &[]));
+    let error = Program::decode(&bytes).expect_err("a late open rejects at decode");
+    assert_eq!(error.kind(), "OpenNotFirst");
+
+    // an and verdict whose operand is not a check rejects at decode
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(4));
+    for id in [
+        b"protocol".as_slice(),
+        b"version".as_slice(),
+        b"sponge-mode".as_slice(),
+    ] {
+        bytes.extend(wire_instruction(0, &varbytes(id)));
+    }
+    let mut args = varuint(0);
+    args.extend(varuint(1));
+    bytes.extend(wire_instruction(11, &args));
+    let error = Program::decode(&bytes).expect_err("a non-check and operand rejects at decode");
+    assert_eq!(error.kind(), "InvalidAndReference");
+
+    // a zero-value trailing block is not a well-formed public-input block
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    let error = Program::decode(&bytes).expect_err("a zero-value block rejects");
+    assert_eq!(error.kind(), "TrailingBytes");
+
+    // an overfull block count rejects at decode, before the values parse
+    let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(0));
+    bytes.extend(varuint(MAX_PUBLIC_INPUTS as u64 + 1));
+    let error = Program::decode(&bytes).expect_err("an overfull block rejects");
+    assert_eq!(error.kind(), "TooManyPublicInputs");
+}
+
+#[test]
+fn trailing_octets_after_a_block_reject() {
+    let program = Program::new_with_public_inputs(
+        ProgramRole::Verifier,
+        vec![
+            Instruction::Open,
+            Instruction::Absorb {
+                data_id: public_input_id(0),
+            },
+            Instruction::Absorb {
+                data_id: public_input_id(1),
+            },
+            Instruction::Absorb {
+                data_id: public_input_id(2),
+            },
+        ],
+        vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
+    )
+    .expect("valid");
+    let mut bytes = program.encode();
+    bytes.push(0);
+    let error = Program::decode(&bytes).expect_err("octets after the block reject");
+    assert_eq!(error.kind(), "TrailingBytes");
 }
 
 #[test]

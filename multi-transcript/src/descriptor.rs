@@ -72,12 +72,9 @@ mod tests {
     fn test_program() -> Program {
         Program::new(
             ProgramRole::Prover,
-            vec![
-                Instruction::Absorb {
-                    data_id: b"statement".to_vec(),
-                },
-                Instruction::Seal,
-            ],
+            vec![Instruction::Push {
+                data_id: b"statement".to_vec(),
+            }],
         )
         .expect("test program satisfies the caps and side rules")
     }
@@ -106,12 +103,9 @@ mod tests {
         assert_eq!(program.digest(), program_digest(&program.encode()));
         let other = Program::new(
             ProgramRole::Prover,
-            vec![
-                Instruction::Absorb {
-                    data_id: b"other".to_vec(),
-                },
-                Instruction::Seal,
-            ],
+            vec![Instruction::Push {
+                data_id: b"other".to_vec(),
+            }],
         )
         .expect("test program satisfies the caps and side rules");
         assert_ne!(program.digest(), other.digest());
@@ -132,9 +126,9 @@ mod tests {
 
 #[test]
 fn digest_known_answer_vector() {
-    // the canonical wire of the minimal verifier program
-    // `[Instruction::CheckFreshness]` — the eight octets
-    // `91 80 c1 06 00 01 04 00`
+    // the canonical wire bytes of a minimal verifier container: the
+    // verifier sigil, the role, a one-instruction count, and one
+    // argument-less tag — the eight octets `91 80 c1 06 00 01 04 00`
     let bytes = [0x91, 0x80, 0xc1, 0x06, 0x00, 0x01, 0x04, 0x00];
     #[cfg(feature = "fips")]
     {

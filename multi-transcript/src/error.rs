@@ -92,6 +92,62 @@ pub enum Error {
     /// the pin check recomputed a digest that differs from the descriptor
     #[error("program digest does not match the descriptor digest")]
     DigestMismatch,
+    /// a program carries more public-input values than the cap
+    #[error("public-input count {count} exceeds maximum {max}")]
+    TooManyPublicInputs {
+        /// count of the rejected public-input block
+        count: usize,
+        /// maximum count of the cap
+        max: usize,
+    },
+    /// a prover program carries a public-input block
+    #[error("prover programs carry no public-input block")]
+    PublicInputsOnProver,
+    /// an instruction references a public-input id and the container
+    /// carries no public-input block
+    #[error("instruction tag {tag} references a public-input id without a public-input block")]
+    PublicInputWithoutBlock {
+        /// the instruction tag that references the id
+        tag: u64,
+    },
+    /// an instruction references a public-input id at or above the value
+    /// count of the container's public-input block
+    #[error(
+        "instruction tag {tag} references public input {position} beyond the block count {count}"
+    )]
+    PublicInputOutOfRange {
+        /// the instruction tag that references the id
+        tag: u64,
+        /// the referenced zero-based position
+        position: u64,
+        /// the value count of the container's public-input block
+        count: usize,
+    },
+    /// a zoo signature check's key operand is not a public-input id
+    #[error("instruction tag {tag} key operand is not a public-input id")]
+    KeyOperandNotPublicInput {
+        /// the instruction tag whose key operand rejected
+        tag: u64,
+    },
+    /// a verifier program's absorb list does not start with the three
+    /// context values
+    #[error("verifier absorb list does not start with the three context values")]
+    AbsorbPrefixMismatch,
+    /// an `and` verdict references a step that is not a preceding check
+    #[error("and verdict reference {reference} of tag {tag} is not a preceding check")]
+    InvalidAndReference {
+        /// the and instruction's tag
+        tag: u64,
+        /// the rejected step reference
+        reference: u64,
+    },
+    /// a verifier program carries `open` and another instruction precedes
+    /// it
+    #[error("open is not the first instruction: position {position}")]
+    OpenNotFirst {
+        /// the zero-based position of the misplaced open
+        position: usize,
+    },
 }
 
 impl Error {
@@ -113,6 +169,14 @@ impl Error {
             Self::ChallengeTooLarge { .. } => "ChallengeTooLarge",
             Self::ValueTooLarge { .. } => "ValueTooLarge",
             Self::DigestMismatch => "DigestMismatch",
+            Self::TooManyPublicInputs { .. } => "TooManyPublicInputs",
+            Self::PublicInputsOnProver => "PublicInputsOnProver",
+            Self::PublicInputWithoutBlock { .. } => "PublicInputWithoutBlock",
+            Self::PublicInputOutOfRange { .. } => "PublicInputOutOfRange",
+            Self::KeyOperandNotPublicInput { .. } => "KeyOperandNotPublicInput",
+            Self::AbsorbPrefixMismatch => "AbsorbPrefixMismatch",
+            Self::InvalidAndReference { .. } => "InvalidAndReference",
+            Self::OpenNotFirst { .. } => "OpenNotFirst",
         }
     }
 

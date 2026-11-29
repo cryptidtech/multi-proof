@@ -17,12 +17,11 @@ use multi_proof::mpcith::{
 use multi_proof::statement::canonical_statement;
 use multi_proof::transcript::statement_transcript;
 use multi_proof::{
-    Builder, CONTAINER_VERSION, ChallengeSpec, Family, MPCITH_SEED_LABEL, MPCITH_SEED_LEN,
-    Multiproof, Purpose, Role, SIGIL, SITE_LOCAL_BASE, derive, mpcith_binding, mpcith_program,
+    Builder, CONTAINER_VERSION, Family, MPCITH_SEED_LABEL, Multiproof, Purpose, Role, SIGIL,
+    SITE_LOCAL_BASE, mpcith_binding, mpcith_program,
 };
 use multi_sponge::SpongeMode;
 use multi_trait::EncodeInto;
-use multi_transcript::{Instruction, Program, ProgramRole};
 use multi_util::{Varbytes, Varuint};
 
 /// the mode-selected committed constants of the transcript known-answer
@@ -309,42 +308,7 @@ fn test_the_verifier_payload_frames_the_program_and_material() {
 }
 
 #[test]
-fn test_the_family_derivation_forks_the_payload() {
-    // the site-local containers keep the bare-program payload: the
-    // derivation decodes the program and copies the family's challenge
-    // specification unchanged
-    let program = Program::new(
-        ProgramRole::Verifier,
-        vec![Instruction::Challenge {
-            label: MPCITH_SEED_LABEL.to_vec(),
-            out_len: MPCITH_SEED_LEN,
-        }],
-    )
-    .unwrap();
-    let site = Builder::new(
-        Role::Verifier,
-        Family::SiteLocal(SITE_LOCAL_BASE + 3),
-        Purpose::SiteLocal(SITE_LOCAL_BASE + 3),
-    )
-    .with_role_name("engine-run")
-    .with_algorithm_name("mpcith-rel")
-    .with_sponge_mode(SpongeMode::ACTIVE)
-    .with_payload(program.encode())
-    .try_build()
-    .unwrap();
-    let derived = derive(&site).unwrap();
-    assert_eq!(
-        derived.challenge,
-        Some(ChallengeSpec {
-            label: MPCITH_SEED_LABEL.to_vec(),
-            out_len: MPCITH_SEED_LEN,
-        })
-    );
-    // the derived prover program carries the absorb history and the seal
-    let instructions = derived.program.instructions();
-    assert_eq!(instructions.len(), 1);
-    assert!(matches!(instructions.last(), Some(Instruction::Seal)));
-
+fn test_the_built_in_family_rejects_an_unregistered_suite() {
     // the built-in family's registry rows are gate pending, so a crafted
     // verifier container decode rejects closed on the unregistered suite
     let framed = encode_verifier_payload(&mpcith_program(), &steps_fixture());

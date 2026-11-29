@@ -21,10 +21,10 @@
 //! ed25519 reference joins the signature groups under the `compat`
 //! feature.
 //!
-//! The two-stage-run group measures the paired program rounds over one
-//! run context: the derived prover program absorbs the canonical list and
-//! seals, and the paired verifier program opens the seal, re-traces the
-//! list, and squeezes the `sign-message` challenge.
+//! The paired-run group measures the paired program rounds over one run
+//! context: the prover program deposits the event's key material, and the
+//! paired verifier program opens the deposit table, re-traces the
+//! canonical list, and squeezes the `sign-message` challenge.
 //!
 //! The sponge-duplex group measures the steady-state absorb and challenge
 //! cost with one fresh `Multisponge` per iteration.
@@ -306,18 +306,17 @@ fn bench_verify_gate_canonical(c: &mut Criterion, publication: bool) {
     group.finish();
 }
 
-/// benchmark the paired program rounds of the two-stage handoff
+/// benchmark the paired program rounds of the deposit handoff
 ///
-/// The setup derives the prover program from the canonical default
-/// program — the absorb list, the copied `sign-message` challenge
-/// specification, and the seal — and builds the paired verifier program:
-/// the seal open, then the canonical absorb list and its challenge step.
-/// Each run hosts the pair over a fresh run context: the prover run
-/// absorbs the canonical list over the evidence, squeezes at the seal,
-/// and checkpoints the run state; the verifier run opens the seal,
-/// re-traces the list, and re-derives the challenge the checkpoint pairs.
-/// The ML-DSA-65 evidence keeps the stateful guard bookkeeping out, and
-/// the one measured unit is one full two-stage program run.
+/// The setup builds the prover's push program — the deposit of the
+/// event's key material under one opaque id — and the paired verifier
+/// program: the deposit-table open, then the canonical absorb list and
+/// its challenge step. Each round hosts the pair over a fresh run
+/// context: the prover run resolves and deposits the key material, and
+/// the verifier run opens the recorded table, re-traces the canonical
+/// list, and re-derives the challenge. The ML-DSA-65 evidence keeps the
+/// stateful guard bookkeeping out, and the one measured unit is one full
+/// paired program run.
 fn bench_two_stage_run(c: &mut Criterion) {
     /// the run-context namespace the paired rounds bind
     const BENCH_NAMESPACE: &str = "verify-cost";
@@ -330,11 +329,23 @@ fn bench_two_stage_run(c: &mut Criterion) {
         &update.position(),
     )
     .expect("the key-publication evidence builds");
-    let derived =
-        multi_proof::derive_prover_program(&default_program()).expect("the derivation derives");
-    let mut instructions = vec![Instruction::Open {
-        seal_id: BENCH_NAMESPACE.as_bytes().to_vec(),
-    }];
+    let mut supplied = SuppliedValues::new();
+    supplied.insert(
+        b"bench-key".to_vec(),
+        pop.proof
+            .attributes
+            .get(&multi_proof::AttrId::PublicKey)
+            .expect("the evidence pins its subject key")
+            .clone(),
+    );
+    let prover = Program::new(
+        ProgramRole::Prover,
+        vec![Instruction::Push {
+            data_id: b"bench-key".to_vec(),
+        }],
+    )
+    .expect("the prover program builds");
+    let mut instructions = vec![Instruction::Open];
     instructions.extend(default_program().instructions().iter().cloned());
     let verifier = Program::new(ProgramRole::Verifier, instructions)
         .expect("the paired verifier program builds");
@@ -353,13 +364,12 @@ fn bench_two_stage_run(c: &mut Criterion) {
             run_context
                 .run_prover_program(
                     black_box(BENCH_NAMESPACE),
-                    &derived.program,
+                    &prover,
                     Some(&pop.proof),
                     None,
-                    &SuppliedValues::new(),
-                    derived.challenge.as_ref(),
+                    &supplied,
                 )
-                .expect("the prover run seals");
+                .expect("the prover run deposits");
             run_context
                 .run_verifier_program(
                     black_box(BENCH_NAMESPACE),
@@ -367,6 +377,7 @@ fn bench_two_stage_run(c: &mut Criterion) {
                     Some(&pop.proof),
                     &update,
                     &SuppliedValues::new(),
+                    None,
                     None,
                 )
                 .expect("the verifier run pairs");

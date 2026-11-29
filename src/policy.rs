@@ -108,13 +108,21 @@ pub type PrefixPolicy = ProgramPolicy;
 mod tests {
     use super::*;
 
-    /// a pinned program descriptor over a one-step verifier program
+    /// a pinned program descriptor over a three-step verifier program
     fn program_descriptor(tag: u8) -> multi_transcript::ProgramDescriptor {
         let program = multi_transcript::Program::new(
             multi_transcript::ProgramRole::Verifier,
-            vec![multi_transcript::Instruction::Absorb {
-                data_id: b"pipeline/policy-unit".to_vec(),
-            }],
+            vec![
+                multi_transcript::Instruction::Absorb {
+                    data_id: b"pipeline/policy-unit-0".to_vec(),
+                },
+                multi_transcript::Instruction::Absorb {
+                    data_id: b"pipeline/policy-unit-1".to_vec(),
+                },
+                multi_transcript::Instruction::Absorb {
+                    data_id: b"pipeline/policy-unit-2".to_vec(),
+                },
+            ],
         )
         .unwrap();
         let mut descriptor = multi_transcript::ProgramDescriptor::new(program);

@@ -99,8 +99,8 @@
 //!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, ProverOutcome, PositionContext, PrefixPolicy,
 //!     ProgramDescriptor, ProgramPolicy, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX,
 //!     SchemeClass, ScriptContext, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE, SiteLocalInputs,
-//!     SignStateGuard, SuppliedValues, Slot, StatementKind, StatementView, TranscriptStep,
-//!     Unselected, UpdateContext, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
+//!     SignStateGuard, SuppliedValues, Slot, StatementKind, StatementView, Unselected,
+//!     UpdateContext, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
 //!     authorize_log_event, authorize_purpose, check_key, check_path, create_authorization_pop,
 //!     create_key_publication_pop, create_site_local_pop, declaration_digest, declared_public_key,
 //!     derive_freshness, is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
@@ -190,7 +190,6 @@
 //!     core::mem::size_of::<ScriptContext>(),
 //!     core::mem::size_of::<KvpValue>(),
 //!     core::mem::size_of::<KvpPairs>(),
-//!     core::mem::size_of::<TranscriptStep>(),
 //!     core::mem::size_of::<VerifyResult>(),
 //! );
 //! assert_kind(Unselected);
@@ -300,8 +299,8 @@ pub mod xeddsa;
 /// Canonical statement framings absorbed by the protocol transcript
 pub mod statement;
 
-/// The canonical default program, the XEdDSA suite variant, and the
-/// two-stage program derivation
+/// The canonical statement programs, their suite rules, and the
+/// statement challenge derivation
 pub mod program;
 
 /// The mpcith family's circuit material and engine dispatch
@@ -337,11 +336,11 @@ pub use verifier::{
     verify_declaration, verify_evidence, verify_key_publication_pop, verify_proof,
 };
 
-/// the canonical default program and the two-stage derivation surface
+/// the canonical statement programs, their suite rules, and the program
+/// digest policies they compose through
 pub use program::{
-    ChallengeSpec, DerivedRun, MPCITH_SEED_LABEL, MPCITH_SEED_LEN, MpcithBinding,
-    SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN, absorb_ids, default_program, derive,
-    derive_prover_program, is_derivation_resolved, mpcith_binding, mpcith_program, xeddsa_program,
+    MPCITH_SEED_LABEL, MPCITH_SEED_LEN, MpcithBinding, SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN,
+    absorb_ids, default_program, mpcith_binding, mpcith_program, xeddsa_program,
 };
 
 /// the proposed-update-event input surface and the binding checks every
@@ -351,11 +350,10 @@ pub use update::{UpdateContext, check_key, check_path};
 /// the key-path program policy selection surface over program digests
 pub use policy::{PrefixPolicy, ProgramDescriptor, ProgramPolicy};
 
-/// the run-context host backend: the supplied values, the recorded run
-/// outcomes, and their position updates
+/// the run-context host backend: the supplied values, the deposit-table
+/// handoff, and their position updates
 pub use host::{
-    KvpPairs, KvpValue, ProverOutcome, ScriptContext, SuppliedValues, TranscriptStep, VerifyResult,
-    update_position,
+    KvpPairs, KvpValue, ProverOutcome, ScriptContext, SuppliedValues, VerifyResult, update_position,
 };
 
 /// The statement protocol prover entry points and the prover result

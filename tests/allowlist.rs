@@ -17,9 +17,17 @@ const DELEGATED_POP_PREFIX: &str = "ops/keys/published";
 fn stand_in_program() -> Program {
     Program::new(
         ProgramRole::Verifier,
-        vec![Instruction::Absorb {
-            data_id: b"stand-in/policy-unit".to_vec(),
-        }],
+        vec![
+            Instruction::Absorb {
+                data_id: b"stand-in/policy-unit-0".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"stand-in/policy-unit-1".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"stand-in/policy-unit-2".to_vec(),
+            },
+        ],
     )
     .unwrap()
 }

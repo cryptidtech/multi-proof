@@ -59,7 +59,7 @@ use crate::{
 };
 use multi_sponge::Multisponge;
 use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
-use multi_transcript::{Instruction, Program};
+use multi_transcript::{Instruction, Program, ProgramRole};
 use multi_util::{CodecInfo, Varbytes, Varuint};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -270,16 +270,20 @@ pub fn verify(
 /// recorded `sign-message` squeeze
 ///
 /// The run executes against one dedicated run context the executor binds:
-/// the program's absorb steps resolve over the evidence container and the
+/// a bare prover run seeds the context's empty deposit table, the
+/// executor-prepended open is the run's first instruction, and the
+/// program's absorb steps resolve over the evidence container and the
 /// update record, and its challenge steps record their squeezes. A pinned
-/// program that carries a declared-slot check instruction —
-/// `check-signature`, `check-evidence`, or `verify-family` — rejects
-/// before the run: those instructions verify proof-family material, and
-/// this run carries no governing declaration, so their verdict semantics
-/// ride the declared-slot surface alone. The run's recorded squeeze
-/// carries the challenge the family verification binds the proof payload
-/// against: the label must be the `sign-message` label and the squeeze
-/// must carry its canonical 32 octets, so a program that squeezes
+/// program that opens a deposit table of its own or that carries a
+/// proof-family check instruction — `check-signature`, `check-evidence`,
+/// `verify-family`, `check-combined-signature`, or
+/// `check-detached-signature` — rejects before the run completes: the
+/// table open belongs to the pipeline, and those instructions verify
+/// proof-family material this run carries no governing declaration, no
+/// pushed values, and no canonical container for. The run's recorded
+/// squeeze carries the challenge the family verification binds the proof
+/// payload against: the label must be the `sign-message` label and the
+/// squeeze must carry its canonical 32 octets, so a program that squeezes
 /// anything else into the pipeline's challenge slot rejects.
 ///
 /// # Errors
@@ -296,7 +300,9 @@ fn policy_run_challenge(
         match instruction {
             Instruction::CheckSignature { .. }
             | Instruction::CheckEvidence { .. }
-            | Instruction::VerifyFamily { .. } => {
+            | Instruction::VerifyFamily { .. }
+            | Instruction::CheckCombinedSignature { .. }
+            | Instruction::CheckDetachedSignature { .. } => {
                 return Err(MultiproofError::InvalidProofPayload(
                     "the policy program carries proof-family checks",
                 )
@@ -313,13 +319,34 @@ fn policy_run_challenge(
         context.update_content.clone(),
         Declaration::default(),
     );
+    // the empty deposit table: the bare prover run records the table the
+    // executor-prepended open loads
+    let seeding = Program::new(ProgramRole::Prover, Vec::new())
+        .map_err(|_| MultiproofError::InvalidProofPayload("the pipeline context cannot seed"))?;
+    run_context
+        .run_prover_program(
+            "pipeline",
+            &seeding,
+            None,
+            None,
+            &host::SuppliedValues::new(),
+        )
+        .map_err(|_| MultiproofError::InvalidProofPayload("the pipeline context cannot seed"))?;
+    // the open is the run's first instruction: the program's own steps
+    // follow it, and a program that opens its own table puts a second open
+    // behind the pipeline's and rejects
+    let mut opened_instructions = vec![Instruction::Open];
+    opened_instructions.extend(program.instructions().iter().cloned());
+    let opened = Program::new(ProgramRole::Verifier, opened_instructions)
+        .map_err(|_| MultiproofError::InvalidProofPayload("the policy program cannot open"))?;
     run_context
         .run_verifier_program(
             "pipeline",
-            program,
+            &opened,
             Some(evidence),
             context,
             &host::SuppliedValues::new(),
+            None,
             None,
         )
         .map_err(|_| MultiproofError::InvalidProofPayload("the policy program's run rejects"))?;
@@ -1603,13 +1630,12 @@ mod tests {
         )
         .unwrap();
 
-        // a pinned program that opens a seal rejects closed here: the run
-        // context carries no recorded seal, and the two-stage handoff's
-        // open belongs to the log runtime's unlock-then-lock flow
-        let mut instructions = crate::program::default_program().instructions().to_vec();
-        instructions.push(multi_transcript::Instruction::Open {
-            seal_id: b"pipeline/stage".to_vec(),
-        });
+        // a pinned program that opens a deposit table rejects closed here:
+        // the pipeline's own open is the run's first instruction, and the
+        // program's own open sits behind it, so the run rejects it as the
+        // not-first open
+        let mut instructions = vec![multi_transcript::Instruction::Open];
+        instructions.extend(crate::program::default_program().instructions().to_vec());
         let program =
             multi_transcript::Program::new(multi_transcript::ProgramRole::Verifier, instructions)
                 .unwrap();
@@ -1625,7 +1651,7 @@ mod tests {
                     "the policy program's run rejects",
                 ))
             ),
-            "the open rejects without a recorded seal: {err:?}"
+            "the pinned open sits behind the pipeline's own open: {err:?}"
         );
     }
 }

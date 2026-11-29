@@ -7,13 +7,13 @@
 //! challenge program in its family payload, and the [`Role::Prover`] side
 //! carries the proof material in its family payload. The example builds
 //! the verifier side with [`Builder`] over the pinned canonical default
-//! program, derives the prover counterpart from it, builds the matching
-//! prover container through the native prover for the same purpose —
-//! [`Purpose::LogEventAuthorization`] and
+//! program, builds the matching prover container through the native prover
+//! for the same purpose — [`Purpose::LogEventAuthorization`] and
 //! [`Purpose::KeyPublicationAuthorization`], the two wire purposes — and
-//! pairs the two sides over the run context in the two-stage handoff: the
-//! prover run absorbs and seals, the paired verifier run opens and
-//! re-derives the challenge the prover signed.
+//! pairs the two sides over the run context in the deposit handoff: the
+//! prover run resolves and deposits the values its push list names, and
+//! the paired verifier run opens the recorded deposit table, re-runs the
+//! absorb list, and re-derives the challenge the prover signed.
 //!
 //! The verifier side of each pair closes the walk as the gate's pinned
 //! program: a [`ProgramPolicy`] entry over the pair's program accepts the
@@ -24,9 +24,9 @@ use multi_hash::Multihash;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::update::UpdateContext;
 use multi_proof::{
-    Builder, Declaration, DerivedRun, Family, Multiproof, ProgramPolicy, Purpose, Role,
-    ScriptContext, SignStateGuard, SuppliedValues, create_authorization_pop,
-    create_key_publication_pop, default_program, derive, verify,
+    AttrId, Builder, Declaration, Family, Multiproof, ProgramPolicy, Purpose, Role, ScriptContext,
+    SignStateGuard, SuppliedValues, create_authorization_pop, create_key_publication_pop,
+    default_program, transcript, verify,
 };
 use multi_sponge::SpongeMode;
 use multi_transcript::{Instruction, Program, ProgramDescriptor, ProgramRole};
@@ -116,14 +116,16 @@ fn prover_side(purpose: Purpose, secret: &Multikey, update: &UpdateContext) -> M
     .proof
 }
 
-/// pair the two sides over the run context: the two-stage handoff
+/// pair the two sides over the run context: the deposit handoff
 ///
-/// The prover run of the derived program absorbs the canonical list over
-/// the prover side and seals; the paired verifier run opens the seal,
-/// re-runs the absorb list, and re-derives the challenge the prover run
-/// squeezed. One identical challenge on both sides is the pairing check.
+/// The prover run of the pair deposits the proof container's key material
+/// under one caller-carried id: the push list is the prover side's only
+/// instruction set, and the table it records is the only stage-two input.
+/// The paired verifier run opens the recorded table, re-runs the
+/// verifier-side absorb list, and re-derives the challenge the prover
+/// signed. One squeeze equal to the canonical statement challenge is the
+/// pairing check.
 fn pair_two_stage(verifier: &Multiproof, prover: &Multiproof, update: &UpdateContext) {
-    let derived = derive(verifier).expect("the derivation over the verifier side derives");
     let mut run_context = ScriptContext::new(
         BTreeMap::new(),
         BTreeMap::new(),
@@ -132,19 +134,42 @@ fn pair_two_stage(verifier: &Multiproof, prover: &Multiproof, update: &UpdateCon
         update.update_content.clone(),
         Declaration::default(),
     );
+
+    // stage one: the prover run deposits the pair's key material
+    let mut supplied = SuppliedValues::new();
+    supplied.insert(
+        b"pair-key".to_vec(),
+        prover
+            .attributes
+            .get(&AttrId::PublicKey)
+            .expect("the prover side pins its subject key")
+            .clone(),
+    );
+    let prover_program = Program::new(
+        ProgramRole::Prover,
+        vec![Instruction::Push {
+            data_id: b"pair-key".to_vec(),
+        }],
+    )
+    .expect("the prover program builds");
     let outcome = run_context
         .run_prover_program(
             "container-pairs",
-            &derived.program,
+            &prover_program,
             Some(prover),
             None,
-            &SuppliedValues::new(),
-            derived.challenge.as_ref(),
+            &supplied,
         )
-        .expect("the prover run pairs");
-    let mut instructions = vec![Instruction::Open {
-        seal_id: b"container-pairs".to_vec(),
-    }];
+        .expect("the prover run deposits");
+    assert_eq!(
+        outcome.deposits.len(),
+        1,
+        "the prover run records the pair's deposit"
+    );
+
+    // stage two: the paired verifier run opens the table and re-derives
+    // the challenge
+    let mut instructions = vec![Instruction::Open];
     instructions.extend(
         verifier_payload_program(verifier)
             .instructions()
@@ -161,19 +186,26 @@ fn pair_two_stage(verifier: &Multiproof, prover: &Multiproof, update: &UpdateCon
             update,
             &SuppliedValues::new(),
             None,
+            None,
         )
         .expect("the verifier run pairs");
     let (label, bytes) = run_context
         .recorded_squeeze()
         .expect("the verifier run records its challenge squeeze");
-    let prover_challenge = outcome
-        .challenge
-        .expect("the seal squeezes the sign-message challenge");
+    let prover_challenge = {
+        let mut state =
+            transcript::statement_transcript(prover).expect("the prover side's statement builds");
+        multi_proof::verifier::sign_message_challenge(prover, &mut state)
+            .expect("the sign-message challenge derives")
+    };
     assert_eq!(
         label, b"sign-message",
         "the paired squeeze carries the canonical label"
     );
-    assert_eq!(&prover_challenge, bytes, "the two stage squeezes pair");
+    assert_eq!(
+        bytes, prover_challenge,
+        "the paired squeeze re-derives the signed challenge"
+    );
 }
 
 /// the challenge program a verifier container's payload carries
@@ -211,34 +243,11 @@ fn main() {
             prover.payload().len()
         );
 
-        // the derivation rides the verifier side: the prover program of the
-        // pair copies the absorb list and the challenge specification
-        let DerivedRun {
-            program,
-            challenge,
-            checklist,
-        } = derive(&verifier).expect("the derivation over the verifier side derives");
-        assert_eq!(
-            program.role(),
-            ProgramRole::Prover,
-            "the derivation derives the prover side's program"
-        );
-        let challenge_label = challenge
-            .as_ref()
-            .and_then(|spec| String::from_utf8(spec.label.clone()).ok())
-            .expect("the pair's challenge carries a label in utf-8");
-        println!(
-            "  the derivation copies the program's absorb list and its {challenge_label} challenge: no checklist ids unresolved"
-        );
-        assert!(
-            checklist.is_empty(),
-            "the canonical labels resolve on their own"
-        );
-
-        // the two stages pair the sides: the prover run seals, the verifier
-        // run opens, and the two squeezes match
+        // the deposit handoff rides the run context: the prover run
+        // records one deposit table, and the paired verifier run opens it
+        // and re-derives the challenge the prover signed
         pair_two_stage(&verifier, &prover, &update);
-        println!("  the two-stage handoff pairs the two sides");
+        println!("  the deposit handoff pairs the two sides");
 
         // the verifier side closes the walk as the gate's pinned program
         let policy = ProgramPolicy::new().with_prefix(

@@ -468,23 +468,95 @@ pub(crate) fn verify(
             .key_bytes()?
             .to_vec();
         guard.record(key.clone(), index)?;
-        let result = crypto_verify(&public_key, &ms, challenge);
+        let result = crypto_verify(&public_key, &ms, challenge.as_slice());
         if result.is_err() {
             guard.rollback(&key, index);
         }
         result
     } else {
-        crypto_verify(&public_key, &ms, challenge)
+        crypto_verify(&public_key, &ms, challenge.as_slice())
     }
 }
 
-/// the cryptographic verify against the statement's public key
-fn crypto_verify(public_key: &Multikey, ms: &Multisig, challenge: &[u8; 32]) -> Result<(), Error> {
+/// the cryptographic verify of a signature blob against a public key
+fn crypto_verify(public_key: &Multikey, ms: &Multisig, message: &[u8]) -> Result<(), Error> {
     MultikeyViewBuilder::new(public_key)
         .verify()
         .build()?
-        .verify(ms, Some(challenge))
+        .verify(ms, Some(message))
         .map_err(Error::from)
+}
+
+/// verify a standalone pushed signature blob under a caller-supplied key
+///
+/// The zoo signature checks of a program run verify one pushed signature
+/// blob — the value a `push-vlad-signature` or `push-proof` instruction
+/// deposited — under a key the run resolved from its public-input block,
+/// over the message the check binds. The rules the family verify keeps
+/// apply to the blob itself: the blob decodes completely and canonically
+/// re-encodes against the pushed bytes, the blob's codec speaks for the
+/// key's algorithm, the low-`s` bound holds for the bound codecs, and the
+/// signature verifies over the given message. A stateful codec consumes
+/// its leaf through the guard under the same record-then-rollback rule the
+/// family verify keeps. The statement allowlist does not gate this entry
+/// point: the zoo rules bind the key to the run's public-input block and
+/// the blob to the pushes, so the codec pairing and the cryptographic
+/// verify are the rules that bind it.
+///
+/// # Errors
+///
+/// Reports [`MultiproofError::InvalidProofPayload`] for a blob that does
+/// not decode or canonically re-encode,
+/// [`MultiproofError::CodecMismatch`] when the key's codec does not pair
+/// with the blob's codec, the named low-`s` errors, the stateful-guard
+/// errors, and the transparent multi-key error of a failing signature.
+pub(crate) fn verify_standalone(
+    pushed: &[u8],
+    key: &Multikey,
+    message: &[u8],
+    guard: Option<&mut SignStateGuard>,
+) -> Result<(), Error> {
+    let (ms, rest) = Multisig::try_decode_from(pushed)?;
+    if !rest.is_empty() {
+        return Err(MultiproofError::InvalidProofPayload(
+            "trailing bytes after the pushed signature object",
+        )
+        .into());
+    }
+    if Vec::from(ms.clone()) != pushed {
+        return Err(MultiproofError::InvalidProofPayload(
+            "the pushed signature object does not canonically re-encode",
+        )
+        .into());
+    }
+    let codec = ms.codec();
+    if !acceptable_key_codecs(codec).contains(&key.codec()) {
+        return Err(MultiproofError::CodecMismatch {
+            statement: codec,
+            signature: key.codec(),
+        }
+        .into());
+    }
+    require_low_s(codec, &ms)?;
+    if is_stateful_codec(codec) {
+        let Some(guard) = guard else {
+            return Err(MultiproofError::StatefulKeyUnguarded(codec).into());
+        };
+        let index = stateful_leaf_index(codec, &ms)?;
+        let key_bytes = MultikeyViewBuilder::new(key)
+            .data()
+            .build()?
+            .key_bytes()?
+            .to_vec();
+        guard.record(key_bytes.clone(), index)?;
+        let result = crypto_verify(key, &ms, message);
+        if result.is_err() {
+            guard.rollback(&key_bytes, index);
+        }
+        result
+    } else {
+        crypto_verify(key, &ms, message)
+    }
 }
 
 /// the declared public key of an evidence statement

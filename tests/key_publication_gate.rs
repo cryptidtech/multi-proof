@@ -590,9 +590,17 @@ fn test_a_stale_position_rejects_with_the_freshness_error() {
 fn delegated_program() -> Program {
     Program::new(
         ProgramRole::Verifier,
-        vec![Instruction::Absorb {
-            data_id: b"publication/delegated-program".to_vec(),
-        }],
+        vec![
+            Instruction::Absorb {
+                data_id: b"publication/delegated-program-0".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"publication/delegated-program-1".to_vec(),
+            },
+            Instruction::Absorb {
+                data_id: b"publication/delegated-program-2".to_vec(),
+            },
+        ],
     )
     .unwrap()
 }

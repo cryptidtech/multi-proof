@@ -1551,6 +1551,7 @@ dependencies = [
  "rand",
  "sha2 0.11.1",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

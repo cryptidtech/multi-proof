@@ -92,11 +92,13 @@
 //! ```rust
 //! use multi_proof::{
 //!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, Candidate,
-//!     COMPAT_SIG_CODECS, CONTAINER_VERSION, CreatedPop, Declaration, DeclarationRun, DataView,
+//!     COMPAT_SIG_CODECS, CONTAINER_VERSION, CreatedMultiproof, CreatedPop, Declaration,
+//!     DeclarationRun, DataView,
 //!     DataKind, EncodedMultiproof, Error, Family, KEM_POP_CODECS, KvpPairs, KvpValue,
 //!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MPCITH_SEED_LABEL,
 //!     MPCITH_SEED_LEN, MpcithBinding, Multiproof, MultiproofError, OneTimeProperty,
-//!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, ProverOutcome, PositionContext, PrefixPolicy,
+//!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, ProverBuilder, ProverBuilderError, ProverMultiproof,
+//!     ProverOutcome, PositionContext, PrefixPolicy,
 //!     ProgramDescriptor, ProgramPolicy, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX,
 //!     SchemeClass, ScriptContext, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE, SiteLocalInputs,
 //!     SignStateGuard, SuppliedValues, Slot, StatementKind, StatementView, Unselected,
@@ -137,6 +139,8 @@
 //!     fn(&Multiproof, &[u8; 32]) -> Result<Vec<u8>, Error>,
 //! ) -> Result<CreatedPop, Error> = create_site_local_pop;
 //! let _ = site_local;
+//! // the producer builder's namespace and step-wise form bind as items
+//! let _ = (ProverMultiproof::builder, ProverBuilder::new);
 //!
 //! // constants bind as values
 //! let _ = (
@@ -179,6 +183,10 @@
 //!     core::mem::size_of::<MultiproofError>(),
 //!     core::mem::size_of::<AttributesError>(),
 //!     core::mem::size_of::<UpdateContext>(),
+//!     core::mem::size_of::<ProverMultiproof>(),
+//!     core::mem::size_of::<CreatedMultiproof>(),
+//!     core::mem::size_of::<ProverBuilder>(),
+//!     core::mem::size_of::<ProverBuilderError>(),
 //!     core::mem::size_of::<Declaration>(),
 //!     core::mem::size_of::<DeclarationRun>(),
 //!     core::mem::size_of::<Slot>(),
@@ -316,6 +324,9 @@ pub mod verifier;
 /// The statement protocol's proof-of-possession prover
 pub mod prover;
 
+/// The statement protocol's producer builder
+pub mod prover_builder;
+
 /// Typed views over Multiproofs
 pub mod views;
 
@@ -361,6 +372,10 @@ pub use prover::{
     CreatedPop, SiteLocalInputs, create_authorization_pop, create_key_publication_pop,
     create_site_local_pop,
 };
+
+/// the producer builder of the proof bytes: the traced mint of the two-stage
+/// pairing's prover container
+pub use prover_builder::{CreatedMultiproof, ProverBuilder, ProverBuilderError, ProverMultiproof};
 
 /// the caller-supplied position context of the freshness derivation
 pub use freshness::{PositionContext, derive_freshness};

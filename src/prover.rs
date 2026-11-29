@@ -417,7 +417,10 @@ fn create_pop(
 /// Reports the transparent multi-sig error when the signature carries no
 /// signature-data attribute, and the same family-payload errors the
 /// in-crate low-s normalization reports otherwise.
-fn normalize_into_signature(signed: &mut Multisig, proof_codec: Codec) -> Result<(), Error> {
+pub(crate) fn normalize_into_signature(
+    signed: &mut Multisig,
+    proof_codec: Codec,
+) -> Result<(), Error> {
     use multi_sig::ViewBuilder as MultisigViewBuilder;
     let mut data = MultisigViewBuilder::new(signed)
         .data()

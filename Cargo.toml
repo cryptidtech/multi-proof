@@ -44,6 +44,7 @@ multi-transcript = { path = "multi-transcript", version = "0.1" }
 multi-trait = { version = "1.1", default-features = false }
 multi-util = "2.0"
 thiserror = { version = "2.0" }
+zeroize = { version = "1" }
 
 [dev-dependencies]
 curve25519-dalek = { version = "5.0", features = ["digest", "group"] }

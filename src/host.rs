@@ -515,7 +515,7 @@ impl SuppliedValues {
 /// surface compares, the count and version fields carry the canonical
 /// varuint encodings, and the byte fields carry their record values. A
 /// name no record field carries serves no position resolution.
-fn resolve_position_field(position: &UpdateContext, id: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn resolve_position_field(position: &UpdateContext, id: &[u8]) -> Option<Vec<u8>> {
     let name = std::str::from_utf8(id).ok()?;
     let value = match name {
         "subject" => position.subject.clone(),
@@ -765,7 +765,7 @@ impl ScriptContext {
     /// zero-based decimal index without a leading zero beyond a lone
     /// zero, and the closing angle bracket. An id outside the form serves
     /// no index.
-    fn public_input_index(id: &[u8]) -> Option<usize> {
+    pub(crate) fn public_input_index(id: &[u8]) -> Option<usize> {
         let rest = id.strip_prefix(b"public:<")?;
         let index = rest.strip_suffix(b">")?;
         if index.is_empty() || (index.len() > 1 && index[0] == b'0') {

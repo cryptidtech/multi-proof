@@ -33,7 +33,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use multi_codec::Codec;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::{
-    Declaration, ProgramPolicy, ScriptContext, SignStateGuard, SuppliedValues, UpdateContext,
+    ProgramPolicy, ScriptContext, SignStateGuard, SuppliedValues, UpdateContext,
     create_authorization_pop, create_key_publication_pop, default_program, null_link, verify,
 };
 use multi_sponge::Multisponge;
@@ -359,7 +359,6 @@ fn bench_two_stage_run(c: &mut Criterion) {
                 "verify-cost/".to_string(),
                 update.log_vlad.clone(),
                 update.update_content.clone(),
-                Declaration::default(),
             );
             run_context
                 .run_prover_program(

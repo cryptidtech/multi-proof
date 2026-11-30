@@ -23,8 +23,8 @@ pub const VERIFIER_PROGRAM_SIGIL: u64 = 0xd0_4011;
 /// The maximum number of instructions one container carries.
 pub const MAX_INSTRUCTIONS: usize = 256;
 
-/// The maximum length of a data id, a slot id, a key-value path, and a
-/// key id, per the caps table.
+/// The maximum length of a data id, a key-value path, and a key id, per
+/// the caps table.
 pub const MAX_ID_LEN: usize = 256;
 
 /// The maximum length of an instruction label.
@@ -116,8 +116,9 @@ impl core::fmt::Display for ProgramRole {
 /// `public:<n>`, with the zero-based position `n` in canonical decimal.
 const PUBLIC_ID_HEAD: &[u8] = b"public:<";
 
-/// The tags of the check instructions an `and` verdict may reference.
-const CHECK_TAGS: [u64; 7] = [4, 5, 6, 7, 8, 15, 16];
+/// The tags of the check instructions an `and` or `or` verdict may
+/// reference.
+const CHECK_TAGS: [u64; 6] = [4, 5, 6, 7, 15, 16];
 
 /// The canonical id octets of the public input at `position`.
 #[must_use]
@@ -330,8 +331,8 @@ impl Program {
     }
 
     /// Validate a program's rules that span its instruction list: the side
-    /// rules, the caps, the open-first rule, the `and` verdict references,
-    /// the context-prefix rule, and the public-input rules.
+    /// rules, the caps, the open-first rule, the `and` and `or` verdict
+    /// references, the context-prefix rule, and the public-input rules.
     fn validate(
         role: ProgramRole,
         instructions: &[Instruction],
@@ -363,10 +364,13 @@ impl Program {
             return Err(Error::OpenNotFirst { position });
         }
         for (position, instruction) in instructions.iter().enumerate() {
-            let Instruction::And { first, second } = instruction else {
-                continue;
+            let references: [usize; 2] = match instruction {
+                Instruction::And { first, second } | Instruction::Or { first, second } => {
+                    [*first, *second]
+                }
+                _ => continue,
             };
-            for reference in [*first, *second] {
+            for reference in references {
                 let valid =
                     reference < position && CHECK_TAGS.contains(&instructions[reference].tag());
                 if !valid {
@@ -410,8 +414,7 @@ impl Program {
                         check_public_range(tag, position, public_inputs)?;
                     }
                 }
-                Instruction::CheckSignature { key_id, .. }
-                | Instruction::CheckEvidence { slot_id: key_id } => {
+                Instruction::CheckSignature { key_id, .. } => {
                     if let Some(position) = parse_public_id(key_id) {
                         check_public_range(tag, position, public_inputs)?;
                     }
@@ -761,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn and_references_stay_backward_and_check_only() {
+    fn verdict_references_stay_backward_and_check_only() {
         let instructions = |tail: Vec<Instruction>| {
             let mut steps = vec![
                 Instruction::Absorb {
@@ -779,19 +782,27 @@ mod tests {
             steps.extend(tail);
             Program::new(ProgramRole::Verifier, steps)
         };
-        let forward = error_of(|| {
-            instructions(vec![Instruction::And {
-                first: 6,
-                second: 3,
-            }])
-        });
-        assert!(matches!(
-            forward,
-            Error::InvalidAndReference {
-                tag: 11,
-                reference: 6
-            }
-        ));
+        for verdict_tag in [11u64, 17] {
+            let forward = error_of(|| {
+                instructions(vec![match verdict_tag {
+                    11 => Instruction::And {
+                        first: 6,
+                        second: 3,
+                    },
+                    _ => Instruction::Or {
+                        first: 6,
+                        second: 3,
+                    },
+                }])
+            });
+            assert!(matches!(
+                forward,
+                Error::InvalidAndReference {
+                    tag: 11 | 17,
+                    reference: 6
+                }
+            ));
+        }
         let self_reference = error_of(|| {
             instructions(vec![Instruction::And {
                 first: 5,
@@ -802,6 +813,19 @@ mod tests {
             self_reference,
             Error::InvalidAndReference {
                 tag: 11,
+                reference: 5
+            }
+        ));
+        let self_reference = error_of(|| {
+            instructions(vec![Instruction::Or {
+                first: 5,
+                second: 5,
+            }])
+        });
+        assert!(matches!(
+            self_reference,
+            Error::InvalidAndReference {
+                tag: 17,
                 reference: 5
             }
         ));
@@ -818,11 +842,29 @@ mod tests {
                 reference: 0
             }
         ));
+        let not_a_check = error_of(|| {
+            instructions(vec![Instruction::Or {
+                first: 2,
+                second: 4,
+            }])
+        });
+        assert!(matches!(
+            not_a_check,
+            Error::InvalidAndReference {
+                tag: 17,
+                reference: 2
+            }
+        ));
         instructions(vec![Instruction::And {
             first: 3,
             second: 4,
         }])
         .expect("a backward reference onto two checks composes");
+        instructions(vec![Instruction::Or {
+            first: 3,
+            second: 4,
+        }])
+        .expect("an `or` verdict composes over two backward checks");
     }
 
     #[test]

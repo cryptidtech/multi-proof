@@ -24,7 +24,7 @@ use multi_hash::Multihash;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::update::UpdateContext;
 use multi_proof::{
-    AttrId, Builder, Declaration, Family, Multiproof, ProgramPolicy, Purpose, Role, ScriptContext,
+    AttrId, Builder, Family, Multiproof, ProgramPolicy, Purpose, Role, ScriptContext,
     SignStateGuard, SuppliedValues, create_authorization_pop, create_key_publication_pop,
     default_program, transcript, verify,
 };
@@ -132,7 +132,6 @@ fn pair_two_stage(verifier: &Multiproof, prover: &Multiproof, update: &UpdateCon
         "container-pairs/".to_string(),
         update.log_vlad.clone(),
         update.update_content.clone(),
-        Declaration::default(),
     );
 
     // stage one: the prover run deposits the pair's key material

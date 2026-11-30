@@ -12,9 +12,9 @@
 //!
 //! The rungs, in order:
 //!
-//! 1. the lower declared check position wins: it is the check count the
-//!    competitor's dominant run consumed, the position of the check that
-//!    succeeded inside the governing declaration's order;
+//! 1. the lower declared check position wins: it is the count of the
+//!    checks that failed before the succeeded check of the
+//!    competitor's dominant run's closing verdict;
 //! 2. the governing lock script key path closer to the root `"/"` branch
 //!    wins: the path with fewer key-path segments;
 //! 3. the evidence whose codec the scheme-suite registry classifies
@@ -48,8 +48,9 @@ use crate::verifier::SignStateGuard;
 /// codec; evidence of a reusable codec carries none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
-    /// the declared check position: the check count the competitor's
-    /// dominant run consumed
+    /// the declared check position: the count of the checks that failed
+    /// before the succeeded check of the competitor's dominant run's
+    /// closing verdict
     pub check_position: u64,
     /// the governing lock script's key path
     pub lock_path: String,
@@ -77,11 +78,9 @@ fn path_depth(path: &str) -> usize {
 /// whether one candidate's one-time state position is later than another's
 ///
 /// A candidate with a consumed position is later than one without, and two
-/// candidates both without a position tie. A governing declaration admits
-/// one-time-classified codecs only, so in the ladder's governed use both
-/// competitors carry a position and the `None` arms never rank anything;
-/// treating no consumption as the earliest position keeps the comparison
-/// total and fails closed for an ungoverned caller.
+/// candidates both without a position tie. Treating no consumption as the
+/// earliest position keeps the comparison total and fails closed for a
+/// caller that runs no one-time codec.
 fn later_position(a: Option<u64>, b: Option<u64>) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => x > y,

@@ -74,9 +74,6 @@ fn full_verifier_instructions() -> Vec<Instruction> {
             key_id: b"key".to_vec(),
             label: b"sign-message".to_vec(),
         },
-        Instruction::CheckEvidence {
-            slot_id: b"slot".to_vec(),
-        },
         Instruction::VerifyFamily {
             family_id: 1,
             material_ids: b"material".to_vec(),
@@ -99,8 +96,12 @@ fn full_verifier_instructions() -> Vec<Instruction> {
             key_id: public_input_id(3),
         },
         Instruction::And {
-            first: 15,
-            second: 16,
+            first: 14,
+            second: 15,
+        },
+        Instruction::Or {
+            first: 14,
+            second: 15,
         },
     ]
 }
@@ -287,7 +288,7 @@ fn trailing_octets_reject() {
 
 #[test]
 fn unknown_and_removed_tags_reject() {
-    for tag in [2u64, 17, 255, 9_876] {
+    for tag in [2u64, 8, 255, 9_876] {
         let mut bytes = varuint(VERIFIER_PROGRAM_SIGIL);
         bytes.extend(varuint(0));
         bytes.extend(varuint(1));
@@ -397,9 +398,6 @@ fn identifier_caps_reject() {
         }),
         verifier_side(Instruction::CheckDetachedSignature {
             key_id: over.clone(),
-        }),
-        verifier_side(Instruction::CheckEvidence {
-            slot_id: over.clone(),
         }),
         verifier_side(Instruction::CheckSignature {
             key_id: over,
@@ -619,12 +617,15 @@ fn canonical_ranks_above_argument_framing() {
 #[test]
 fn decode_path_side_rules_reject() {
     // a prover program must not carry open, check-path, check-key, or
-    // check-evidence on the wire
+    // push-proof on the wire
     let cases = [
         (3u64, Vec::new()),
         (5u64, Vec::new()),
         (6u64, Vec::new()),
-        (8u64, varbytes(b"slot")),
+        (
+            13u64,
+            [varbytes(b"/proofs/entry"), varbytes(b"multisig")].concat(),
+        ),
     ];
     for (tag, args) in cases {
         let mut bytes = varuint(PROVER_PROGRAM_SIGIL);

@@ -19,12 +19,13 @@
 //!   program's push instructions and returns the deposit table in its
 //!   [`ProverOutcome`]; the verifier run opens the table, re-traces its
 //!   program's absorb list, squeezes its challenges, and runs its checks —
-//!   the binding checks, the declared-slot check, the family verification,
-//!   the zoo checks [`Instruction::CheckCombinedSignature`] and
+//!   the binding checks, the signature checks over the run's pushed
+//!   material, the family verification, the zoo checks
+//!   [`Instruction::CheckCombinedSignature`] and
 //!   [`Instruction::CheckDetachedSignature`], and the [`Instruction::And`]
-//!   verdict. The [`SuppliedValues`] carry the caller's byte material, and
-//!   the zoo pushes resolve the VLAD signature the caller supplies to
-//!   [`ScriptContext::with_vlad_signature`].
+//!   and [`Instruction::Or`] verdicts. The [`SuppliedValues`] carry the
+//!   caller's byte material, and the zoo pushes resolve the VLAD signature
+//!   the caller supplies to [`ScriptContext::with_vlad_signature`].
 //! - [`ScriptContext::recorded_squeeze`]: the label and bytes of the
 //!   verifier run's last recorded squeeze, the challenge the caller hands
 //!   back to the pipeline's family verification.
@@ -45,7 +46,7 @@
 //! — [`ScriptContext::run_check_freshness`],
 //! [`ScriptContext::run_check_path`],
 //! [`ScriptContext::run_check_key`], [`ScriptContext::run_check_signature`],
-//! [`ScriptContext::run_check_evidence`], and the zoo checks — applies the
+//! and the zoo checks — applies the
 //! record guard first: a record whose copies differ rejects before any
 //! check runs.
 //!
@@ -54,17 +55,19 @@
 //! inputs, so the evidence's freshness attribute binds them the same way a
 //! re-trace binds every statement fact.
 //!
-//! ## The declared evidence slots
+//! ## The pushed material and the check count
 //!
-//! [`ScriptContext::run_check_evidence`] verifies the run's evidence
-//! against the caller's declaration, the ordered coverage contract
-//! the site supplies to [`ScriptContext::new`]. The slot match is
-//! first-admitting in declaration order with no cursor: the evidence rides
-//! the first slot that admits its kind and codec classification, whatever
-//! checks the run carried out before it. A declared slot whose evidence
-//! the run does not carry is a failed check that consumes one from the
-//! run's check count, and the count the run carries is the declared check
-//! position the winner rules compare.
+//! The verifier-side zoo pushes carry the run's byte material into the
+//! pushed-value ledger, and every material-consuming check —
+//! [`ScriptContext::run_check_signature`] and the two zoo checks —
+//! consumes its value first-unconsumed in push order. A failed check
+//! returns its consumed value to the ledger: the value rides unconsumed
+//! again, so a check that follows, the other referenced check of an
+//! [`Instruction::Or`] verdict included, consumes the same material. The
+//! run's check count rises once per failed check, and a succeeded
+//! [`Instruction::Or`] or [`Instruction::And`] verdict reports the
+//! declared check position of its succeeded check — the count of the
+//! checks that failed before it, the value the winner rules compare.
 //!
 //! ## The namespace binding and the deposit handoff
 //!
@@ -100,9 +103,8 @@
 //! - [`host::CHECK_FAIL_CAP`] bounds the run's consumed check count;
 //! [`host::TRANSCRIPT_NAME_CAP`] bounds the namespace name.
 //!
-//! The declared-slot check consumes a check from [`host::CHECK_FAIL_CAP`]
-//! for every failure, and past the limit every check fails, a passing
-//! check included.
+//! Every failed check consumes one from [`host::CHECK_FAIL_CAP`], and past
+//! the limit every check fails, a passing check included.
 //!
 //! # Examples
 //!
@@ -159,14 +161,13 @@
 //! .unwrap();
 //!
 //! // one context hosts both stages of the paired run: the site supplies
-//! // the host-owned record values and the caller's declaration
+//! // the host-owned record values
 //! let mut host = ScriptContext::new(
 //!     Default::default(),
 //!     Default::default(),
 //!     "run/".to_string(),
 //!     position.log_vlad.clone(),
 //!     position.update_content.clone(),
-//!     multi_proof::Declaration::new(),
 //! );
 //!
 //! // the prover stage: the push-only program records the deposit table
@@ -221,9 +222,7 @@
 //! assert_eq!(challenge.len(), 32);
 //! ```
 
-use crate::declaration::Declaration;
 use crate::freshness;
-use crate::registry::{OneTimeProperty, suite_for_proof_codec};
 use crate::transcript::DOMAIN;
 use crate::update::UpdateContext;
 use crate::verifier::SignStateGuard;
@@ -234,7 +233,7 @@ use multi_sig::Multisig;
 use multi_sponge::Multisponge;
 use multi_trait::TryDecodeFrom as _;
 use multi_transcript::{Instruction, MAX_INSTRUCTIONS, MAX_VALUE_LEN, Program, ProgramRole};
-use multi_util::{CodecInfo, Varuint};
+use multi_util::Varuint;
 use std::collections::BTreeMap;
 
 /// the cap of a script-supplied transcript label
@@ -277,12 +276,6 @@ const HOST_REASON_RECORD_VLAD: &str = "the record's log vlad does not match the 
 const HOST_REASON_RECORD_CONTENT: &str =
     "the record's update content does not match the host's own";
 
-/// the run reason of evidence that no declared slot admits
-const HOST_REASON_UNDECLARED: &str = "the evidence matches no declared slot";
-
-/// the run reason of a declared slot whose entry carries no blob
-const HOST_REASON_EMPTY_SLOT: &str = "the declared evidence slot carries no blob";
-
 /// the run reason of a data id the executor resolves to no value over
 /// the value classes
 const HOST_REASON_NO_DATA: &str = "the executor resolves no value for the data id";
@@ -297,6 +290,9 @@ const HOST_REASON_OPEN_ORDER: &str =
 
 /// the run reason of the `and` verdict composing a failed check
 const HOST_REASON_AND: &str = "the and verdict composes a check that failed";
+
+/// the run reason of the `or` verdict composing no succeeded check
+const HOST_REASON_OR: &str = "the or verdict composes no check that succeeded";
 
 /// the run reason of a check that consumes no pushed value of its kind
 const HOST_REASON_NO_PUSHED: &str = "the run carries no pushed value the check consumes";
@@ -564,19 +560,19 @@ impl KvpValue {
 /// execute their programs against the caller's position record, and every
 /// check fails closed. The context carries the two host-owned record
 /// values — `log_vlad` and `update_content`, which the composing host
-/// derives from its pending entry — and the caller's declaration, the
-/// ordered coverage contract the site supplies.
+/// derives from its pending entry.
 ///
 /// Every check of a program run applies the record guard first: a position
 /// record whose host-owned values differ from the context's own composed
 /// copies rejects before any check runs.
 ///
-/// The check count of [`ScriptContext::run_check_evidence`] emerges from
-/// the declaration: the declaration's slot at index `k` is the declared
-/// check at check position `k`, and the checks the run consumed before the
-/// succeeded one are its declared position. The declaration fixes the
-/// slot match — first-admitting in declaration order with no cursor — so
-/// the run's consumed count is fixed content the winner rules compare.
+/// The run's check count rises once per failed check: the raw failed-check
+/// count whose cap the check-count guard holds. The winner rules compare
+/// the declared check position instead: the declared check position of the
+/// run's closing verdict is the count of the checks that failed before the
+/// succeeded check the composition reports. A failed check also returns
+/// its consumed pushed value to the ledger, so a check that follows
+/// consumes the same material.
 pub struct ScriptContext {
     /// the key-value pairs of the current log state
     current: BTreeMap<String, KvpValue>,
@@ -586,6 +582,9 @@ pub struct ScriptContext {
     context_path: String,
     /// the number of failed check operations so far
     checks: usize,
+    /// the declared check position of the succeeded check of the run's
+    /// closing verdict: the count of the checks that failed before it
+    declared: usize,
     /// the run state across the paired runs
     run: ScriptRun,
     /// the combined VLAD signature the run context serves to
@@ -600,14 +599,11 @@ pub struct ScriptContext {
     /// pending entry, and the record guard's host-owned comparison value
     /// for `update_content`
     update_content: Vec<u8>,
-    /// the caller's declaration: the ordered coverage
-    /// contract [`ScriptContext::run_check_evidence`] verifies against
-    declaration: Declaration,
 }
 
 impl ScriptContext {
     /// a host context over the caller's key-value pairs, branch prefix,
-    /// host-owned record values, and declaration
+    /// and host-owned record values
     ///
     /// The current pairs name the committed state the run reads, the
     /// proposed pairs name the update's values, and the context path
@@ -615,9 +611,6 @@ impl ScriptContext {
     /// `update_content` values are the context's own composed record: the
     /// host derives both from its pending entry, and a caller-supplied
     /// position record whose values differ rejects before any check runs.
-    /// The declaration is the caller's coverage contract the site
-    /// supplies; a declaration of no slots declares nothing, so every
-    /// evidence slot of [`ScriptContext::run_check_evidence`] fails closed.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -626,18 +619,17 @@ impl ScriptContext {
         context_path: String,
         log_vlad: Vec<u8>,
         update_content: Vec<u8>,
-        declaration: Declaration,
     ) -> Self {
         Self {
             current,
             proposed,
             context_path,
             checks: 0,
+            declared: 0,
             run: ScriptRun::new(),
             vlad_signature: None,
             log_vlad,
             update_content,
-            declaration,
         }
     }
 
@@ -684,48 +676,19 @@ impl ScriptContext {
         None
     }
 
-    /// conclude a failed evidence check: consume one from the check count
+    /// conclude one check verdict of the run under the check-count cap
     ///
-    /// The count's bound replaces the reason once the run passed the check
-    /// limit, and a bounded run carries no increment.
-    fn evidence_check_fail(&mut self, reason: String) -> VerifyResult {
+    /// A failed check consumes one from the check count, and past the cap
+    /// every check fails, a passing check included, and the bounded count
+    /// carries no further increment.
+    fn conclude_check(&mut self, verdict: Result<(), String>) -> Result<(), String> {
         if self.checks >= CHECK_FAIL_CAP {
-            return VerifyResult::Invalid("maximum check count exceeded".to_string());
+            return Err("maximum check count exceeded".to_string());
         }
-        self.checks += 1;
-        VerifyResult::Invalid(reason)
-    }
-
-    /// conclude a passed evidence check, bounded by the check count
-    ///
-    /// A backed verdict consumes nothing; past the check limit the
-    /// operation fails like every other check of the run.
-    fn evidence_check_succeed(&self) -> VerifyResult {
-        if self.checks >= CHECK_FAIL_CAP {
-            return VerifyResult::Invalid("maximum check count exceeded".to_string());
+        if verdict.is_err() {
+            self.checks += 1;
         }
-        VerifyResult::Valid
-    }
-
-    /// whether the run namespace's recorded squeeze pairs with the
-    /// evidence's own `sign-message` derivation
-    ///
-    /// The verdict rule the declared-slot evidence check serves: the
-    /// challenge the evidence's own derivation produces over the canonical
-    /// statement history must equal the namespace's last recorded squeeze,
-    /// so a namespace state the evidence's signed challenge does not pair
-    /// rejects. A derivation failure is a pairing failure: the evidence
-    /// carries no challenge that can pair.
-    fn challenge_pairs(&self, multiproof: &Multiproof) -> bool {
-        match crate::transcript::statement_transcript(multiproof) {
-            Ok(mut state) => match verifier::sign_message_challenge(multiproof, &mut state) {
-                Ok(challenge) => self.run.challenge.as_deref() == Some(challenge.as_slice()),
-                Err(_) => false,
-            },
-            // a derivation failure is a pairing failure: the evidence
-            // carries no challenge that can pair
-            Err(_) => false,
-        }
+        verdict
     }
 
     /// bind the namespace for one program run
@@ -756,6 +719,7 @@ impl ScriptContext {
         self.run.challenge_label = None;
         self.run.pushed_values.clear();
         self.run.deposited.clear();
+        self.declared = 0;
         Ok(())
     }
 
@@ -951,22 +915,29 @@ impl ScriptContext {
     /// into the run's resolution context, and an open against a namespace
     /// that carries no table rejects fail-closed. The run then absorbs
     /// under its program order, squeezes the challenges it names, and
-    /// executes its checks — the binding checks, the declared-slot check,
-    /// the family verification, the zoo pushes and checks, and the
-    /// [`Instruction::And`] verdicts. The run keeps executing after a
-    /// failed check; the first check failure is the rejection reason, and
-    /// the run's own rejections — an unresolvable data id, a failed push
-    /// resolution, a verdict-type mismatch — end it immediately.
+    /// executes its checks — the binding checks, the pushed-material
+    /// signature checks, the family verification, the zoo pushes and
+    /// checks, and the [`Instruction::And`] and [`Instruction::Or`]
+    /// verdicts. The run keeps executing after a failed check; a
+    /// succeeded `and` or `or` verdict masks the failures its referenced
+    /// checks recorded, and the run's own rejections — an unresolvable
+    /// data id, a failed push resolution, a verdict-type mismatch — end
+    /// it immediately. The rejection reason of a run the verdicts reject
+    /// is the first failure the verdicts left unmasked.
     ///
     /// The zoo pushes resolve over the same resolution classes the absorb
     /// instruction resolves, and the values they carry ride the ledger the
-    /// checks consume first-unconsumed in push order. The zoo signature
-    /// checks resolve their key operand only over the program's
-    /// public-input block: the combined check verifies the pushed VLAD
-    /// commit's embedded message against the executing container's
-    /// canonical verifier-container bytes, and the detached check verifies
-    /// the pushed `Multisig` over the squeeze the run's own challenge
-    /// instruction recorded.
+    /// checks consume first-unconsumed in push order. A failed check
+    /// returns its consumed value to the ledger, so a referenced check of
+    /// an `or` verdict can consume the same material. The run's check
+    /// count rises once per failed check.
+    ///
+    /// The zoo signature checks resolve their key operand only over the
+    /// program's public-input block: the combined check verifies the
+    /// pushed VLAD commit's embedded message against the executing
+    /// container's canonical verifier-container bytes, and the detached
+    /// check verifies the pushed `Multisig` over the squeeze the run's own
+    /// challenge instruction recorded.
     ///
     /// # Errors
     ///
@@ -975,7 +946,7 @@ impl ScriptContext {
     /// table as its first instruction, an open against a namespace that
     /// carries no table, a data id the executor resolves to no value, a
     /// value or squeeze outside its host bound, any failing check's
-    /// reason, and the `and` verdict's rejection.
+    /// reason, and the `and` and `or` verdicts' rejections.
     #[allow(clippy::too_many_arguments)]
     pub fn run_verifier_program(
         &mut self,
@@ -999,7 +970,7 @@ impl ScriptContext {
         self.bind_program_namespace(name)?;
         let mut guard = guard;
         let block = program.public_inputs();
-        let mut failed: Option<String> = None;
+        let mut failed: Vec<(usize, String)> = Vec::new();
         let mut outcomes: Vec<Option<bool>> = program.instructions().iter().map(|_| None).collect();
         for (index, instruction) in program.instructions().iter().enumerate() {
             // an open past the first position is not the first instruction
@@ -1025,26 +996,23 @@ impl ScriptContext {
                     self.squeeze_run_challenge(label, *out_len)?;
                 }
                 Instruction::CheckFreshness => {
-                    let verdict = self.run_check_freshness(evidence, position);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict = self.conclude_check(self.run_check_freshness(evidence, position));
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 Instruction::CheckPath => {
-                    let verdict = self.run_check_path(evidence, position);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict = self.conclude_check(self.run_check_path(evidence, position));
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 Instruction::CheckKey => {
-                    let verdict = self.run_check_key(evidence, position);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict = self.conclude_check(self.run_check_key(evidence, position));
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 Instruction::CheckSignature { key_id, label } => {
-                    let verdict = self.run_check_signature(
+                    let verifier_verdict = self.run_check_signature(
                         key_id, label, block, evidence, position, supplied, &mut guard,
                     );
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
-                }
-                Instruction::CheckEvidence { slot_id } => {
-                    let verdict = self.run_check_evidence(slot_id, evidence, position, &mut guard);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict = self.conclude_check(verifier_verdict);
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 Instruction::VerifyFamily {
                     family_id,
@@ -1058,12 +1026,43 @@ impl ScriptContext {
                         supplied,
                         &mut guard,
                     ) {
-                        failed.get_or_insert(reason);
+                        // the family verification is no compositional
+                        // check: its failure carries into no verdict and
+                        // rejects the run
+                        failed.push((index, reason));
                     }
                 }
                 Instruction::And { first, second } => {
-                    if let Err(reason) = Self::run_and_verdict(&outcomes, *first, *second) {
-                        failed.get_or_insert(reason);
+                    match Self::run_and_verdict(&outcomes, *first, *second) {
+                        Ok(()) => {
+                            Self::mask_verdict_failures(&mut failed, &[*first, *second]);
+                            // both referenced checks succeeded: the declared
+                            // check position counts no failed check
+                            self.declared = 0;
+                        }
+                        Err(reason) => failed.push((index, reason)),
+                    }
+                }
+                Instruction::Or { first, second } => {
+                    match Self::run_or_verdict(&outcomes, *first, *second) {
+                        Ok(()) => {
+                            Self::mask_verdict_failures(&mut failed, &[*first, *second]);
+                            // the declared check position of the succeeded
+                            // check is the count of the checks that failed
+                            // before it
+                            let satisfied = if outcomes.get(*first).copied().flatten() == Some(true)
+                            {
+                                *first
+                            } else {
+                                *second
+                            };
+                            self.declared = (*first..satisfied)
+                                .filter(|position| {
+                                    outcomes.get(*position).copied().flatten() == Some(false)
+                                })
+                                .count();
+                        }
+                        Err(reason) => failed.push((index, reason)),
                     }
                 }
                 Instruction::PushData { path } => {
@@ -1079,33 +1078,52 @@ impl ScriptContext {
                     self.run_push_vlad_signature()?;
                 }
                 Instruction::CheckCombinedSignature { key_id } => {
-                    let verdict =
+                    let verdict_result =
                         self.run_check_combined_signature(key_id, block, container, &mut guard);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict = self.conclude_check(verdict_result);
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 Instruction::CheckDetachedSignature { key_id } => {
-                    let verdict = self.run_check_detached_signature(key_id, block, &mut guard);
-                    Self::record_verdict(&mut failed, &mut outcomes[index], &verdict);
+                    let verdict_result =
+                        self.run_check_detached_signature(key_id, block, &mut guard);
+                    let verdict = self.conclude_check(verdict_result);
+                    Self::record_verdict(index, &mut failed, &mut outcomes[index], &verdict);
                 }
                 // every prover-side instruction is verifier-forbidden
                 Instruction::Push { .. } => return Err(HOST_REASON_SIDE.to_string()),
             }
         }
-        match failed {
+        match failed.first() {
             None => Ok(()),
-            Some(reason) => Err(reason),
+            Some((_, reason)) => Err(reason.clone()),
         }
     }
 
-    /// record one check verdict against the run's outcomes and first
-    /// failure
+    /// mask one succeeded verdict's referenced check failures
+    ///
+    /// The verdict over succeeded referenced checks clears the failures
+    /// the referenced checks recorded: a failed check consumes one from
+    /// the run's check count and the run keeps executing, and the
+    /// succeeded verdict composes the run's verdict over the positions it
+    /// references, so a branch failure that the composition satisfied
+    /// carries into no rejection.
+    fn mask_verdict_failures(failed: &mut Vec<(usize, String)>, references: &[usize]) {
+        failed.retain(|(position, _)| !references.contains(position));
+    }
+
+    /// record one check verdict against the run's outcomes and failure
+    /// list
     ///
     /// The check operations record their verdict by instruction position
-    /// for the `and` verdicts, and the run's first check failure stays the
-    /// rejection reason; a failing position carries the false verdict the
-    /// referenced `and` composes.
+    /// for the `and` and `or` verdicts. A failed check consumes one from
+    /// the run's check count and carries its reason into the failure list
+    /// with the instruction position. A succeeded verdict masks the
+    /// failures its referenced checks recorded
+    /// ([`Self::mask_verdict_failures`]), and the run's rejection reason
+    /// is the first failure the verdicts left unmasked.
     fn record_verdict(
-        failed: &mut Option<String>,
+        position: usize,
+        failed: &mut Vec<(usize, String)>,
         outcome: &mut Option<bool>,
         verdict: &Result<(), String>,
     ) {
@@ -1113,7 +1131,7 @@ impl ScriptContext {
             Ok(()) => *outcome = Some(true),
             Err(reason) => {
                 *outcome = Some(false);
-                failed.get_or_insert(reason.clone());
+                failed.push((position, reason.clone()));
             }
         }
     }
@@ -1135,6 +1153,29 @@ impl ScriptContext {
             Ok(())
         } else {
             Err(HOST_REASON_AND.to_string())
+        }
+    }
+
+    /// the `or` verdict over two referenced check positions
+    ///
+    /// The verdict succeeds when either referenced position carries a
+    /// succeeded check of this run: an index past the run's instructions, a
+    /// position that carries no check — a push instruction or the verdict
+    /// itself — and two checks that both failed, all fail the verdict. A
+    /// referenced check that failed returned its consumed pushed value to
+    /// the ledger, so the other referenced check can consume the same
+    /// material.
+    fn run_or_verdict(
+        outcomes: &[Option<bool>],
+        first: usize,
+        second: usize,
+    ) -> Result<(), String> {
+        let succeeded =
+            |position: usize| outcomes.get(position).copied().flatten().unwrap_or(false);
+        if succeeded(first) || succeeded(second) {
+            Ok(())
+        } else {
+            Err(HOST_REASON_OR.to_string())
         }
     }
 
@@ -1247,24 +1288,34 @@ impl ScriptContext {
         container: Option<&[u8]>,
         guard: &mut Option<&mut SignStateGuard>,
     ) -> Result<(), String> {
-        let Some(value) = self.consume_pushed(|kind| matches!(kind, PushedKind::VladSignature))
+        let Some((pushed, value)) =
+            self.consume_pushed(|kind| matches!(kind, PushedKind::VladSignature))
         else {
             return Err(HOST_REASON_NO_PUSHED.to_string());
         };
-        let (multisig, rest) = Multisig::try_decode_from(value.as_slice())
-            .map_err(|_| HOST_REASON_PUSHED_TYPE.to_string())?;
-        if !rest.is_empty() || multisig.message.is_empty() {
-            return Err(HOST_REASON_PUSHED_TYPE.to_string());
+        let verdict = (|| {
+            let (multisig, rest) = Multisig::try_decode_from(value.as_slice())
+                .map_err(|_| HOST_REASON_PUSHED_TYPE.to_string())?;
+            if !rest.is_empty() || multisig.message.is_empty() {
+                return Err(HOST_REASON_PUSHED_TYPE.to_string());
+            }
+            let Some(container) = container else {
+                return Err(HOST_REASON_NO_CONTAINER.to_string());
+            };
+            if multisig.message != container {
+                return Err(HOST_REASON_PUSHED_TYPE.to_string());
+            }
+            let key = Self::resolve_public_input_key(key_id, block)?;
+            crate::signature::verify_standalone(&value, &key, container, guard.as_deref_mut())
+                .map_err(|error| error.to_string())
+        })();
+        match verdict {
+            Err(reason) => {
+                self.restore_pushed(pushed);
+                Err(reason)
+            }
+            ok => ok,
         }
-        let Some(container) = container else {
-            return Err(HOST_REASON_NO_CONTAINER.to_string());
-        };
-        if multisig.message != container {
-            return Err(HOST_REASON_PUSHED_TYPE.to_string());
-        }
-        let key = Self::resolve_public_input_key(key_id, block)?;
-        crate::signature::verify_standalone(&value, &key, container, guard.as_deref_mut())
-            .map_err(|error| error.to_string())
     }
 
     /// the `check-detached-signature` zoo check: verify the pushed
@@ -1282,37 +1333,60 @@ impl ScriptContext {
         block: &[Vec<u8>],
         guard: &mut Option<&mut SignStateGuard>,
     ) -> Result<(), String> {
-        let Some(value) = self.consume_pushed(|kind| matches!(kind, PushedKind::Multisig)) else {
+        let Some((pushed, value)) =
+            self.consume_pushed(|kind| matches!(kind, PushedKind::Multisig))
+        else {
             return Err(HOST_REASON_NO_PUSHED.to_string());
         };
-        let (multisig, rest) = Multisig::try_decode_from(value.as_slice())
-            .map_err(|_| HOST_REASON_PUSHED_TYPE.to_string())?;
-        if !rest.is_empty() || !multisig.message.is_empty() {
-            return Err(HOST_REASON_PUSHED_TYPE.to_string());
+        let verdict = (|| {
+            let (multisig, rest) = Multisig::try_decode_from(value.as_slice())
+                .map_err(|_| HOST_REASON_PUSHED_TYPE.to_string())?;
+            if !rest.is_empty() || !multisig.message.is_empty() {
+                return Err(HOST_REASON_PUSHED_TYPE.to_string());
+            }
+            let Some(challenge) = self.run.challenge.clone() else {
+                return Err(HOST_REASON_CHALLENGE.to_string());
+            };
+            let key = Self::resolve_public_input_key(key_id, block)?;
+            crate::signature::verify_standalone(&value, &key, &challenge, guard.as_deref_mut())
+                .map_err(|error| error.to_string())
+        })();
+        match verdict {
+            Err(reason) => {
+                self.restore_pushed(pushed);
+                Err(reason)
+            }
+            ok => ok,
         }
-        let Some(challenge) = self.run.challenge.clone() else {
-            return Err(HOST_REASON_CHALLENGE.to_string());
-        };
-        let key = Self::resolve_public_input_key(key_id, block)?;
-        crate::signature::verify_standalone(&value, &key, &challenge, guard.as_deref_mut())
-            .map_err(|error| error.to_string())
     }
 
     /// take the first unconsumed pushed value of one kind, in push order
     ///
-    /// The zoo checks consume their pushed values first-unconsumed in push
-    /// order: the earliest value the push instructions carried under the
-    /// kind the check consumes, and one no earlier check consumed, is the
-    /// check's value. Every other value keeps its place in the ledger for
-    /// the checks that follow.
-    fn consume_pushed(&mut self, wanted: impl Fn(&PushedKind) -> bool) -> Option<Vec<u8>> {
+    /// The material-consuming checks consume their pushed values
+    /// first-unconsumed in push order: the earliest value the push
+    /// instructions carried under the kind the check consumes, and one no
+    /// earlier check consumed, is the check's value. Every other value
+    /// keeps its place in the ledger for the checks that follow. The
+    /// returned index names the ledger position the value keeps: a failed
+    /// check hands it to [`ScriptContext::restore_pushed`].
+    fn consume_pushed(&mut self, wanted: impl Fn(&PushedKind) -> bool) -> Option<(usize, Vec<u8>)> {
         let index = self
             .run
             .pushed_values
             .iter()
             .position(|pushed| !pushed.consumed && wanted(&pushed.kind))?;
         self.run.pushed_values[index].consumed = true;
-        Some(self.run.pushed_values[index].value.clone())
+        Some((index, self.run.pushed_values[index].value.clone()))
+    }
+
+    /// return a consumed pushed value to the ledger
+    ///
+    /// A failed check returns the value it consumed: the value rides
+    /// unconsumed again, so a check that follows, the other referenced
+    /// check of an [`Instruction::Or`] verdict included, consumes the same
+    /// material.
+    fn restore_pushed(&mut self, index: usize) {
+        self.run.pushed_values[index].consumed = false;
     }
 
     /// the freshness check of a program run
@@ -1387,11 +1461,15 @@ impl ScriptContext {
     /// canonical public-key attribute. A program that carries a
     /// public-input block pins the key once more: the key equals at least
     /// one declared public-input value, the any-declared-pin rule the
-    /// standing locks of the Provenance Logs Specification keep. The family
-    /// proof then verifies over the paired challenge.
+    /// standing locks of the Provenance Logs Specification keep. The check
+    /// then consumes the first unconsumed pushed `Multisig` of the run's
+    /// ledger — its embedded message is empty, so the material signs the
+    /// squeeze alone — and verifies it over the recorded challenge under
+    /// the resolved key through the stateful guard. A failed check returns
+    /// its consumed material to the ledger.
     #[allow(clippy::too_many_arguments)]
     fn run_check_signature(
-        &self,
+        &mut self,
         key_id: &[u8],
         label: &[u8],
         block: &[Vec<u8>],
@@ -1425,103 +1503,28 @@ impl ScriptContext {
         if !block.is_empty() && !block.iter().any(|pin| pin.as_slice() == key.as_slice()) {
             return Err(HOST_REASON_PIN.to_string());
         }
-        let mut native = [0u8; 32];
-        native.copy_from_slice(&challenge);
-        match VerifyResult::of(verifier::verify_proof(
-            multiproof,
-            &native,
-            guard.as_deref_mut(),
-        )) {
-            VerifyResult::Valid => Ok(()),
-            VerifyResult::Invalid(reason) => Err(reason),
-        }
-    }
-
-    /// the declared-slot evidence check of a program run
-    ///
-    /// The slot id addresses one slot of the run's declaration by its
-    /// declaration-order index in canonical varuint form. The fail-closed
-    /// semantics keep their shape:
-    ///
-    /// - a declaration that declares none makes the check undeclared;
-    /// - a run that carries no evidence container is the declared slot
-    ///   whose entry carries no blob: a failed check, which consumes one
-    ///   from the run's check count;
-    /// - a slot id that does not decode as one canonical varuint index, and
-    ///   an index past the declared slots, are undeclared and consume no
-    ///   count, and so is an addressed slot that admits no codec class the
-    ///   evidence's proof codec resolves to;
-    /// - an admitted slot rides the native pipeline under the run's guard,
-    ///   and the verdict rule pairs the challenge the evidence's own
-    ///   derivation produces with the run's recorded squeeze. A pipeline
-    ///   failure and a pairing failure are both a false verdict, which
-    ///   consumes one from the count; a backed verdict consumes nothing.
-    fn run_check_evidence(
-        &mut self,
-        slot_id: &[u8],
-        evidence: Option<&Multiproof>,
-        position: &UpdateContext,
-        guard: &mut Option<&mut SignStateGuard>,
-    ) -> Result<(), String> {
-        // the record guard runs before any check: a rejected guard consumes
-        // no check
-        if let Some(reason) = self.record_guard_mismatch(position) {
-            return Err(reason.to_string());
-        }
-        // no declared slots make the check undeclared; the declared slot
-        // whose entry carries no blob is a failed check, and it consumes one
-        if self.declaration.is_empty() {
-            return Err(HOST_REASON_UNDECLARED.to_string());
-        }
-        let Some(multiproof) = evidence else {
-            let verdict = self.evidence_check_fail(HOST_REASON_EMPTY_SLOT.to_string());
-            return match verdict {
-                VerifyResult::Valid => Ok(()),
-                VerifyResult::Invalid(reason) => Err(reason),
-            };
+        let key =
+            Multikey::try_from(key.as_slice()).map_err(|_| HOST_REASON_KEY_DECODE.to_string())?;
+        let Some((pushed, value)) =
+            self.consume_pushed(|kind| matches!(kind, PushedKind::Multisig))
+        else {
+            return Err(HOST_REASON_NO_PUSHED.to_string());
         };
-        // the slot id addresses a declaration slot by its canonical varuint
-        // index; another form, and an index past the slots, are undeclared
-        let index = match Varuint::<usize>::try_decode_from(slot_id) {
-            Ok((index, [])) => *index,
-            _ => return Err(HOST_REASON_UNDECLARED.to_string()),
-        };
-        let slots = self.declaration.slots();
-        if index >= slots.len() {
-            return Err(HOST_REASON_UNDECLARED.to_string());
-        }
-        // the addressed slot must admit the run's evidence over the same
-        // classification the first-admitting match applies
-        let admitted = suite_for_proof_codec(multiproof.codec()).is_some_and(|row| {
-            slots[index].admits(
-                multiproof.purpose().id(),
-                row.class,
-                row.one_time == OneTimeProperty::OneTime,
-            )
-        });
-        if !admitted {
-            return Err(HOST_REASON_UNDECLARED.to_string());
-        }
-        // the pipeline under the run's guard, then the verdict rule's
-        // pairing of the recorded squeeze against the evidence derivation
-        if let Err(error) = verifier::verify_evidence(multiproof, position, guard.as_deref_mut()) {
-            let verdict = self.evidence_check_fail(error.to_string());
-            return match verdict {
-                VerifyResult::Valid => Ok(()),
-                VerifyResult::Invalid(reason) => Err(reason),
-            };
-        }
-        if self.challenge_pairs(multiproof) {
-            match self.evidence_check_succeed() {
-                VerifyResult::Valid => Ok(()),
-                VerifyResult::Invalid(reason) => Err(reason),
+        let verdict = (|| {
+            let (multisig, rest) = Multisig::try_decode_from(value.as_slice())
+                .map_err(|_| HOST_REASON_PUSHED_TYPE.to_string())?;
+            if !rest.is_empty() || !multisig.message.is_empty() {
+                return Err(HOST_REASON_PUSHED_TYPE.to_string());
             }
-        } else {
-            let verdict = self.evidence_check_fail(HOST_REASON_CHALLENGE.to_string());
-            match verdict {
-                VerifyResult::Valid => Ok(()),
-                VerifyResult::Invalid(reason) => Err(reason),
+            crate::signature::verify_standalone(&value, &key, &challenge, guard.as_deref_mut())
+                .map_err(|error| error.to_string())
+        })();
+        match verdict {
+            Err(reason) => {
+                self.restore_pushed(pushed);
+                Err(reason)
             }
+            ok => ok,
         }
     }
 
@@ -1676,11 +1679,28 @@ impl ScriptContext {
             .map_err(|error| format!("the engine rejects the family proof: {error}"))
     }
 
-    /// the number of check operations the run consumed from the check
-    /// count, the declared check position the winner rules compare
+    /// the number of failed check operations the run consumed from its
+    /// check count
+    ///
+    /// The check-count cap guards this raw failed-check count. The winner
+    /// rules compare the declared check position instead
+    /// ([`Self::declared_check_position`]).
     #[must_use]
     pub fn failed_checks(&self) -> usize {
         self.checks
+    }
+
+    /// the declared check position of the run's succeeded verdict
+    ///
+    /// The declared check position of the succeeded check is the count of
+    /// the checks that failed before it: the check-count ladder the
+    /// winner rules of the Provenance Logs Specification compare. The
+    /// run's `and` and `or` verdicts set the position at their execution,
+    /// and the bind of a new run clears it, so the value a verifier run
+    /// leaves behind is the position of that run's own closing verdict.
+    #[must_use]
+    pub fn declared_check_position(&self) -> usize {
+        self.declared
     }
 
     // -- the registry operations ------------------------------------------
@@ -1708,10 +1728,7 @@ impl ScriptContext {
     ///
     /// Each row carries the registry row's key codec, its suite string, its
     /// activation status as `1`/`0`, its scheme class as the class's wire
-    /// byte, and its one-time property as the property's wire byte. The
-    /// declaration of a governing script reads the class and the one-time
-    /// property off these rows: every slot of a governing declaration
-    /// admits one-time-classified codecs only.
+    /// byte, and its one-time property as the property's wire byte.
     #[must_use]
     pub fn scheme_suite_registry(&self) -> Vec<(u64, String, u8, u8, u8)> {
         crate::registry::SCHEME_SUITES
@@ -1737,7 +1754,7 @@ impl ScriptContext {
 ///
 /// This is the conversion the host runs for `evidence-validate`,
 /// `evidence-check-freshness`, `evidence-check-path`, `evidence-check-key`,
-/// `check-sig`, and `check-evidence`: the record arrives as bare fields of
+/// and `check-sig`: the record arrives as bare fields of
 /// the WIT type, and the link fields decode here as the canonical multihash
 /// encodings a record of no trailing bytes carries. The trailing
 /// `log_vlad` and `update_content` fields carry the host-owned values the
@@ -1797,10 +1814,8 @@ pub type KvpPairs = BTreeMap<String, KvpValue>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declaration::Slot;
     use crate::error::MultiproofError;
-    use crate::registry::SchemeClass;
-    use crate::role::{Purpose, null_link};
+    use crate::role::null_link;
     use multi_codec::Codec;
     use multi_hash::Builder as HashBuilder;
     use multi_key::ViewBuilder as MultikeyViewBuilder;
@@ -1830,23 +1845,12 @@ mod tests {
         );
         let mut proposed: KvpPairs = BTreeMap::new();
         proposed.insert("text".to_string(), KvpValue::Str("message".to_string()));
-        // the declaration admits a key-publication statement of the
-        // single-signer class: the publication evidence the check-evidence
-        // tests feed rides it
-        let declaration = Declaration::from_slots([Slot::admitting(
-            [Purpose::KeyPublicationAuthorization.id()],
-            [SchemeClass::SingleSigner],
-            false,
-        )
-        .unwrap()])
-        .unwrap();
         ScriptContext::new(
             current,
             proposed,
             "unit/".to_string(),
             HOST_LOG_VLAD.to_vec(),
             HOST_UPDATE_CONTENT.to_vec(),
-            declaration,
         )
     }
 
@@ -2313,14 +2317,21 @@ mod tests {
             .unwrap()
             .clone();
 
-        // the prover run deposits the key material under one opaque id
+        // the prover run deposits the key material and the signature
+        // material under their opaque ids
         let mut supplied = SuppliedValues::new();
         supplied.insert(b"stage-note".to_vec(), wire);
+        supplied.insert(b"stage-sig".to_vec(), Vec::from(multiproof.payload()));
         let prover = Program::new(
             ProgramRole::Prover,
-            vec![Instruction::Push {
-                data_id: b"stage-note".to_vec(),
-            }],
+            vec![
+                Instruction::Push {
+                    data_id: b"stage-note".to_vec(),
+                },
+                Instruction::Push {
+                    data_id: b"stage-sig".to_vec(),
+                },
+            ],
         )
         .unwrap();
         context
@@ -2328,13 +2339,19 @@ mod tests {
             .unwrap();
 
         // the verifier run resolves the check's key id from the deposited
-        // table the open copied: the key binds the evidence's canonical
-        // key material and the proof verifies over the recorded squeeze
+        // table the open copied: the key binds the evidence's canonical key
+        // material, the push instruction carries the deposited signature
+        // material into the ledger, and the check verifies it over the
+        // recorded squeeze
         let mut instructions = vec![Instruction::Open];
         instructions.extend(absorbs_over(&canonical_absorb_ids()));
         instructions.push(Instruction::Challenge {
             label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
             out_len: 32,
+        });
+        instructions.push(Instruction::PushProof {
+            path: b"stage-sig".to_vec(),
+            expected_type: b"multisig".to_vec(),
         });
         instructions.push(Instruction::CheckSignature {
             key_id: b"stage-note".to_vec(),
@@ -2661,192 +2678,6 @@ mod tests {
     }
 
     #[test]
-    fn test_program_check_evidence_keeps_the_declared_semantics() {
-        // an admitted check under the run's recorded squeeze backs the
-        // verdict and consumes no check: the run re-traces the canon and
-        // squeezes the sign-message challenge the evidence pairs
-        {
-            let mut context = deposits_only("stage");
-            let (evidence, update) = publication();
-            let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
-            let mut instructions = vec![Instruction::Open];
-            instructions.extend(absorbs_over(&canonical_absorb_ids()));
-            instructions.push(Instruction::Challenge {
-                label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
-                out_len: 32,
-            });
-            instructions.push(Instruction::CheckEvidence {
-                slot_id: Vec::from(Varuint(0u64)),
-            });
-            let program = Program::new(ProgramRole::Verifier, instructions).unwrap();
-            context
-                .run_verifier_program(
-                    "stage",
-                    &program,
-                    Some(&multiproof),
-                    &update,
-                    &SuppliedValues::new(),
-                    None,
-                    None,
-                )
-                .unwrap();
-            assert_eq!(context.failed_checks(), 0);
-        }
-
-        // the declared slot whose entry carries no blob is a failed check,
-        // and it consumes one
-        {
-            let mut context = deposits_only("stage");
-            let program = Program::new(
-                ProgramRole::Verifier,
-                vec![
-                    Instruction::Open,
-                    Instruction::Absorb {
-                        data_id: b"seqno".to_vec(),
-                    },
-                    Instruction::Absorb {
-                        data_id: b"entry-version".to_vec(),
-                    },
-                    Instruction::Absorb {
-                        data_id: b"protocol-version".to_vec(),
-                    },
-                    Instruction::CheckEvidence {
-                        slot_id: Vec::from(Varuint(0u64)),
-                    },
-                ],
-            )
-            .unwrap();
-            let error = context
-                .run_verifier_program(
-                    "stage",
-                    &program,
-                    None,
-                    &empty_update(),
-                    &SuppliedValues::new(),
-                    None,
-                    None,
-                )
-                .unwrap_err();
-            assert_eq!(error, HOST_REASON_EMPTY_SLOT);
-            assert_eq!(context.failed_checks(), 1);
-        }
-
-        // a declaration that declares none makes the check undeclared, and
-        // an id that does not decode as a slot index stays undeclared; both
-        // consume no count
-        {
-            let mut undeclared = ScriptContext::new(
-                BTreeMap::new(),
-                BTreeMap::new(),
-                "unit/".to_string(),
-                HOST_LOG_VLAD.to_vec(),
-                HOST_UPDATE_CONTENT.to_vec(),
-                Declaration::default(),
-            );
-            let prover = Program::new(ProgramRole::Prover, Vec::new()).unwrap();
-            undeclared
-                .run_prover_program("stage", &prover, None, None, &SuppliedValues::new())
-                .unwrap();
-            let (_, update) = publication();
-            let program = Program::new(
-                ProgramRole::Verifier,
-                vec![
-                    Instruction::Open,
-                    Instruction::Absorb {
-                        data_id: b"seqno".to_vec(),
-                    },
-                    Instruction::Absorb {
-                        data_id: b"entry-version".to_vec(),
-                    },
-                    Instruction::Absorb {
-                        data_id: b"protocol-version".to_vec(),
-                    },
-                    Instruction::CheckEvidence {
-                        slot_id: Vec::from(Varuint(0u64)),
-                    },
-                    Instruction::CheckEvidence {
-                        slot_id: b"not-a-number".to_vec(),
-                    },
-                ],
-            )
-            .unwrap();
-            let error = undeclared
-                .run_verifier_program(
-                    "stage",
-                    &program,
-                    None,
-                    &update,
-                    &SuppliedValues::new(),
-                    None,
-                    None,
-                )
-                .unwrap_err();
-            assert_eq!(error, HOST_REASON_UNDECLARED);
-            assert_eq!(undeclared.failed_checks(), 0);
-        }
-
-        // an index past the declared slots is undeclared and consumes no
-        // count
-        {
-            let mut context = deposits_only("stage");
-            let (evidence, update) = publication();
-            let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
-            let mut instructions = vec![Instruction::Open];
-            instructions.extend(absorbs_over(&canonical_absorb_ids()));
-            instructions.push(Instruction::CheckEvidence {
-                slot_id: Vec::from(Varuint(7u64)),
-            });
-            let program = Program::new(ProgramRole::Verifier, instructions).unwrap();
-            let error = context
-                .run_verifier_program(
-                    "stage",
-                    &program,
-                    Some(&multiproof),
-                    &update,
-                    &SuppliedValues::new(),
-                    None,
-                    None,
-                )
-                .unwrap_err();
-            assert_eq!(error, HOST_REASON_UNDECLARED);
-            assert_eq!(context.failed_checks(), 0);
-        }
-
-        // a record whose log vlad differs from the host's own is the
-        // record guard, and it consumes no count
-        {
-            let mut context = deposits_only("stage");
-            let (evidence, update) = publication();
-            let multiproof = Multiproof::try_from(evidence.as_slice()).unwrap();
-            let mut foreign = update.clone();
-            foreign.log_vlad = b"another vlad".to_vec();
-            let mut instructions = vec![Instruction::Open];
-            instructions.extend(absorbs_over(&canonical_absorb_ids()));
-            instructions.push(Instruction::Challenge {
-                label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
-                out_len: 32,
-            });
-            instructions.push(Instruction::CheckEvidence {
-                slot_id: Vec::from(Varuint(0u64)),
-            });
-            let program = Program::new(ProgramRole::Verifier, instructions).unwrap();
-            let error = context
-                .run_verifier_program(
-                    "stage",
-                    &program,
-                    Some(&multiproof),
-                    &foreign,
-                    &SuppliedValues::new(),
-                    None,
-                    None,
-                )
-                .unwrap_err();
-            assert_eq!(error, HOST_REASON_RECORD_VLAD);
-            assert_eq!(context.failed_checks(), 0);
-        }
-    }
-
-    #[test]
     fn test_the_declared_key_pin_binds_the_program_inputs() {
         let mut context = deposits_only("stage");
         let (evidence, update) = publication();
@@ -2857,17 +2688,22 @@ mod tests {
             .unwrap()
             .clone();
 
-        // the check's key id resolves from the deposited table: the block
-        // that pins the evidence's own key material admits it, and the run
-        // gets past the pin — the family proof verification is the
-        // rejection that follows
+        // the prover run deposits the key material and the signature
+        // material: the verifier's check consumes the pushed multisig after
+        // the pin
         let mut supplied = SuppliedValues::new();
         supplied.insert(b"stage-note".to_vec(), wire.clone());
+        supplied.insert(b"stage-sig".to_vec(), Vec::from(multiproof.payload()));
         let prover = Program::new(
             ProgramRole::Prover,
-            vec![Instruction::Push {
-                data_id: b"stage-note".to_vec(),
-            }],
+            vec![
+                Instruction::Push {
+                    data_id: b"stage-note".to_vec(),
+                },
+                Instruction::Push {
+                    data_id: b"stage-sig".to_vec(),
+                },
+            ],
         )
         .unwrap();
         context
@@ -2880,6 +2716,10 @@ mod tests {
                 instructions.push(Instruction::Challenge {
                     label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
                     out_len: 32,
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-sig".to_vec(),
+                    expected_type: b"multisig".to_vec(),
                 });
                 instructions.push(Instruction::CheckSignature {
                     key_id: b"stage-note".to_vec(),
@@ -2901,10 +2741,13 @@ mod tests {
                 None,
             )
             .unwrap_err();
+        // the run gets past the pin: the recorded squeeze over the pinned
+        // front is not the squeeze the material signs, and the material's
+        // verification is the rejection that follows
         assert_ne!(error, HOST_REASON_PIN);
 
         // a block that carries the key nowhere rejects the check at the
-        // pin, before the family proof verification runs
+        // pin, before the pushed material is consumed
         let program = Program::new_with_public_inputs(
             ProgramRole::Verifier,
             {
@@ -2912,6 +2755,10 @@ mod tests {
                 instructions.push(Instruction::Challenge {
                     label: crate::program::SIGN_MESSAGE_LABEL.to_vec(),
                     out_len: 32,
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-sig".to_vec(),
+                    expected_type: b"multisig".to_vec(),
                 });
                 instructions.push(Instruction::CheckSignature {
                     key_id: b"stage-note".to_vec(),
@@ -3306,6 +3153,214 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, HOST_REASON_NO_PUSHED);
+    }
+
+    #[test]
+    fn test_the_or_verdict_composes_the_referenced_checks() {
+        let container = b"the executing container's canonical wire";
+        let (key_wire, combined, _detached) = zoo_materials(container);
+        let (pinned, _squeeze) = pinned_detached(&key_wire);
+        let block = vec![key_wire, b"pin-1".to_vec(), b"pin-2".to_vec()];
+        let mut context = deposits_only("stage");
+        context.with_vlad_signature(combined);
+        let mut supplied = SuppliedValues::new();
+        supplied.insert(b"stage-detached".to_vec(), pinned);
+
+        // the verdict over two succeeded zoo checks passes
+        let passed = Program::new_with_public_inputs(
+            ProgramRole::Verifier,
+            {
+                let mut instructions = pinned_front();
+                instructions.push(Instruction::Challenge {
+                    label: b"zoo-check".to_vec(),
+                    out_len: 32,
+                });
+                instructions.push(Instruction::PushVladSignature);
+                instructions.push(Instruction::CheckCombinedSignature {
+                    key_id: public_id(0),
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-detached".to_vec(),
+                    expected_type: b"multisig".to_vec(),
+                });
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(0),
+                });
+                instructions.push(Instruction::Or {
+                    first: 6,
+                    second: 8,
+                });
+                instructions
+            },
+            block.clone(),
+        )
+        .unwrap();
+        context
+            .run_verifier_program(
+                "stage",
+                &passed,
+                None,
+                &empty_update(),
+                &supplied,
+                Some(container),
+                None,
+            )
+            .unwrap();
+        assert_eq!(context.failed_checks(), 0);
+
+        // a failed check returns the material it consumed to the ledger:
+        // the other referenced check consumes the same value, and its
+        // success is the count the run consumes alone
+        let mut rollback_context = deposits_only("stage");
+        let rollback_supplied = supplied.clone();
+        let rollback = Program::new_with_public_inputs(
+            ProgramRole::Verifier,
+            {
+                let mut instructions = pinned_front();
+                instructions.push(Instruction::Challenge {
+                    label: b"zoo-check".to_vec(),
+                    out_len: 32,
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-detached".to_vec(),
+                    expected_type: b"multisig".to_vec(),
+                });
+                // the first referenced check's key operand decodes to no
+                // key: the check fails and returns the value it consumed
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(1),
+                });
+                // the second referenced check consumes the returned value
+                // and verifies it
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(0),
+                });
+                instructions.push(Instruction::Or {
+                    first: 6,
+                    second: 7,
+                });
+                instructions
+            },
+            block.clone(),
+        )
+        .unwrap();
+        rollback_context
+            .run_verifier_program(
+                "stage",
+                &rollback,
+                None,
+                &empty_update(),
+                &rollback_supplied,
+                Some(container),
+                None,
+            )
+            .expect(
+                "the run keeps executing past the failed check, and the \
+                verdict composes the run's verdict over the succeeded check",
+            );
+        // the run's rejection stays away from the succeeded composition:
+        // the closing verdict returns the unit the composition returns
+        // the failed first check consumed one from the run's check count,
+        // and the declared check position of the succeeded check is the
+        // count of the checks that failed before it
+        assert_eq!(rollback_context.failed_checks(), 1);
+        assert_eq!(rollback_context.declared_check_position(), 1);
+
+        // the verdict over two failed checks rejects: the composition
+        // recomposes the run's first check failure, and both failures
+        // consume from the run's check count
+        let mut second_context = deposits_only("stage");
+        let second_supplied = supplied.clone();
+        let failing = Program::new_with_public_inputs(
+            ProgramRole::Verifier,
+            {
+                let mut instructions = pinned_front();
+                instructions.push(Instruction::Challenge {
+                    label: b"zoo-check".to_vec(),
+                    out_len: 32,
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-detached".to_vec(),
+                    expected_type: b"multisig".to_vec(),
+                });
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(1),
+                });
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(2),
+                });
+                instructions.push(Instruction::Or {
+                    first: 6,
+                    second: 7,
+                });
+                instructions
+            },
+            block.clone(),
+        )
+        .unwrap();
+        let error = second_context
+            .run_verifier_program(
+                "stage",
+                &failing,
+                None,
+                &empty_update(),
+                &second_supplied,
+                Some(container),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error, HOST_REASON_KEY_DECODE);
+        assert_eq!(second_context.failed_checks(), 2);
+
+        // a run whose material satisfies the first check of the ladder
+        // succeeds: the declared check position of the succeeded check
+        // counts no failed check before it, and the failed branch the
+        // composition satisfied carries into no rejection
+        let mut ladder_context = deposits_only("stage");
+        let ladder_supplied = supplied.clone();
+        let ladder = Program::new_with_public_inputs(
+            ProgramRole::Verifier,
+            {
+                let mut instructions = pinned_front();
+                instructions.push(Instruction::Challenge {
+                    label: b"zoo-check".to_vec(),
+                    out_len: 32,
+                });
+                instructions.push(Instruction::PushProof {
+                    path: b"stage-detached".to_vec(),
+                    expected_type: b"multisig".to_vec(),
+                });
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(0),
+                });
+                // the second referenced check consumes no value: the
+                // ledger is drained, the check fails, and the verdict
+                // composes over the succeeded first check
+                instructions.push(Instruction::CheckDetachedSignature {
+                    key_id: public_id(1),
+                });
+                instructions.push(Instruction::Or {
+                    first: 6,
+                    second: 7,
+                });
+                instructions
+            },
+            block,
+        )
+        .unwrap();
+        ladder_context
+            .run_verifier_program(
+                "stage",
+                &ladder,
+                None,
+                &empty_update(),
+                &ladder_supplied,
+                Some(container),
+                None,
+            )
+            .unwrap();
+        assert_eq!(ladder_context.failed_checks(), 1);
+        assert_eq!(ladder_context.declared_check_position(), 0);
     }
 
     /// the engine-family fixtures and the run tests over the deposit

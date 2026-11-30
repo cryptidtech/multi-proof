@@ -54,8 +54,8 @@
 use crate::error::MultiproofError;
 use crate::role::Purpose;
 use crate::{
-    Declaration, Error, Family, Multiproof, UpdateContext, allowlist, freshness, host, policy,
-    program, signature, xeddsa,
+    Error, Family, Multiproof, UpdateContext, allowlist, freshness, host, policy, program,
+    signature, xeddsa,
 };
 use multi_sponge::Multisponge;
 use multi_trait::{EncodeInto as _, TryDecodeFrom as _};
@@ -206,10 +206,11 @@ pub fn verify_evidence(
 ///    program for the event's key path and the pin check compares its
 ///    digest before execution; the program run derives the `sign-message`
 ///    challenge over the evidence sponge. A pinned program that carries a
-///    declared-slot check instruction rejects before its run — those
-///    checks ride the declared-slot surface of the governing declaration
-///    — and a consult that selects nothing derives the challenge through
-///    the canonical default program instead;
+///    proof-family check instruction rejects before its run — those
+///    checks verify proof-family material the run carries no pushed
+///    values and no canonical container for — and a consult that selects
+///    nothing derives the challenge through the canonical default program
+///    instead;
 /// 7. the family verification: the proof payload verifies under its
 ///    family's rules for the recorded challenge;
 /// 8. the one-time guard recording through the stateful-key bookkeeping.
@@ -218,7 +219,7 @@ pub fn verify_evidence(
 /// is the longest match of the event's key path selects, an earlier entry
 /// wins an equal-length tie, and a key path no entry prefixes selects the
 /// canonical default program. A program the run rejects — a wrong role, a
-/// data id its resolvers serve to no value, a declared-slot check
+/// data id its resolvers serve to no value, a proof-family check
 /// instruction, or a squeeze outside the canonical `sign-message`
 /// specification — rejects the verification fail closed.
 ///
@@ -275,12 +276,11 @@ pub fn verify(
 /// program's absorb steps resolve over the evidence container and the
 /// update record, and its challenge steps record their squeezes. A pinned
 /// program that opens a deposit table of its own or that carries a
-/// proof-family check instruction — `check-signature`, `check-evidence`,
-/// `verify-family`, `check-combined-signature`, or
-/// `check-detached-signature` — rejects before the run completes: the
-/// table open belongs to the pipeline, and those instructions verify
-/// proof-family material this run carries no governing declaration, no
-/// pushed values, and no canonical container for. The run's recorded
+/// proof-family check instruction — `check-signature`, `verify-family`,
+/// `check-combined-signature`, or `check-detached-signature` — rejects
+/// before the run completes: the table open belongs to the pipeline, and
+/// those instructions verify proof-family material this run carries no
+/// pushed values and no canonical container for. The run's recorded
 /// squeeze carries the challenge the family verification binds the proof
 /// payload against: the label must be the `sign-message` label and the
 /// squeeze must carry its canonical 32 octets, so a program that squeezes
@@ -289,7 +289,7 @@ pub fn verify(
 /// # Errors
 ///
 /// Reports [`MultiproofError::InvalidProofPayload`] when the program
-/// carries a declared-slot check instruction, when the run rejects, or
+/// carries a proof-family check instruction, when the run rejects, or
 /// when the run records no canonical `sign-message` squeeze.
 fn policy_run_challenge(
     program: &Program,
@@ -299,7 +299,6 @@ fn policy_run_challenge(
     for instruction in program.instructions() {
         match instruction {
             Instruction::CheckSignature { .. }
-            | Instruction::CheckEvidence { .. }
             | Instruction::VerifyFamily { .. }
             | Instruction::CheckCombinedSignature { .. }
             | Instruction::CheckDetachedSignature { .. } => {
@@ -317,7 +316,6 @@ fn policy_run_challenge(
         "pipeline/".to_string(),
         context.log_vlad.clone(),
         context.update_content.clone(),
-        Declaration::default(),
     );
     // the empty deposit table: the bare prover run records the table the
     // executor-prepended open loads
@@ -365,87 +363,6 @@ fn policy_run_challenge(
     let mut challenge = [0u8; SIGN_MESSAGE_LEN];
     challenge.copy_from_slice(bytes);
     Ok(challenge)
-}
-
-/// the ordered declaration run's outcome
-///
-/// The outcome carries the run's check count, the checks the run consumed
-/// under the `check-evidence` semantics. For a governing script's
-/// conformant call order the count is the declared check position of the
-/// check that succeeded, which is the count the winner rules of the
-/// provenance-log protocol compare.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeclarationRun {
-    /// a declared check succeeded at the run's check count
-    Succeeded(usize),
-    /// no declared check succeeded: the run consumed the reported count
-    Rejected(usize),
-}
-
-/// run the ordered declaration over the run's evidence slots
-///
-/// The declaration of a multi-check verification script is the ordered
-/// coverage contract of the run: the slot at index `k` is the declared
-/// check at check position `k`, and the run walks the declared positions
-/// in declaration order, which is the governing script's call order. The
-/// `evidence` slots carry the run's evidence blobs in that order, `None`
-/// for a declared slot whose entry carries no blob.
-///
-/// The run applies the `check-evidence` semantics fail closed:
-///
-/// - a declared slot whose entry carries the evidence blob verifies
-///   through the native pipeline, and a false verdict consumes one from
-///   the run's check count;
-/// - a declared slot whose entry carries no blob is a failed check, and
-///   it consumes one from the run's check count;
-/// - evidence that no declared slot admits, and a blob that does not
-///   decode, is undeclared: the check fails closed and consumes no count.
-///
-/// A verdict the pipeline backs ends the run, so no further check runs.
-/// The run is single-pass in declaration order: a feed longer than the
-/// declaration rides no declared slot past it. The evidence blob of a
-/// declared slot rides the first slot in declaration order that admits
-/// its kind and codec classification
-/// ([`Declaration::matched_evidence_slot`]), so for a governing script's
-/// conformant call order the run's consumed check count is the declared
-/// check position of the check that succeeded.
-///
-/// The script host carries the run's check bound against its own counter;
-/// the declaration's slot bound of [`crate::MAX_SLOTS`] bounds the walk,
-/// so the run terminates on every declaration.
-#[must_use]
-pub fn verify_declaration(
-    declaration: &Declaration,
-    update: &UpdateContext,
-    evidence: &[Option<&[u8]>],
-    mut guard: Option<&mut SignStateGuard>,
-) -> DeclarationRun {
-    let mut consumed = 0usize;
-    for position in 0..declaration.slots().len() {
-        match evidence.get(position).copied().flatten() {
-            // a declared slot whose entry carries no blob is a failed
-            // check, and it consumes one
-            None => consumed += 1,
-            Some(blob) => {
-                // evidence that no declared slot admits, and a blob that
-                // does not decode, is undeclared: the check fails closed
-                // and consumes no count
-                let Ok(multiproof) = Multiproof::try_from(blob) else {
-                    continue;
-                };
-                if declaration.matched_evidence_slot(&multiproof).is_none() {
-                    continue;
-                }
-                // a verdict the pipeline backs ends the run; a false
-                // verdict consumes one and the walk carries on
-                if verify_evidence(&multiproof, update, guard.as_deref_mut()).is_ok() {
-                    return DeclarationRun::Succeeded(consumed);
-                }
-                consumed += 1;
-            }
-        }
-    }
-    DeclarationRun::Rejected(consumed)
 }
 
 /// the freshness gate of the uniform pipeline's verification entries
@@ -796,7 +713,7 @@ mod tests {
     use super::*;
     use crate::Builder;
     use crate::role::null_link;
-    use crate::{Family, Purpose, Role, SchemeClass, Slot};
+    use crate::{Family, Purpose, Role};
     use multi_codec::Codec;
     use multi_key::{Multikey, ViewBuilder as MultikeyViewBuilder};
     use multi_sponge::SpongeMode;
@@ -1286,170 +1203,6 @@ mod tests {
         ));
     }
 
-    /// the declaration slot the run tests admit evidence through: the
-    /// log-event-authorization purpose over the single-signer class,
-    /// reusable codecs included, as an extended-governing declaration
-    /// admits
-    fn single_signer_slot() -> Slot {
-        Slot::admitting(
-            [Purpose::LogEventAuthorization.id()],
-            [SchemeClass::SingleSigner],
-            false,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn test_verify_declaration_reports_the_declared_positions() {
-        let (secret, public) = ml_dsa_65_keypair();
-        let position = position();
-        let update = update_context(&position, &public);
-        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
-        let bytes = Vec::from(pop.proof.clone());
-
-        // one declared slot holding a backed verdict: the run succeeds at
-        // the count 0
-        let one = Declaration::from_slots([single_signer_slot()]).unwrap();
-        assert_eq!(
-            verify_declaration(&one, &update, &[Some(&bytes)], None),
-            DeclarationRun::Succeeded(0)
-        );
-
-        // two declared slots holding the evidence at the second: the slot
-        // at position 0 fed no blob consumes one, and the run succeeds at
-        // the count 1, the succeeded check's declared position
-        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
-        assert_eq!(
-            verify_declaration(&two, &update, &[None, Some(&bytes)], None),
-            DeclarationRun::Succeeded(1)
-        );
-
-        // a feed shorter than the declaration is a missing blob at every
-        // declared slot past it
-        let short: [Option<&[u8]>; 2] = [None, None];
-        assert_eq!(
-            verify_declaration(&two, &update, &short[..1], None),
-            DeclarationRun::Rejected(2)
-        );
-
-        // a feed longer than the declaration rides nothing past it: the
-        // walk is single-pass in declaration order
-        let long: [Option<&[u8]>; 3] = [None, Some(&bytes), None];
-        assert_eq!(
-            verify_declaration(&two, &update, &long, None),
-            DeclarationRun::Succeeded(1)
-        );
-    }
-
-    #[test]
-    fn test_verify_declaration_consumes_a_false_verdict() {
-        let (secret, public) = ml_dsa_65_keypair();
-        let position = position();
-        let update = update_context(&position, &public);
-        // the declared evidence whose freshness folds a foreign subject:
-        // the slot admits it, and the pipeline verdict is false
-        let mut foreign_position = position.clone();
-        foreign_position.subject = b"another-subject".to_vec();
-        let foreign_pop =
-            crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &foreign_position).unwrap();
-        let foreign = Vec::from(foreign_pop.proof.clone());
-        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
-        let bytes = Vec::from(pop.proof.clone());
-
-        let one = Declaration::from_slots([single_signer_slot()]).unwrap();
-        // the false verdict consumes one, and the run rejects
-        assert_eq!(
-            verify_declaration(&one, &update, &[Some(&foreign)], None),
-            DeclarationRun::Rejected(1)
-        );
-        // a false verdict at position 0 and a backed verdict at position 1:
-        // the consumption of the succeeded check is the count 1
-        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
-        assert_eq!(
-            verify_declaration(&two, &update, &[Some(&foreign), Some(&bytes)], None),
-            DeclarationRun::Succeeded(1)
-        );
-    }
-
-    #[test]
-    fn test_verify_declaration_fails_closed_on_undeclared_evidence() {
-        let (secret, public) = ml_dsa_65_keypair();
-        let position = position();
-        let update = update_context(&position, &public);
-        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
-        let bytes = Vec::from(pop.proof.clone());
-
-        // a one-time-only slot does not admit the reusable-classified
-        // codec: the evidence is undeclared and consumes no count
-        let one_time_only = Slot::admitting(
-            [Purpose::LogEventAuthorization.id()],
-            [SchemeClass::SingleSigner],
-            true,
-        )
-        .unwrap();
-        let one = Declaration::from_slots([one_time_only]).unwrap();
-        assert_eq!(
-            verify_declaration(&one, &update, &[Some(&bytes)], None),
-            DeclarationRun::Rejected(0)
-        );
-
-        // evidence whose kind no slot admits is undeclared the same way
-        let publication_pop = crate::create_key_publication_pop(
-            &secret,
-            "ml-dsa-65-v1",
-            update.published_path.as_bytes(),
-            &position,
-        )
-        .unwrap();
-        let publication = Vec::from(publication_pop.proof.clone());
-        assert_eq!(
-            verify_declaration(&one, &update, &[Some(&publication)], None),
-            DeclarationRun::Rejected(0)
-        );
-
-        // a blob that does not decode is undeclared too: the declared
-        // check around it reports failure and consumes no count, and the
-        // backed verdict at the next position succeeds at the count 0
-        let two = Declaration::from_slots([single_signer_slot(), single_signer_slot()]).unwrap();
-        assert_eq!(
-            verify_declaration(
-                &two,
-                &update,
-                &[Some(b"not a container"), Some(&bytes)],
-                None
-            ),
-            DeclarationRun::Succeeded(0)
-        );
-    }
-
-    #[test]
-    fn test_verify_declaration_walks_the_root_pattern() {
-        let (secret, public) = ml_dsa_65_keypair();
-        let position = position();
-        let update = update_context(&position, &public);
-        let pop = crate::create_authorization_pop(&secret, "ml-dsa-65-v1", &position).unwrap();
-        let bytes = Vec::from(pop.proof.clone());
-
-        // the root pattern declares one-time codec admission in every
-        // slot: the reusable-classified evidence rides no declared slot,
-        // and the run's count comes from position 0's missing blob alone
-        let pattern = Declaration::root_pattern();
-        assert_eq!(
-            verify_declaration(&pattern, &update, &[None, Some(&bytes)], None),
-            DeclarationRun::Rejected(1)
-        );
-        // the same feed without the undeclared blob consumes one more:
-        // the undeclared evidence itself consumed nothing
-        assert_eq!(
-            verify_declaration(&pattern, &update, &[None, None], None),
-            DeclarationRun::Rejected(2)
-        );
-        // the root pattern's own rules hold in the run's context: the
-        // pattern validates and the reusable evidence rides no slot
-        pattern.validate_root_pattern().unwrap();
-        assert_eq!(pattern.matched_evidence_slot(&pop.proof), None);
-    }
-
     #[test]
     fn test_verify_runs_the_policy_or_the_canonical_program() {
         let (secret, public) = ml_dsa_65_keypair();
@@ -1574,18 +1327,14 @@ mod tests {
         )
         .unwrap();
 
-        // a pinned program that carries a declared-slot check instruction
+        // a pinned program that carries a proof-family check instruction
         // rejects before its run: the check instructions verify
-        // proof-family material, and this run carries no governing
-        // declaration, so their verdict semantics ride the declared-slot
-        // surface alone
+        // proof-family material, and this run carries no pushed values and
+        // no canonical container for them
         let checks = [
             multi_transcript::Instruction::CheckSignature {
                 key_id: b"pipeline/key".to_vec(),
                 label: SIGN_MESSAGE_LABEL.to_vec(),
-            },
-            multi_transcript::Instruction::CheckEvidence {
-                slot_id: b"pipeline/slot".to_vec(),
             },
             multi_transcript::Instruction::VerifyFamily {
                 family_id: 0,

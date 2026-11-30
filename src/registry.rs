@@ -8,9 +8,9 @@
 //! container family the suite serves, how large a proof it accepts, and
 //! which purposes its statements may carry. Each row also carries two
 //! classification fields, the scheme class and the one-time property: the
-//! class feeds the check positions of a governing declaration and the
-//! winner rules of the provenance-log protocol, and the one-time property
-//! marks the codecs whose proofs consume a one-time state position.
+//! class feeds the winner rules of the provenance-log protocol, and the
+//! one-time property marks the codecs whose proofs consume a one-time
+//! state position.
 //!
 //! Suites the crate registers without implementing are
 //! [`SuiteStatus::GatePending`] and fail closed at statement validation
@@ -105,9 +105,8 @@ impl SuiteRoles {
 /// `threshold` codec checks its proof over a t-of-n share set. Every row of
 /// this version classifies `single-signer`: a threshold codec enters
 /// through the site-local extension of a threshold scheme. The class feeds
-/// the check positions of a governing declaration
-/// ([`crate::declaration`]) and the winner rules of the provenance-log
-/// protocol, where the threshold class outranks the single-signer class.
+/// the winner rules of the provenance-log protocol, where the threshold
+/// class outranks the single-signer class.
 #[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
 pub enum SchemeClass {
     /// the codec binds its proof to one public key
@@ -145,8 +144,7 @@ impl SchemeClass {
 /// datum is the codec's one-time state position; a `reusable` codec carries
 /// no such consumption. The XMSS rows, the Lamport-Merkle rows, and the
 /// MPCitH KEM rows classify `one-time`; every other row classifies
-/// `reusable`. A governing declaration admits one-time codecs only, so the
-/// evidence a governing run verifies consumes a one-time state position.
+/// `reusable`.
 #[derive(Clone, Copy, Debug, Hash, Ord, PartialOrd, PartialEq, Eq)]
 pub enum OneTimeProperty {
     /// the codec carries no per-proof one-time state

@@ -5,9 +5,10 @@
 //! One instruction is one tag followed by one varbytes argument blob: the
 //! tag names the instruction, and the blob frames the argument fields the
 //! instruction table states. An instruction with no argument fields carries
-//! the empty blob. This version defines the tags 0, 1, and 3 through 16;
-//! tag 2 is removed, and every unknown, reserved, and removed tag rejects
-//! at decode, and so does every octet beyond the stated argument fields.
+//! the empty blob. This version defines the tags 0, 1, and 3 through 17
+//! apart from the removed tag 8; the tags 2 and 8 are removed, and every
+//! unknown, reserved, and removed tag rejects at decode, and so does every
+//! octet beyond the stated argument fields.
 //! The prover side carries `push` only; every other defined instruction is
 //! verifier side, and `absorb` is verifier only.
 
@@ -54,12 +55,6 @@ pub enum Instruction {
         /// the label of the recorded challenge to verify
         label: Vec<u8>,
     },
-    /// Verify the evidence of one declared slot of the multi-check
-    /// declaration. Verifier side.
-    CheckEvidence {
-        /// the slot id of the declared slot
-        slot_id: Vec<u8>,
-    },
     /// Dispatch the family proof verification over the material ids.
     /// Verifier side.
     VerifyFamily {
@@ -79,6 +74,15 @@ pub enum Instruction {
     /// only when both referenced checks succeeded in this run. Verifier
     /// side.
     And {
+        /// the zero-based position of one referenced check instruction
+        first: usize,
+        /// the zero-based position of the other referenced check
+        second: usize,
+    },
+    /// The verdict connective of the zoo checks: the instruction succeeds
+    /// when either referenced check succeeded in this run. Verifier
+    /// side.
+    Or {
         /// the zero-based position of one referenced check instruction
         first: usize,
         /// the zero-based position of the other referenced check
@@ -123,7 +127,7 @@ pub enum Instruction {
 
 impl Instruction {
     /// The tag of the instruction: the defined values 0, 1, and 3 through
-    /// 16 of this version.
+    /// 17 of this version apart from the removed tag 8.
     #[must_use]
     pub const fn tag(&self) -> u64 {
         match self {
@@ -134,10 +138,10 @@ impl Instruction {
             Self::CheckPath => 5,
             Self::CheckKey => 6,
             Self::CheckSignature { .. } => 7,
-            Self::CheckEvidence { .. } => 8,
             Self::VerifyFamily { .. } => 9,
             Self::Push { .. } => 10,
             Self::And { .. } => 11,
+            Self::Or { .. } => 17,
             Self::PushData { .. } => 12,
             Self::PushProof { .. } => 13,
             Self::PushVladSignature => 14,
@@ -183,9 +187,7 @@ impl Instruction {
             Self::CheckCombinedSignature { key_id } | Self::CheckDetachedSignature { key_id } => {
                 cap_id(key_id.len())?;
             }
-            Self::Absorb { data_id }
-            | Self::Push { data_id }
-            | Self::CheckEvidence { slot_id: data_id } => {
+            Self::Absorb { data_id } | Self::Push { data_id } => {
                 cap_id(data_id.len())?;
             }
             Self::Open
@@ -194,6 +196,7 @@ impl Instruction {
             | Self::CheckKey
             | Self::PushVladSignature
             | Self::And { .. }
+            | Self::Or { .. }
             | Self::VerifyFamily { .. } => {}
         }
         Ok(())
@@ -216,9 +219,6 @@ impl Instruction {
                 wire::encode_varbytes_into(&mut args, key_id);
                 wire::encode_varbytes_into(&mut args, label);
             }
-            Self::CheckEvidence { slot_id } => {
-                wire::encode_varbytes_into(&mut args, slot_id);
-            }
             Self::VerifyFamily {
                 family_id,
                 material_ids,
@@ -226,7 +226,7 @@ impl Instruction {
                 wire::encode_varuint_into(&mut args, *family_id);
                 wire::encode_varbytes_into(&mut args, material_ids);
             }
-            Self::And { first, second } => {
+            Self::And { first, second } | Self::Or { first, second } => {
                 wire::encode_varuint_into(&mut args, *first);
                 wire::encode_varuint_into(&mut args, *second);
             }
@@ -257,9 +257,9 @@ impl Instruction {
     /// # Errors
     ///
     /// Returns [`Error::UnknownInstruction`] for a tag outside the defined
-    /// set — the removed tag 2 included — the cap errors of the argument
-    /// fields, and [`Error::MalformedArguments`] when the blob does not
-    /// carry exactly the fields the instruction table states.
+    /// set — the removed tags 2 and 8 included — the cap errors of the
+    /// argument fields, and [`Error::MalformedArguments`] when the blob
+    /// does not carry exactly the fields the instruction table states.
     pub(crate) fn decode(tag: u64, args: &[u8]) -> Result<Self, Error> {
         let (instruction, rest): (Self, &[u8]) = match tag {
             0 => {
@@ -302,16 +302,6 @@ impl Instruction {
                     rest,
                 )
             }
-            8 => {
-                let (slot_id, rest) = wire::decode_varbytes(args).map_err(|e| e.malformed(tag))?;
-                cap_id(slot_id.len())?;
-                (
-                    Self::CheckEvidence {
-                        slot_id: slot_id.to_vec(),
-                    },
-                    rest,
-                )
-            }
             9 => {
                 let (family_id, rest) = wire::decode_varu64(args).map_err(|e| e.malformed(tag))?;
                 let (material_ids, rest) =
@@ -338,6 +328,11 @@ impl Instruction {
                 let (first, rest) = wire::decode_varusize(args).map_err(|e| e.malformed(tag))?;
                 let (second, rest) = wire::decode_varusize(rest).map_err(|e| e.malformed(tag))?;
                 (Self::And { first, second }, rest)
+            }
+            17 => {
+                let (first, rest) = wire::decode_varusize(args).map_err(|e| e.malformed(tag))?;
+                let (second, rest) = wire::decode_varusize(rest).map_err(|e| e.malformed(tag))?;
+                (Self::Or { first, second }, rest)
             }
             12 => {
                 let (path, rest) = wire::decode_varbytes(args).map_err(|e| e.malformed(tag))?;
@@ -393,7 +388,7 @@ impl Instruction {
     }
 }
 
-/// The identifier cap of the data ids, slot ids, key ids, and paths.
+/// The identifier cap of the data ids, key ids, and paths.
 const fn cap_id(len: usize) -> Result<(), Error> {
     if len > MAX_ID_LEN {
         return Err(Error::IdTooLarge {
@@ -456,8 +451,13 @@ mod tests {
                 key_id: b"keys/primary".to_vec(),
                 label: b"sign-message".to_vec(),
             },
-            Instruction::CheckEvidence {
-                slot_id: b"slot".to_vec(),
+            Instruction::And {
+                first: 4,
+                second: 6,
+            },
+            Instruction::Or {
+                first: 4,
+                second: 6,
             },
             Instruction::VerifyFamily {
                 family_id: 7,
@@ -465,10 +465,6 @@ mod tests {
             },
             Instruction::Push {
                 data_id: b"proofs/entry".to_vec(),
-            },
-            Instruction::And {
-                first: 4,
-                second: 6,
             },
             Instruction::PushData {
                 path: b"/entry/vlad".to_vec(),
@@ -485,7 +481,7 @@ mod tests {
                 key_id: b"public:<0>".to_vec(),
             },
         ];
-        let tags: [u64; 16] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let tags: [u64; 16] = [0, 1, 3, 4, 5, 6, 7, 11, 17, 9, 10, 12, 13, 14, 15, 16];
         for (instruction, want) in instructions.iter().zip(tags) {
             assert_eq!(instruction.tag(), want);
             assert!(instruction.check_caps().is_ok());
@@ -500,7 +496,7 @@ mod tests {
 
     #[test]
     fn removed_and_unknown_tags_reject() {
-        for tag in [2u64, 17, 255] {
+        for tag in [2u64, 8, 18, 255] {
             let error = Instruction::decode(tag, &[]).expect_err("undefined tags reject");
             assert!(matches!(error, Error::UnknownInstruction(rejected) if rejected == tag));
         }

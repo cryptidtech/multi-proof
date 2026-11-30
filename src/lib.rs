@@ -92,23 +92,22 @@
 //! ```rust
 //! use multi_proof::{
 //!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, Candidate,
-//!     COMPAT_SIG_CODECS, CONTAINER_VERSION, CreatedMultiproof, CreatedPop, Declaration,
-//!     DeclarationRun, DataView,
+//!     COMPAT_SIG_CODECS, CONTAINER_VERSION, CreatedMultiproof, CreatedPop, DataView,
 //!     DataKind, EncodedMultiproof, Error, Family, KEM_POP_CODECS, KvpPairs, KvpValue,
-//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MAX_SLOTS, MAX_SLOT_ENTRIES, MPCITH_SEED_LABEL,
+//!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MPCITH_SEED_LABEL,
 //!     MPCITH_SEED_LEN, MpcithBinding, Multiproof, MultiproofError, OneTimeProperty,
 //!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, ProverBuilder, ProverBuilderError, ProverMultiproof,
 //!     ProverOutcome, PositionContext, PrefixPolicy,
 //!     ProgramDescriptor, ProgramPolicy, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX,
 //!     SchemeClass, ScriptContext, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE, SiteLocalInputs,
-//!     SignStateGuard, SuppliedValues, Slot, StatementKind, StatementView, Unselected,
+//!     SignStateGuard, SuppliedValues, StatementKind, StatementView, Unselected,
 //!     UpdateContext, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
 //!     authorize_log_event, authorize_purpose, check_key, check_path, create_authorization_pop,
-//!     create_key_publication_pop, create_site_local_pop, declaration_digest, declared_public_key,
+//!     create_key_publication_pop, create_site_local_pop, declared_public_key,
 //!     derive_freshness, is_compat_signature_codec, is_kem_pop_codec, is_pq_signature_codec,
 //!     mpcith_binding, mpcith_program, null_link, select_winner, sign_message_challenge,
 //!     suite_for_key_codec, suite_for_name, suite_for_proof_codec, update_position,
-//!     verify_authorization_pop, verify_declaration, verify_evidence, verify_key_publication_pop,
+//!     verify_authorization_pop, verify_evidence, verify_key_publication_pop,
 //!     verify_proof, verify,
 //! };
 //!
@@ -126,13 +125,13 @@
 //!     is_compat_signature_codec,
 //!     is_kem_pop_codec,
 //! );
-//! let _ = (verify_evidence, verify_declaration, verify_proof, sign_message_challenge);
+//! let _ = (verify_evidence, verify_proof, sign_message_challenge);
 //! let _ = (check_path, check_key, update_position);
 //! let _ = (derive_freshness, null_link);
 //! // the mpcith family surface binds as items
 //! let _ = (mpcith_binding, mpcith_program);
-//! // the declaration and winner-rules surface binds as items
-//! let _ = (declaration_digest, declared_public_key, select_winner);
+//! // the winner-rules surface binds as items
+//! let _ = (declared_public_key, select_winner);
 //! // the generic site-local entry point binds through its own signature
 //! let site_local: for<'a> fn(
 //!     SiteLocalInputs<'a>,
@@ -187,9 +186,6 @@
 //!     core::mem::size_of::<CreatedMultiproof>(),
 //!     core::mem::size_of::<ProverBuilder>(),
 //!     core::mem::size_of::<ProverBuilderError>(),
-//!     core::mem::size_of::<Declaration>(),
-//!     core::mem::size_of::<DeclarationRun>(),
-//!     core::mem::size_of::<Slot>(),
 //!     core::mem::size_of::<Candidate>(),
 //!     core::mem::size_of::<SchemeClass>(),
 //!     core::mem::size_of::<OneTimeProperty>(),
@@ -287,10 +283,6 @@ mod multiproof;
 /// The scheme-suite registry table and its accessors
 pub mod registry;
 
-/// the declaration of a multi-check verification run: the ordered
-/// coverage contract over its evidence slots
-pub mod declaration;
-
 /// the winner rules over competing evidence
 pub mod ladder;
 
@@ -340,11 +332,10 @@ pub use attribute::AttrId;
 /// entry point
 pub use role::{Family, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX, SITE_LOCAL_BASE};
 
-/// the statement protocol verifier entry points, the stateful-key guard,
-/// and the ordered declaration run
+/// the statement protocol verifier entry points and the stateful-key guard
 pub use verifier::{
-    DeclarationRun, SignStateGuard, sign_message_challenge, verify, verify_authorization_pop,
-    verify_declaration, verify_evidence, verify_key_publication_pop, verify_proof,
+    SignStateGuard, sign_message_challenge, verify, verify_authorization_pop, verify_evidence,
+    verify_key_publication_pop, verify_proof,
 };
 
 /// the canonical statement programs, their suite rules, and the program
@@ -388,10 +379,6 @@ pub use registry::{suite_for_key_codec, suite_for_name, suite_for_proof_codec};
 
 /// the scheme-suite classification every row carries
 pub use registry::{OneTimeProperty, SchemeClass};
-
-/// the declaration surface: the ordered coverage contract, its slots, and
-/// its canonical digest
-pub use declaration::{Declaration, MAX_SLOT_ENTRIES, MAX_SLOTS, Slot, declaration_digest};
 
 /// the winner-rules surface: the competitor facts and the one-winner
 /// selection

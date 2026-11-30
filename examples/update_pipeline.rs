@@ -26,7 +26,7 @@ use multi_hash::Multihash;
 use multi_key::{Builder as MultikeyBuilder, Multikey, ViewBuilder as MultikeyViewBuilder};
 use multi_proof::update::UpdateContext;
 use multi_proof::{
-    AttrId, Declaration, Multiproof, ProgramPolicy, ScriptContext, SignStateGuard, SuppliedValues,
+    AttrId, Multiproof, ProgramPolicy, ScriptContext, SignStateGuard, SuppliedValues,
     create_authorization_pop, create_key_publication_pop, default_program, verify,
 };
 use multi_transcript::{Instruction, Program, ProgramDescriptor, ProgramRole};
@@ -100,7 +100,6 @@ fn two_stage_run(evidence: &Multiproof, update: &UpdateContext) -> Vec<u8> {
         "update-pipeline/".to_string(),
         update.log_vlad.clone(),
         update.update_content.clone(),
-        Declaration::default(),
     );
 
     // stage one: the prover run deposits the event's key material

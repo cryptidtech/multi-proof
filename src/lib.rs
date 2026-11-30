@@ -91,15 +91,16 @@
 //!
 //! ```rust
 //! use multi_proof::{
-//!     AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, Candidate,
+//!     absorb_ids, AttrId, AttrKind, AttrView, Attributes, AttributesError, Builder, Candidate,
 //!     COMPAT_SIG_CODECS, CONTAINER_VERSION, CreatedMultiproof, CreatedPop, DataView,
 //!     DataKind, EncodedMultiproof, Error, Family, KEM_POP_CODECS, KvpPairs, KvpValue,
 //!     MAX_ATTRIBUTES, MAX_DECODED_SIZE, MPCITH_SEED_LABEL,
 //!     MPCITH_SEED_LEN, MpcithBinding, Multiproof, MultiproofError, OneTimeProperty,
 //!     PQ_ONLY_SIGIL_CODECS, PROOF_CODECS, ProverBuilder, ProverBuilderError, ProverMultiproof,
-//!     ProverOutcome, PositionContext, PrefixPolicy,
+//!     ProverOutcome, PositionContext, producing_challenge,
 //!     ProgramDescriptor, ProgramPolicy, Purpose, ROLE_NAME_MAX, Role, SCHEME_SUITE_MAX,
-//!     SchemeClass, ScriptContext, SIGN_MESSAGE_LABEL, SIGIL, SITE_LOCAL_BASE, SiteLocalInputs,
+//!     SchemeClass, ScriptContext, SIGN_MESSAGE_LABEL, SIGN_MESSAGE_LEN, SIGIL,
+//!     SITE_LOCAL_BASE, SiteLocalInputs,
 //!     SignStateGuard, SuppliedValues, StatementKind, StatementView, Unselected,
 //!     UpdateContext, VerifyResult, ViewBuilder, ViewKind, authorize_key_publication,
 //!     authorize_log_event, authorize_purpose, check_key, check_path, create_authorization_pop,
@@ -108,7 +109,7 @@
 //!     mpcith_binding, mpcith_program, null_link, select_winner, sign_message_challenge,
 //!     suite_for_key_codec, suite_for_name, suite_for_proof_codec, update_position,
 //!     verify_authorization_pop, verify_evidence, verify_key_publication_pop,
-//!     verify_proof, verify,
+//!     verify_proof, verify, xeddsa_program,
 //! };
 //!
 //! fn assert_kind<K: ViewKind>(_: K) {}
@@ -128,6 +129,8 @@
 //! let _ = (verify_evidence, verify_proof, sign_message_challenge);
 //! let _ = (check_path, check_key, update_position);
 //! let _ = (derive_freshness, null_link);
+//! // the canonical statement programs and the producing challenge bind
+//! let _ = (absorb_ids, xeddsa_program, producing_challenge);
 //! // the mpcith family surface binds as items
 //! let _ = (mpcith_binding, mpcith_program);
 //! // the winner-rules surface binds as items
@@ -150,6 +153,7 @@
 //!     MAX_DECODED_SIZE,
 //!     PROOF_CODECS,
 //!     SIGN_MESSAGE_LABEL,
+//!     SIGN_MESSAGE_LEN,
 //! );
 //! let _ = (SITE_LOCAL_BASE, ROLE_NAME_MAX, SCHEME_SUITE_MAX);
 //! let _ = (PQ_ONLY_SIGIL_CODECS, COMPAT_SIG_CODECS, KEM_POP_CODECS);
@@ -189,7 +193,6 @@
 //!     core::mem::size_of::<Candidate>(),
 //!     core::mem::size_of::<SchemeClass>(),
 //!     core::mem::size_of::<OneTimeProperty>(),
-//!     core::mem::size_of::<PrefixPolicy>(),
 //!     core::mem::size_of::<ProgramDescriptor>(),
 //!     core::mem::size_of::<ScriptContext>(),
 //!     core::mem::size_of::<KvpValue>(),
@@ -350,7 +353,7 @@ pub use program::{
 pub use update::{UpdateContext, check_key, check_path};
 
 /// the key-path program policy selection surface over program digests
-pub use policy::{PrefixPolicy, ProgramDescriptor, ProgramPolicy};
+pub use policy::{ProgramDescriptor, ProgramPolicy};
 
 /// the run-context host backend: the supplied values, the deposit-table
 /// handoff, and their position updates

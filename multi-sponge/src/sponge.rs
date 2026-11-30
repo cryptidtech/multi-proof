@@ -29,7 +29,7 @@ pub const DELIM_SHAKE: u8 = 0x1f;
 ///
 /// The padding is the multi-rate `10*1` encoding with the mode's domain
 /// byte.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Sponge {
     /// flat Keccak-f1600 state in little-endian lane layout
     state: [u8; STATE_LEN],

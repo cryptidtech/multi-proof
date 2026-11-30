@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-29
+
+### Breaking
+
+- Removed the checkpoint and sealing API: `Multisponge::checkpoint`,
+  `Multisponge::seal`, and the `SealedMultisponge` type. The proof
+  stack's sealed-checkpoint pairing was removed with the push-only
+  prover handoff redesign, and no consumer of the API remains. The
+  committed challenge vectors of the known-answer tests are unchanged;
+  the checkpoint digest vectors left with their API.
+- Removed the `Error::UnsupportedHash` and `Error::Multihash` variants:
+  only the checkpoint API produced them.
+- Removed the `multi-hash` and `multi-codec` dependencies; the sponge
+  needs no multihash framing and its wire surface is mode-value framing
+  only.
+- The `fips` feature no longer enables `multi-hash/fips`; it only
+  switches the active duplex to the FIPS 202 SHAKE256.
+
 ## [0.3.0] - 2026-11-26
 
 ### Changed

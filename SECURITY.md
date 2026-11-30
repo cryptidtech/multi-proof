@@ -1,5 +1,12 @@
 # Security Policy
 
+> **Design note (2026-11-29):** the two-stage handoff sections of this policy describe
+> the sealed-checkpoint pairing of the reviewed release. The current
+> release replaces that pairing with the deposit-table handoff — a
+> fail-closed `Open` loads the paired prover run's deposit table — and
+> the transcript's checkpoint and sealing API is removed. The narrative
+> here records the reviewed state of the named versions.
+
 ## Supported Versions
 
 | Version | Supported |

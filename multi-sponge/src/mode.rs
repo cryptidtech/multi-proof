@@ -24,9 +24,9 @@ impl SpongeMode {
     /// the transcript mode this build of the crate runs
     ///
     /// [`Self::Keccak`] without the `fips` feature, [`Self::Shake256`] with
-    /// it. Challenge and checkpoint values differ between modes, so a
-    /// transcript history replayed under the other mode derives different
-    /// bytes and a proof built in one mode rejects in the other.
+    /// it. Challenge values differ between modes, so a transcript history
+    /// replayed under the other mode derives different bytes and a proof
+    /// built in one mode rejects in the other.
     #[cfg(not(feature = "fips"))]
     /// the transcript mode of a default build
     pub const ACTIVE: Self = Self::Keccak;

@@ -18,13 +18,13 @@
 //!
 //! Delegated policy entries come from the caller. A previous update event
 //! wrote them, keyed by key-path prefix; the key-value-prefix wiring of
-//! the log that resolves them sits outside this crate. [`PrefixPolicy`]
-//! holds the delegated entries over program digests and carries the
-//! prefix rules of [`ProgramPolicy`]: the entry whose prefix is the
-//! longest match of the consulted key path selects, earlier entries win
-//! equal-length ties, which makes the selection a pure function of the
-//! entry order, and a key path no entry prefixes selects nothing, which
-//! drives the canonical default program.
+//! the log that resolves them sits outside this crate. [`ProgramPolicy`]
+//! holds the delegated entries over program digests and carries their
+//! prefix rules: the entry whose prefix is the longest match of the
+//! consulted key path selects, earlier entries win equal-length ties,
+//! which makes the selection a pure function of the entry order, and a
+//! key path no entry prefixes selects nothing, which drives the
+//! canonical default program.
 
 /// the program descriptor a policy resolves for a key-path verification
 ///
@@ -94,16 +94,6 @@ impl ProgramPolicy {
     }
 }
 
-/// the delegated, prefix-keyed policy over program digests
-///
-/// [`PrefixPolicy`] is the retained selection name: a prefix policy is a
-/// [`ProgramPolicy`], and the prefix rules carry over unchanged — the
-/// longest matching key-path prefix selects the pinned program
-/// descriptor, an earlier entry wins an equal-length tie, and a key path
-/// no entry prefixes selects nothing, which drives the canonical default
-/// program.
-pub type PrefixPolicy = ProgramPolicy;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,14 +121,14 @@ mod tests {
     }
 
     #[test]
-    fn test_prefix_policy_keeps_the_program_rules() {
-        // the retained prefix-policy name drives the same selection over
-        // program digests: an empty policy selects nothing, a prefix
-        // selects its key paths, and the descriptors travel unchanged
-        let policy = PrefixPolicy::new()
+    fn test_program_policy_keeps_the_program_rules() {
+        // the policy drives the same selection over program digests: an
+        // empty policy selects nothing, a prefix selects its key paths,
+        // and the descriptors travel unchanged
+        let policy = ProgramPolicy::new()
             .with_prefix("example/", program_descriptor(0))
             .with_prefix("example/published", program_descriptor(1));
-        assert!(PrefixPolicy::new().select("any/key-path").is_none());
+        assert!(ProgramPolicy::new().select("any/key-path").is_none());
         assert_eq!(
             policy.select("example/other-path").unwrap(),
             &program_descriptor(0)

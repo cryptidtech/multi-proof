@@ -4,7 +4,7 @@
 //! delegated entries over the canonical default program, and the default
 //! descriptor's digest pin over its program bytes.
 
-use multi_proof::{PrefixPolicy, ProgramDescriptor, default_program};
+use multi_proof::{ProgramDescriptor, ProgramPolicy, default_program};
 use multi_transcript::{Instruction, Program, ProgramRole};
 
 /// the delegated key-path prefix of the authorization entries
@@ -48,7 +48,7 @@ fn default_descriptor() -> ProgramDescriptor {
 /// the run-time consult one verification drives: a policy consult selects
 /// the delegated entry or nothing, and nothing falls back to the default
 /// program descriptor
-fn select_with_fallback(policy: &PrefixPolicy, key_path: &str) -> ProgramDescriptor {
+fn select_with_fallback(policy: &ProgramPolicy, key_path: &str) -> ProgramDescriptor {
     policy
         .select(key_path)
         .cloned()
@@ -61,10 +61,10 @@ fn select_with_fallback(policy: &PrefixPolicy, key_path: &str) -> ProgramDescrip
 /// entry.
 #[test]
 fn test_longest_prefix_selects() {
-    let deep_first = PrefixPolicy::new()
+    let deep_first = ProgramPolicy::new()
         .with_prefix(DELEGATED_POP_PREFIX, stand_in_descriptor(2))
         .with_prefix(DELEGATED_AUTH_PREFIX, stand_in_descriptor(1));
-    let shallow_first = PrefixPolicy::new()
+    let shallow_first = ProgramPolicy::new()
         .with_prefix(DELEGATED_AUTH_PREFIX, stand_in_descriptor(1))
         .with_prefix(DELEGATED_POP_PREFIX, stand_in_descriptor(2));
 
@@ -86,7 +86,7 @@ fn test_longest_prefix_selects() {
 /// selection is a pure function of the entry order.
 #[test]
 fn test_equal_length_tie_keeps_the_earlier_entry() {
-    let policy = PrefixPolicy::new()
+    let policy = ProgramPolicy::new()
         .with_prefix(DELEGATED_AUTH_PREFIX, stand_in_descriptor(1))
         .with_prefix(DELEGATED_AUTH_PREFIX, stand_in_descriptor(2));
     assert_eq!(
@@ -100,7 +100,7 @@ fn test_equal_length_tie_keeps_the_earlier_entry() {
 /// prefix of the consulted path never reaches it.
 #[test]
 fn test_bare_prefix_selects_nothing() {
-    let policy = PrefixPolicy::new()
+    let policy = ProgramPolicy::new()
         .with_prefix(DELEGATED_POP_PREFIX, stand_in_descriptor(2))
         .with_prefix("ops/alien", stand_in_descriptor(3));
     assert!(policy.select("ops").is_none());
@@ -120,7 +120,7 @@ fn test_bare_prefix_selects_nothing() {
 /// default program descriptor
 #[test]
 fn test_empty_policy_selects_nothing() {
-    let policy = PrefixPolicy::new();
+    let policy = ProgramPolicy::new();
     for path in ["", DELEGATED_AUTH_PREFIX, DELEGATED_POP_PREFIX] {
         assert!(policy.select(path).is_none());
     }
@@ -134,7 +134,7 @@ fn test_empty_policy_selects_nothing() {
 /// non-matching path falls back to the default program descriptor.
 #[test]
 fn test_delegated_prefix_overrides_the_default() {
-    let policy = PrefixPolicy::new()
+    let policy = ProgramPolicy::new()
         .with_prefix(DELEGATED_AUTH_PREFIX, stand_in_descriptor(1))
         .with_prefix(DELEGATED_POP_PREFIX, stand_in_descriptor(2));
 
@@ -168,6 +168,6 @@ fn test_the_default_descriptor_pins_its_program_bytes() {
     assert!(tampered.check().is_err());
 
     // the pinned descriptor travels unchanged through a policy consult
-    let policy = PrefixPolicy::new().with_prefix("ops/", descriptor.clone());
+    let policy = ProgramPolicy::new().with_prefix("ops/", descriptor.clone());
     assert_eq!(policy.select("ops/keys/new").unwrap(), &descriptor);
 }

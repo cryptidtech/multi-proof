@@ -2,6 +2,15 @@
 
 This report records the security design review and the code audit of the multi-proof workspace, its member crates, and its two integration boundaries.
 
+> **Design note (2026-11-29):** the audit body is a version-stamped snapshot of the
+> reported branch and commit. The two-stage handoff it describes carried
+> the sealed-checkpoint pairing; the design since replaced that pairing
+> with the deposit-table handoff (a fail-closed `Open` loads the paired
+> prover run's deposit table), and the transcript's checkpoint and
+> sealing API is removed with its findings (`F-6A-1` covers a checkpoint
+> surface that no longer exists). Read the body as the record of the
+> audited state, not of the current release.
+
 ## 1. Scope and Method
 
 ### Scope

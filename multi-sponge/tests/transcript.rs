@@ -4,17 +4,11 @@
 //! Every assertion is relative, so the set holds under the default Keccak
 //! duplex and the `fips` SHAKE256 duplex alike: determinism, domain and
 //! order separation, label framing, duplicate labels, zero-length and
-//! oversize challenges, and checkpoint behavior over every supported hash
-//! codec.
+//! oversize challenges.
 
-use multi_codec::Codec;
-use multi_hash::HASH_CODECS;
-use multi_hash::Multihash;
-use multi_hash::prelude::CodecInfo;
-use multi_sponge::{Error, MAX_CHALLENGE_BYTES, Multisponge, SealedMultisponge};
+use multi_sponge::{Error, MAX_CHALLENGE_BYTES, Multisponge};
 
 /// a transcript replays an identical history into identical challenge bytes
-/// and identical checkpoint digests
 #[test]
 fn test_determinism() {
     let mut left = Multisponge::new(b"wacc-dom");
@@ -29,11 +23,6 @@ fn test_determinism() {
     let mut right_seed = [0u8; 32];
     right.challenge_bytes(b"seed", &mut right_seed).unwrap();
     assert_eq!(left_seed, right_seed);
-
-    let left_checkpoint = left.checkpoint(Codec::Blake3).unwrap();
-    let right_checkpoint = right.checkpoint(Codec::Blake3).unwrap();
-    assert_eq!(left_checkpoint.as_ref(), right_checkpoint.as_ref());
-    assert_eq!(left_checkpoint.codec(), right_checkpoint.codec());
 }
 
 /// an empty domain is a valid, deterministic transcript that still
@@ -200,87 +189,8 @@ fn test_challenge_too_large() {
     assert_eq!(exact, expected);
 }
 
-/// every supported hash codec builds a checkpoint whose multihash codec
-/// matches the request
-#[test]
-fn test_checkpoint_all_hash_codecs() {
-    for &codec in &HASH_CODECS {
-        let mut transcript = Multisponge::new(b"wacc-dom");
-        transcript.append_label(b"checkpoint", b"all-codecs");
-        let checkpoint = transcript
-            .checkpoint(codec)
-            .unwrap_or_else(|err| panic!("checkpoint over {codec:?} rejected: {err}"));
-        assert_eq!(checkpoint.codec(), codec, "{codec:?} checkpoint codec");
-    }
-}
-
-/// checkpoint digests follow the codec output policy: 32 bytes for `Blake3`
-/// and `Shake128`, 64 bytes for `Shake256`, 32 bytes for `Sha2256`
-#[test]
-fn test_checkpoint_digest_shapes() {
-    for (codec, len) in [
-        (Codec::Blake3, 32),
-        (Codec::Shake128, 32),
-        (Codec::Shake256, 64),
-        (Codec::Sha2256, 32),
-    ] {
-        let mut transcript = Multisponge::new(b"wacc-dom");
-        transcript.append_label(b"checkpoint", b"digest-shapes");
-        let checkpoint = transcript.checkpoint(codec).unwrap();
-        assert_eq!(checkpoint.codec(), codec);
-        assert_eq!(
-            checkpoint.as_ref().len(),
-            len,
-            "digest length for {codec:?}"
-        );
-    }
-}
-
-/// a checkpoint advances the transcript, so two consecutive checkpoints of
-/// one object differ and a replayed history derives the original digest
-/// again
-#[test]
-fn test_checkpoint_advances_state() {
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"checkpoint", b"advance");
-    let first = transcript.checkpoint(Codec::Blake3).unwrap();
-    let second = transcript.checkpoint(Codec::Blake3).unwrap();
-    assert_ne!(first.as_ref(), second.as_ref());
-
-    let mut replay = Multisponge::new(b"wacc-dom");
-    replay.append_label(b"checkpoint", b"advance");
-    let replayed = replay.checkpoint(Codec::Blake3).unwrap();
-    assert_eq!(first.as_ref(), replayed.as_ref());
-    assert_eq!(replayed.codec(), Codec::Blake3);
-}
-
-/// a checkpoint encodes to multihash wire bytes and decodes back to the
-/// same codec and digest
-#[test]
-fn test_checkpoint_multihash_round_trip() {
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"statement", b"round trip");
-    let checkpoint = transcript.checkpoint(Codec::Blake3).unwrap();
-
-    let encoded = Vec::<u8>::from(checkpoint.clone());
-    let decoded = Multihash::try_from(encoded.as_slice()).unwrap();
-    assert_eq!(decoded.codec(), checkpoint.codec());
-    assert_eq!(decoded.as_ref(), checkpoint.as_ref());
-}
-
-/// a checkpoint codec outside the supported hash list returns
-/// `Error::UnsupportedHash`
-#[test]
-fn test_unsupported_checkpoint_codec() {
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"checkpoint", b"unsupported");
-    let err = transcript.checkpoint(Codec::Identity).unwrap_err();
-    assert!(matches!(&err, Error::UnsupportedHash(Codec::Identity)));
-    assert_eq!(err.kind(), "UnsupportedHash");
-}
-
 /// the transcript is send-safe: a proof can absorb on one thread and
-/// checkpoint on another without a wrapper
+/// derive its challenges on another without a wrapper
 #[test]
 fn test_transcript_send_sync() {
     fn assert_send<T: Send>() {}
@@ -288,149 +198,4 @@ fn test_transcript_send_sync() {
 
     assert_send::<Multisponge>();
     assert_sync::<Multisponge>();
-}
-
-/// sealing freezes the transcript state: repeated checkpoint calls of one
-/// sealed state and checkpoints of every clone report the identical digest
-///
-/// The reuse paths stay rejected by construction: the sealed type offers
-/// no absorb, no challenge derivation, and no path back to a live
-/// transcript, so the only observable of a sealed state is its fixed
-/// checkpoint, which is what these assertions pin.
-#[test]
-fn test_sealed_state_immutable() {
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"session", b"history");
-    let mut seed = [0u8; 32];
-    transcript.challenge_bytes(b"seed", &mut seed).unwrap();
-    let sealed = transcript.seal();
-
-    // the clone: the original stays in use after it, so both the original
-    // and the copy are exercised
-    let copy = sealed.clone();
-    let first = sealed.checkpoint(Codec::Blake3).unwrap();
-    let second = sealed.checkpoint(Codec::Blake3).unwrap();
-    let copied = copy.checkpoint(Codec::Blake3).unwrap();
-    assert_eq!(first.as_ref(), second.as_ref());
-    assert_eq!(first.as_ref(), copied.as_ref());
-}
-
-/// a sealed checkpoint equals the checkpoint the live transcript derives at
-/// the same point of its history
-///
-/// The live checkpoint advances the transcript and the sealed one does not,
-/// so the equality holds only at the seal point.
-#[test]
-fn test_seal_matches_live_checkpoint() {
-    let mut live = Multisponge::new(b"wacc-dom");
-    live.append_label(b"session", b"history");
-    let live_checkpoint = live.checkpoint(Codec::Blake3).unwrap();
-
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"session", b"history");
-    let sealed = transcript.seal();
-    let sealed_checkpoint = sealed.checkpoint(Codec::Blake3).unwrap();
-
-    assert_eq!(live_checkpoint.as_ref(), sealed_checkpoint.as_ref());
-    assert_eq!(live_checkpoint.codec(), sealed_checkpoint.codec());
-
-    // the equality also holds when the seal follows a live checkpoint: the
-    // advanced history replays, seals at the same point, and the sealed
-    // digest equals the live digest there
-    let mut advanced_live = Multisponge::new(b"wacc-dom");
-    advanced_live.append_label(b"session", b"history");
-    advanced_live.checkpoint(Codec::Blake3).unwrap();
-    let after_checkpoint = advanced_live.checkpoint(Codec::Blake3).unwrap();
-
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"session", b"history");
-    transcript.checkpoint(Codec::Blake3).unwrap();
-    let sealed_after_checkpoint = transcript.seal().checkpoint(Codec::Blake3).unwrap();
-
-    assert_eq!(after_checkpoint.as_ref(), sealed_after_checkpoint.as_ref());
-}
-
-/// one history seals to one checkpoint on every replay, and a changed
-/// history seals to a different one
-#[test]
-fn test_seal_replay_and_separation() {
-    let mut first = Multisponge::new(b"wacc-dom");
-    first.append_label(b"session", b"history-a");
-    let sealed_first = first.seal();
-    let sealed_checkpoint = sealed_first.checkpoint(Codec::Blake3).unwrap();
-
-    let mut replay = Multisponge::new(b"wacc-dom");
-    replay.append_label(b"session", b"history-a");
-    let replayed = replay.seal().checkpoint(Codec::Blake3).unwrap();
-    assert_eq!(sealed_checkpoint.as_ref(), replayed.as_ref());
-
-    let mut other = Multisponge::new(b"wacc-dom");
-    other.append_label(b"session", b"history-b");
-    let other_checkpoint = other.seal().checkpoint(Codec::Blake3).unwrap();
-    assert_ne!(sealed_checkpoint.as_ref(), other_checkpoint.as_ref());
-}
-
-/// the sealed checkpoint builds over every supported hash codec with the
-/// codec of the request
-#[test]
-fn test_sealed_checkpoint_all_hash_codecs() {
-    for &codec in &HASH_CODECS {
-        let mut transcript = Multisponge::new(b"wacc-dom");
-        transcript.append_label(b"checkpoint", b"all-codecs");
-        let sealed = transcript.seal();
-        let checkpoint = sealed
-            .checkpoint(codec)
-            .unwrap_or_else(|err| panic!("sealed checkpoint over {codec:?} rejected: {err}"));
-        assert_eq!(
-            checkpoint.codec(),
-            codec,
-            "{codec:?} sealed checkpoint codec"
-        );
-    }
-}
-
-/// a sealed checkpoint follows the codec output policy as the live one: 32
-/// bytes for `Blake3` and `Shake128`, 64 bytes for `Shake256`, 32 bytes for
-/// `Sha2256`
-#[test]
-fn test_sealed_checkpoint_digest_shapes() {
-    for (codec, len) in [
-        (Codec::Blake3, 32),
-        (Codec::Shake128, 32),
-        (Codec::Shake256, 64),
-        (Codec::Sha2256, 32),
-    ] {
-        let mut transcript = Multisponge::new(b"wacc-dom");
-        transcript.append_label(b"checkpoint", b"digest-shapes");
-        let checkpoint = transcript.seal().checkpoint(codec).unwrap();
-        assert_eq!(checkpoint.codec(), codec);
-        assert_eq!(
-            checkpoint.as_ref().len(),
-            len,
-            "digest length for {codec:?}"
-        );
-    }
-}
-
-/// a checkpoint codec outside the supported hash list returns
-/// `Error::UnsupportedHash` for a sealed state, as for a live one
-#[test]
-fn test_sealed_unsupported_checkpoint_codec() {
-    let mut transcript = Multisponge::new(b"wacc-dom");
-    transcript.append_label(b"checkpoint", b"unsupported");
-    let sealed = transcript.seal();
-    let err = sealed.checkpoint(Codec::Identity).unwrap_err();
-    assert!(matches!(&err, Error::UnsupportedHash(Codec::Identity)));
-    assert_eq!(err.kind(), "UnsupportedHash");
-}
-
-/// the sealed state is send-safe: finished proof evidence carries across
-/// threads without a wrapper
-#[test]
-fn test_sealed_send_sync() {
-    fn assert_send<T: Send>() {}
-    fn assert_sync<T: Sync>() {}
-
-    assert_send::<SealedMultisponge>();
-    assert_sync::<SealedMultisponge>();
 }

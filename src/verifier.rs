@@ -152,8 +152,7 @@ pub fn verify_authorization_pop(
 /// The seventh step of the pipeline, the policy check, sits outside this
 /// native entry: a policy-driven run resolves the pinned verifier program
 /// for the event's key path through the program policy
-/// ([`crate::policy::ProgramPolicy`], with [`crate::policy::PrefixPolicy`]
-/// carrying the delegated key-path entries), pins the program's digest,
+/// ([`crate::policy::ProgramPolicy`]) pins the program's digest,
 /// and derives the `sign-message` challenge from the program run over the
 /// executor ([`crate::host::ScriptContext`]); this entry derives the
 /// challenge through the canonical default program.

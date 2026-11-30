@@ -43,33 +43,9 @@
 //! is that stream plus an output drain, which is why protocol absorb orders
 //! fix where each call belongs in the sequence.
 //!
-//! ## Checkpoints
-//!
-//! [`Multisponge::checkpoint`] squeezes a fixed 64-byte state read
-//! through the active duplex and wraps it as a [`Multihash`] with the
-//! requested multihash codec, never bypassing `multi-hash` for multihash
-//! framing. Extendable-output codecs take policy lengths: 32 bytes for
-//! `Blake3` and `Shake128`, 64 bytes for `Shake256`. A checkpoint advances
-//! the transcript, so replays the same history to compare checkpoints
-//! instead of checkpointing one object twice. Sealing freezes the state
-//! instead: a [`SealedMultisponge`] reports one fixed checkpoint.
-//!
-//! ## Sealing
-//!
-//! A live transcript is deliberately not `Clone`. Two transcribers running
-//! from one mid-protocol copy would derive identical challenge streams,
-//! which is challenge reuse: a related-input failure the protocol cannot
-//! absorb. [`Multisponge::seal`] consumes the live transcript and
-//! freezes its state as a [`SealedMultisponge`], the immutable final
-//! state of the run. The sealed type is `Clone` — copies of finished
-//! protocol state cannot misbehave, and every clone reports the identical
-//! checkpoint — and it exposes no absorb, no challenge derivation, and no
-//! path back to a live transcript, so a sealed history cannot extend.
-//!
 //! ## Scope
 //!
-//! No serde, no feature, and no wire format for the transcript itself:
-//! checkpoints are `Multihash` values, which are multiformat objects. The
+//! No serde, no feature, and no wire format for the transcript itself: the
 //! mode identifier travels as transcribed protocol data, not as a new
 //! multicodec row, because the multicodec table has no legacy-Keccak codec
 //! and the duplex is crate-internal under both modes.
@@ -81,8 +57,6 @@ mod sponge;
 pub use error::Error;
 pub use mode::SpongeMode;
 
-use multi_codec::Codec;
-use multi_hash::Multihash;
 use sponge::Sponge;
 
 /// maximum challenge output of one call, in bytes
@@ -92,42 +66,9 @@ use sponge::Sponge;
 /// protocol use.
 pub const MAX_CHALLENGE_BYTES: usize = 4096;
 
-/// checkpoint state read length, in bytes
-const CHECKPOINT_STATE_LEN: usize = 64;
-
-/// checkpoint digest length for `Blake3` and `Shake128`
-const XOF_SHORT_OUTPUT_LEN: usize = 32;
-
-/// checkpoint digest length for `Shake256`
-const XOF_LONG_OUTPUT_LEN: usize = 64;
-
 /// fixed-width little-endian frame length for a call stream
 const fn frame_len(len: usize) -> [u8; 8] {
     (len as u64).to_le_bytes()
-}
-
-/// drain the 64-byte state read through the duplex and build the codec's
-/// checkpoint multihash over it
-///
-/// Shared by [`Multisponge::checkpoint`] and
-/// [`SealedMultisponge::checkpoint`]: both derive one checkpoint
-/// multihash from one duplex state read. The sealed read runs over a clone
-/// of the frozen state, so it does not advance anything.
-fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> {
-    let mut builder = multi_hash::Builder::new(codec).map_err(|_| Error::UnsupportedHash(codec))?;
-    let mut state = [0u8; CHECKPOINT_STATE_LEN];
-    sponge.duplex(&[], &mut state);
-    builder.update(state);
-    match codec {
-        Codec::Blake3 | Codec::Shake128 => {
-            builder.output_len(XOF_SHORT_OUTPUT_LEN);
-        }
-        Codec::Shake256 => {
-            builder.output_len(XOF_LONG_OUTPUT_LEN);
-        }
-        _ => {}
-    }
-    builder.try_build().map_err(Error::from)
 }
 
 /// an absorb-challenge transcript
@@ -139,14 +80,11 @@ fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> 
 ///
 /// The transcript is a single-owner object and is not `Clone`: two
 /// transcribers running from one mid-protocol copy would derive identical
-/// challenge streams, which is challenge reuse. Finish a run through
-/// [`seal`](Self::seal), whose [`SealedMultisponge`] is the only
-/// copyable form of transcript state.
+/// challenge streams, which is challenge reuse.
 ///
 /// # Examples
 ///
 /// ```
-/// use multi_codec::Codec;
 /// use multi_sponge::Multisponge;
 ///
 /// let domain = b"wacc-pop";
@@ -154,14 +92,6 @@ fn checkpoint_of(codec: Codec, sponge: &mut Sponge) -> Result<Multihash, Error> 
 /// transcript.append_label(b"protocol", b"wacc-pop");
 /// let mut seed = [0u8; 32];
 /// transcript.challenge_bytes(b"mpcith-seed", &mut seed).unwrap();
-///
-/// // sealing consumes the transcript into the immutable final state: the
-/// // sealed state is the only copyable form, and it derives nothing further
-/// let sealed = transcript.seal();
-/// let checkpoint = sealed.checkpoint(Codec::Blake3).unwrap();
-/// let copy = sealed.clone();
-/// let copied = copy.checkpoint(Codec::Blake3).unwrap();
-/// assert_eq!(checkpoint.as_ref(), copied.as_ref());
 /// ```
 #[derive(Debug)]
 pub struct Multisponge {
@@ -215,75 +145,5 @@ impl Multisponge {
         let data_len = frame_len(0);
         self.sponge.duplex(&[&label_len, label, &data_len], out);
         Ok(())
-    }
-
-    /// squeeze the transcript state into a multihash checkpoint
-    ///
-    /// Drains a fixed 64-byte state read through the active duplex and
-    /// builds the requested multihash codec over it through the
-    /// `multi-hash` builder, which supports every codec of
-    /// `multi_hash::HASH_CODECS` including `Codec::Blake3` and the FIPS
-    /// codecs. The transcript state advances, so two checkpoints of one
-    /// object return different digests.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsupportedHash`] when the codec is outside the
-    /// supported hash list, and [`Error::Multihash`] when the builder rejects a
-    /// checkpoint digest under the codec's output policy.
-    pub fn checkpoint(&mut self, codec: Codec) -> Result<Multihash, Error> {
-        checkpoint_of(codec, &mut self.sponge)
-    }
-
-    /// seal the transcript into its immutable final state
-    ///
-    /// Consumes the transcript: a sealed state never absorbs, never derives
-    /// a challenge, and never returns to a live transcript. The sealed state
-    /// is the copyable form of transcript state, and every copy reports the
-    /// identical checkpoint. Derive every challenge of the run before the
-    /// seal.
-    ///
-    /// The checkpoint of the sealed state equals the checkpoint the live
-    /// transcript derives at the same point of its history, so a finished
-    /// proof can carry one sealed state as its checkable evidence.
-    #[must_use]
-    pub const fn seal(self) -> SealedMultisponge {
-        SealedMultisponge {
-            sponge: self.sponge,
-        }
-    }
-}
-
-/// the immutable final state of a sealed transcript
-///
-/// Sealing is the one finish transition of a transcript: the sealed type
-/// carries the frozen state of a finished absorb history, and the type
-/// system holds the discipline together. It exposes no absorb, no challenge
-/// derivation, and no path back to a live transcript, so a sealed history
-/// cannot extend and cannot feed a second derivation from the same state.
-/// `Clone` is the copy of the finished state, and every clone reports the
-/// identical checkpoint.
-#[derive(Debug, Clone)]
-pub struct SealedMultisponge {
-    /// the frozen sponge state at the seal point
-    sponge: Sponge,
-}
-
-impl SealedMultisponge {
-    /// squeeze the sealed state into a multihash checkpoint
-    ///
-    /// Reads the frozen state through the same 64-byte duplex drain as
-    /// [`Multisponge::checkpoint`], without advancing it: repeated
-    /// calls of one object return one digest, and equal seals of one
-    /// history return one digest.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsupportedHash`] when the codec is outside the
-    /// supported hash list, and [`Error::Multihash`] when the builder rejects a
-    /// checkpoint digest under the codec's output policy.
-    pub fn checkpoint(&self, codec: Codec) -> Result<Multihash, Error> {
-        let mut sponge = self.sponge.clone();
-        checkpoint_of(codec, &mut sponge)
     }
 }

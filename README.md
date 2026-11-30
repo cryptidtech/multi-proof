@@ -662,7 +662,6 @@ Several site-local protocols share the `Codec::Identity` codec. The protocol of 
 A verification run may drive a pinned verifier program beside the pipeline's native checks. The program is pinned content: `ProgramDescriptor` pairs the program with the digest its canonical bytes must hash to, and the descriptor's `check()` recomputes the digest and rejects a mismatch before the program runs. Which program runs for a key path is the caller's policy, over two surfaces in `src/policy.rs`:
 
 - `ProgramPolicy` holds the delegated entries, keyed by key-path prefix: `ProgramPolicy::new().with_prefix(prefix, descriptor)` adds an entry, the entry whose prefix is the longest match of the consulted key path selects, and an earlier entry wins an equal-length tie. A key path no entry prefixes selects nothing.
-- `PrefixPolicy` is the retained name of the same policy: a prefix policy is a `ProgramPolicy`, and the prefix rules carry over unchanged.
 
 A policy-driven verification run resolves the descriptor for the event's key path, verifies the digest pin, and executes the program over the run API of `ScriptContext` in `src/host.rs` — the executor that supplies the evidence container, the key-value pairs, and the family material the program's steps read over the shared sponge. A consult that selects nothing derives the `sign-message` challenge through the canonical default program (`default_program`): the default entry is the mechanism, not a policy failure. Delegated policy entries come from the caller — a previous update event writes them, keyed by key-path prefix, and the key-value-prefix wiring of the log that stores the entries sits outside this crate.
 
@@ -703,10 +702,10 @@ The workspace covers three crates:
 | Crate | Responsibility |
 |-------|----------------|
 | `multi-proof` | the `Multiproof` evidence container with its header, the attribute table and the statement rules, the scheme-suite registry and allowlists, the typed views, the builder, the uniform verification pipeline and its binding checks, the statement transcript, the prover and verifier APIs, the program policy over pinned program digests, and the two-stage program-run executor. The framing and the policy machinery live here. |
-| `multi-sponge` | the `Multisponge` absorb-challenge transcript, the `SpongeMode` sponge modes, and the checkpoints. No framing and no policy. |
+| `multi-sponge` | the `Multisponge` absorb-challenge transcript and the `SpongeMode` sponge modes. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 
-The transcript crate exposes `Multisponge::new(domain: &[u8])`, `append_label(&mut self, label, data)`, `challenge_bytes(&mut self, label, &mut out)`, and `checkpoint(&mut self, codec) -> Result<Multihash, Error>`. `SpongeMode::Keccak` is the mode id 0 and `SpongeMode::Shake256` the mode id 1. `SpongeMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
+The transcript crate exposes `Multisponge::new(domain: &[u8])`, `append_label(&mut self, label, data)`, and `challenge_bytes(&mut self, label, &mut out)`. `SpongeMode::Keccak` is the mode id 0 and `SpongeMode::Shake256` the mode id 1. `SpongeMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
 
 The engine crate binds every proof to the caller-supplied `fs_seed` and `statement_digest` inputs. Its engine caps limit the installed circuits, `CAP_GATES` = 1,048,576 among them.
 
@@ -716,7 +715,7 @@ The engine crate binds every proof to the caller-supplied `fs_seed` and `stateme
 |---------|---------|-------------|
 | `serde` | yes | serde serialization. Human-readable formats use named fields, and binary formats use the canonical wire bytes. |
 | `mpcith` | yes | the MPC-in-the-head proof engine through `multi-mpcith`. |
-| `fips` | no | the SHA2-256 program digest pin and the SHAKE256 transcript duplex replace the blake3 and Keccak-f1600 defaults. Challenge and checkpoint values differ between modes, so a proof verifies only in the mode it was built in. |
+| `fips` | no | the SHA2-256 program digest pin and the SHAKE256 transcript duplex replace the blake3 and Keccak-f1600 defaults. Challenge values differ between modes, so a proof verifies only in the mode it was built in. |
 | `compat` | no | the six classic signature codecs join the authorization and key-publication allowlists beside the post-quantum default set. Enabling the feature on any crate in the build authorizes the classic codecs build-wide (Cargo feature unification), so the switch is a deployment decision. |
 | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 

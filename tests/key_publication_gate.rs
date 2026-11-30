@@ -49,9 +49,9 @@ use multi_proof::allowlist::{
 };
 use multi_proof::registry::{SCHEME_SUITES, SuiteStatus, suite_for_proof_codec};
 use multi_proof::{
-    Builder as StatementBuilder, Error, Family, MultiproofError, PositionContext, PrefixPolicy,
-    ProgramDescriptor, Purpose, Role, SignStateGuard, UpdateContext, check_key, check_path,
-    create_key_publication_pop, default_program, null_link, verify_evidence,
+    Builder as StatementBuilder, Error, Family, MultiproofError, PositionContext,
+    ProgramDescriptor, ProgramPolicy, Purpose, Role, SignStateGuard, UpdateContext, check_key,
+    check_path, create_key_publication_pop, default_program, null_link, verify_evidence,
     verify_key_publication_pop,
 };
 use multi_sponge::SpongeMode;
@@ -607,8 +607,8 @@ fn delegated_program() -> Program {
 
 /// the delegated entry of the publication policy: the path this suite
 /// publishes into selects the delegated program descriptor
-fn publication_policy() -> PrefixPolicy {
-    PrefixPolicy::new().with_prefix(PATH, ProgramDescriptor::new(delegated_program()))
+fn publication_policy() -> ProgramPolicy {
+    ProgramPolicy::new().with_prefix(PATH, ProgramDescriptor::new(delegated_program()))
 }
 
 /// the canonical default descriptor: the pinned descriptor over the
@@ -658,6 +658,6 @@ fn test_the_other_paths_select_the_default_program() {
 
     // the empty policy selects nothing for every key path
     for path in [PATH, "unmanaged/path"] {
-        assert!(PrefixPolicy::new().select(path).is_none());
+        assert!(ProgramPolicy::new().select(path).is_none());
     }
 }

@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use multi_codec::Codec;
-
 /// errors created by this library
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// the requested checkpoint hash codec is not a recognized multihash
-    /// hash codec
-    #[error("unsupported checkpoint hash codec: {0}")]
-    UnsupportedHash(Codec),
     /// the requested challenge output exceeds the challenge size maximum
     #[error("challenge of {requested} bytes exceeds maximum {max}")]
     ChallengeTooLarge {
@@ -22,9 +16,6 @@ pub enum Error {
     /// transcript mode value outside the known encodings
     #[error("unknown transcript mode value: {0}")]
     UnknownMode(u8),
-    /// multihash builder error
-    #[error(transparent)]
-    Multihash(#[from] multi_hash::Error),
 }
 
 impl Error {
@@ -32,10 +23,8 @@ impl Error {
     #[must_use]
     pub const fn kind(&self) -> &str {
         match self {
-            Self::UnsupportedHash(_) => "UnsupportedHash",
             Self::ChallengeTooLarge { .. } => "ChallengeTooLarge",
             Self::UnknownMode(_) => "UnknownMode",
-            Self::Multihash(_) => "Multihash",
         }
     }
 }
@@ -43,12 +32,9 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::Error;
-    use multi_codec::Codec;
 
     #[test]
     fn test_error_kind() {
-        let err = Error::UnsupportedHash(Codec::Identity);
-        assert_eq!(err.kind(), "UnsupportedHash");
         let err = Error::UnknownMode(2);
         assert_eq!(err.kind(), "UnknownMode");
     }

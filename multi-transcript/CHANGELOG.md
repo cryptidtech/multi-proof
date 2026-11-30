@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-29
+
+The public-input-block and zoo release of the program container wire.
+No compatibility path with 0.1.0 ships: a 0.1.0 program container does
+not decode under this release.
+
+### Changed
+
+- **Breaking — the public-input block on the wire.** A program
+  container now encodes an ordered public-input block after the
+  instruction list: each entry is a reserved id built by
+  `public_input_id(position)` from a 256-cap block, and the program
+  digest covers the block. The block is empty on a `Program::new`
+  build; ` Program::new_with_public_inputs` carries one. A prover
+  container rejects a non-empty block and rejects any non-`Push`
+  instruction; the verifier-side zoo checks that take a key argument
+  accept only public-input ids (`check_public_range`).
+- **Breaking — the retirements on the wire.** `Seal` (tag 2) and
+  `CheckEvidence` (tag 8) leave the instruction set and their tags
+  reject at decode, alongside the unknown tags. The deposit-table
+  handoff makes the seal instruction obsolete, and the evidence check
+  retires with the declaration run.
+- **Breaking — the zoo.** The check zoo grows the verdict connectives
+  `And` and `Or` over referenced check positions, the push trio
+  `PushData`, `PushProof`, and `PushVladSignature`, and the signature
+  checks `CheckCombinedSignature` and `CheckDetachedSignature` over
+  public-input keys. The tag space of this version is the values 0, 1,
+  and 3 through 17.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added

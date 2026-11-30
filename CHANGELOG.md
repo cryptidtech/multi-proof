@@ -5,6 +5,100 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-29
+
+The run release. The two-stage pairing retires the seal/open checkpoint
+handoff for the deposit-table open, the program wire carries the
+public-input block and the check zoo, the verifier run computes masked
+verdicts through the `And` and `Or` connectives, the producer side is a
+traced prover-bytes builder over the producing context, and the dead
+legacy surfaces leave the crate. The members release with the root:
+`multi-transcript` 0.2.0 carries the wire extension and the zoo, and
+`multi-sponge` 0.4.0 drops the checkpoint and sealing API. No
+compatibility path ships with any of them.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the declaration run retires.** The `declaration` module
+  (`Declaration`, `Slot`, `MAX_SLOTS`, `MAX_SLOT_ENTRIES`,
+  `declaration_digest`), `verify_declaration`, and `DeclarationRun` are
+  gone. The multi-check inputs of a run move to the run context: the
+  verifier program consumes public inputs and supplied values, and the
+  verdicts of its checks compose through the `And`/`Or` verdict
+  connectives of the zoo. A 0.4.0 declaration cannot feed a 0.5.0
+  container: the wire form and the value classes both differ, and
+  nothing re-encodes across them.
+- **Breaking — the prover-program derivation retires.** `derive`,
+  `derive_prover_program`, `DerivedRun`, `ChallengeSpec`,
+  `is_derivation_resolved`, and their helper surfaces are gone. The
+  producer side is the `prover_builder` module: `ProverBuilder` builds
+  the run in steps, mints the prover container over the producing
+  context, returns `ProverMultiproof`/`CreatedMultiproof`, and reports
+  the traced producing challenge. `producing_challenge` exposes the
+  challenge the producer's own signature binds; the producing trace
+  mirrors the verifier run's identity-commit ledger, so a pushed
+  identity commit is consumed once and never re-derived. The producer
+  API of the 0.4.0 derivation has no 0.5.0 successor: rebuild the
+  container through the builder.
+- **Breaking — the deposit-table handoff.** The executor drops the
+  seal/open checkpoint pairing. A prover run records its deposit table
+  (`ProverOutcome`), and the verifier run's `Open` loads it as the
+  run's first step and fails closed when no table is recorded or the
+  table is malformed. The run state no longer seals, opens, or pairs on
+  checkpoints: `Multi-proof`'s run API takes `SuppliedValues` and
+  `ProverOutcome` values, and the transcript state the pairing leaves
+  is the live namespace state of the run alone. Proof evidence produced
+  by the 0.4.0 seal/open pairing stops verifying.
+- **Breaking — the policy alias `PrefixPolicy` retires.** A policy
+  consult is `ProgramPolicy` alone; the alias added no behavior. Code
+  that names `PrefixPolicy` renames to `ProgramPolicy` with no
+  semantic change.
+
+#### multi-transcript (0.2.0)
+
+- **Breaking — the wire.** Program containers carry an ordered
+  public-input block (the reserved id form `public_input_id(position)`,
+  capped at `MAX_PUBLIC_INPUTS`), the program digest covers the block,
+  and the instruction set changes: `Seal` and `CheckEvidence` and their
+  tags reject at decode, and the zoo adds `And`, `Or`, `PushData`,
+  `PushProof`, `PushVladSignature`, `CheckCombinedSignature`, and
+  `CheckDetachedSignature`. A 0.1.0 program container does not decode
+  under 0.2.0. See the multi-transcript changelog for the detail.
+
+#### multi-sponge (0.4.0)
+
+- The checkpoint and sealing API leaves: `Multisponge::checkpoint`,
+  `Multisponge::seal`, `SealedMultisponge`, and the checkpoint error
+  variants and `multi-hash` coupling are removed. The sponge keeps only
+  the absorb-challenge surface, and the derived challenge bytes of the
+  committed vectors are unchanged. See the multi-sponge changelog.
+
+### Added
+
+- The producing challenge and the producing trace:
+  `multi_proof::producing_challenge` names the traced challenge of a
+  produced container, and the trace counts the pushed identity commits
+  the producer's run deposits for the paired verifier run.
+- The `And`/`Or` verdict connectives and the masked-verdict verifier
+  pipeline: referenced checks verdict-mask into the run, a failed mask
+  fails the run, and a connective succeeds only on the semantics its
+  variant names.
+
+### Security
+
+- `SECURITY.md` and `docs/security-review.md` carry dated design notes
+  that point the version-stamped audit bodies to the deposit-table
+  handoff; the audit bodies themselves stay the record of the audited
+  state.
+
+### Dependencies
+
+- `multi-transcript = 0.2`, `multi-sponge = 0.4` in the root manifest;
+  the `multi-mpcith` member keeps 0.3 (its code is unchanged) and
+  follows the workspace to the 0.4 sponge through its requirement.
+
 ## [0.4.0] - 2026-11-26
 
 The program-container release of the statement protocol. The evidence

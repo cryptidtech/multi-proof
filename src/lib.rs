@@ -366,7 +366,9 @@ pub use prover::{
 
 /// the producer builder of the proof bytes: the traced mint of the two-stage
 /// pairing's prover container
-pub use prover_builder::{CreatedMultiproof, ProverBuilder, ProverBuilderError, ProverMultiproof};
+pub use prover_builder::{
+    CreatedMultiproof, ProverBuilder, ProverBuilderError, ProverMultiproof, producing_challenge,
+};
 
 /// the caller-supplied position context of the freshness derivation
 pub use freshness::{PositionContext, derive_freshness};

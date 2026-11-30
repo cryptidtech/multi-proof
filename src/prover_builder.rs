@@ -50,8 +50,10 @@
 //! prover program must carry the push-only form: an instruction outside
 //! the `push` steps rejects. The builder mints the detached form only; a
 //! verifier program whose own checks bind a combined multisig signature
-//! rejects, and a signature the mint produces with a combined message
-//! form never leaves the builder.
+//! over no pushed identity commit rejects, and a signature the mint
+//! produces with a combined message form never leaves the builder. A
+//! combined check that consumes the run's pushed identity commit rides
+//! the trace, because that material is never this mint's to produce.
 //!
 //! A stateful signing key consumes one leaf through the mint. The built
 //! result carries the advanced key, which the caller must persist before
@@ -247,9 +249,11 @@ pub enum ProverBuilderError {
         /// the sponge-mode id of this build
         active: u8,
     },
-    /// the verifier program requests the combined signature form, or the
-    /// signature view produced a combined-form multisig; the mint signs
-    /// the detached form only
+    /// the verifier program requests the combined signature form over no
+    /// pushed identity commit, or the signature view produced a
+    /// combined-form multisig; the mint signs the detached form only, and
+    /// a combined check whose material is a pushed identity commit rides
+    /// the trace instead of rejecting
     #[error("the mint signs the detached form only, and the pairing requests a combined payload")]
     CombinedSigning,
     /// a statement-rule, registry, allowlist, or key-derivation error the
@@ -399,9 +403,9 @@ impl ProverBuilder {
     /// context prefix that names another sponge mode; an absorb id the
     /// producing context serves no value for, or an oversized one; a
     /// verifier program without a `challenge` instruction; a combined
-    /// signature form; and the statement-rule errors of the suite
-    /// resolution, the purpose allowlist, the key derivation, and the
-    /// container builds.
+    /// signature form over no pushed identity commit; and the
+    /// statement-rule errors of the suite resolution, the purpose
+    /// allowlist, the key derivation, and the container builds.
     pub fn build(self) -> Result<CreatedMultiproof, ProverBuilderError> {
         let verifier_container = self
             .verifier_container
@@ -541,54 +545,15 @@ impl ProverBuilder {
         .try_build()?;
 
         // the trace of the verifier program's absorb list, in program
-        // order, over the producing context's resolution classes
-        let mut sponge = Multisponge::new(DOMAIN);
-        let mut recorded: Option<Zeroizing<Vec<u8>>> = None;
-        for instruction in verifier_program.instructions() {
-            match instruction {
-                Instruction::Absorb { data_id } => {
-                    let value = resolve_producing_value(
-                        data_id,
-                        block,
-                        &placeholder,
-                        &position,
-                        &self.supplied,
-                    )?;
-                    if value.len() > SCRIPT_ABSORB_CAP
-                        && !RUN_VALUE_CAP_EXEMPT.contains(&data_id.as_slice())
-                    {
-                        return Err(ProverBuilderError::AbsorbValueTooLarge(data_id.clone()));
-                    }
-                    sponge.append_label(data_id, &value);
-                }
-                Instruction::Challenge { label, out_len } => {
-                    // the label and out-length maxima of the host's
-                    // challenge rule sit at the program construction, so
-                    // the zero out-length is the only divergence left: a
-                    // squeeze no verifier run repeats rejects here
-                    if *out_len == 0 {
-                        return Err(ProverBuilderError::ZeroChallengeOutLen);
-                    }
-                    // the mint records the squeezes like the run does, and
-                    // the last one is the challenge the signature binds
-                    let mut challenge = Zeroizing::from(vec![0u8; *out_len]);
-                    sponge
-                        .challenge_bytes(label, &mut challenge)
-                        .map_err(Error::from)?;
-                    recorded = Some(challenge);
-                }
-                // the verifier-side instructions bind on the verifier
-                // side; the combined check's material is the identity
-                // commit the genesis signature mints, never this mint
-                Instruction::CheckCombinedSignature { .. } => {
-                    return Err(ProverBuilderError::CombinedSigning);
-                }
-                _ => {}
-            }
-        }
-        let Some(challenge) = recorded else {
-            return Err(ProverBuilderError::MissingChallengeInstruction);
-        };
+        // order, over the producing context's resolution classes: the
+        // mint signs over the squeeze the trace records
+        let challenge = trace_producing_challenge(
+            &verifier_program,
+            block,
+            &placeholder,
+            &position,
+            &self.supplied,
+        )?;
 
         // a stateful signing key consumes a leaf; the advanced state
         // returns to the caller, who must persist it
@@ -636,6 +601,220 @@ impl ProverBuilder {
             advanced_key,
         })
     }
+}
+
+/// the challenge the producing trace squeezes, without signing it
+///
+/// The producing entry point of signed-challenge mints whose signature the
+/// caller composes from several signers: a threshold signature whose
+/// shares sign one squeeze the paired verifier run repeats. The call runs
+/// the same validation and trace the producer builder's mint runs —
+/// container role and family, program decode, sponge mode, suite
+/// resolution and codec pairing — and returns the last squeeze the trace
+/// records. A caller that signs the squeeze with every signer and
+/// combines the results mints the material the verifier run verifies over
+/// the same squeeze.
+///
+/// The producing context resolves the producing side of every absorb id
+/// the verifier program names, in the fail-closed class order
+/// [`ProverBuilder::build`](crate::ProverBuilder::build) documents. Every
+/// id over a producing value rejects closed.
+///
+/// # Errors
+///
+/// Reports the producer builder errors of the mint's validation and
+/// trace: a container of the verifier role family the mint does not
+/// serve, a payload that frames no verifier program, a mode the build
+/// does not run, and the registry, allowlist, and codec-pairing errors
+/// the statement rules report.
+pub fn producing_challenge(
+    verifier_container: &Multiproof,
+    position: &UpdateContext,
+    supplied: &SuppliedValues,
+    public_key: &Multikey,
+) -> Result<Vec<u8>, ProverBuilderError> {
+    // the pairing's container: the verifier role only, and the
+    // signed-challenge family the mint's statement flow serves
+    if verifier_container.role() != Role::Verifier {
+        return Err(ProverBuilderError::NotVerifierContainer);
+    }
+    if verifier_container.family() != Family::SignedChallenge {
+        return Err(ProverBuilderError::UnsupportedFamily {
+            family: verifier_container.family(),
+        });
+    }
+
+    // the verifier container's family payload decodes to the verifier
+    // program the trace runs; a payload of another side rejects closed
+    let verifier_program = Program::decode(verifier_container.payload()).map_err(Error::from)?;
+    if verifier_program.role() != ProgramRole::Verifier {
+        return Err(MultiproofError::InvalidProofPayload(
+            "the verifier container's payload carries a prover program",
+        )
+        .into());
+    }
+
+    // the sponge mode the program's context prefix carries: a third
+    // context value of another mode rejects, because the traced
+    // history would derive nothing the verifier run repeats
+    let block: &[Vec<u8>] = verifier_program.public_inputs();
+    if !block.is_empty() {
+        let claimed = block.get(2).ok_or(MultiproofError::InvalidProofPayload(
+            "the verifier program's context prefix carries fewer than three values",
+        ))?;
+        let active = Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8())));
+        if claimed.as_slice() != active.as_slice() {
+            return Err(ProverBuilderError::SpongeModeMismatch {
+                claimed: claimed.first().copied().unwrap_or_default(),
+                active: SpongeMode::ACTIVE.as_u8(),
+            });
+        }
+    }
+
+    // the statement inputs follow the statement prover's rules: the
+    // suite resolves through the registry fail-closed, the purpose
+    // consults the build's codec allowlist, and the context
+    // attribute rides the verifier container's binding
+    let purpose = verifier_container.purpose();
+    let suite_bytes = verifier_container
+        .attributes
+        .get(&AttrId::SchemeSuite)
+        .ok_or(MultiproofError::MissingAttribute(AttrId::SchemeSuite))?;
+    let suite = String::from_utf8(suite_bytes.clone()).map_err(Error::from)?;
+    let row =
+        registry::suite_for_name(&suite).ok_or(MultiproofError::UnsupportedSuite(suite.clone()))?;
+    if matches!(row.status, registry::SuiteStatus::GatePending) {
+        return Err(MultiproofError::UnsupportedSuite(suite.clone()).into());
+    }
+    let Some(proof_codec) = row.proof_codec else {
+        return Err(MultiproofError::UnsupportedSuite(suite).into());
+    };
+    allowlist::authorize_purpose(purpose, proof_codec)?;
+
+    // the xeddsa suite holds its own purpose and context rule: the
+    // publication purpose with a bound application context
+    let context = verifier_container
+        .attributes
+        .get(&AttrId::Context)
+        .map(Vec::as_slice);
+    if xeddsa::is_xeddsa_codec(proof_codec)
+        && (!matches!(purpose, Purpose::KeyPublicationAuthorization) || context.is_none())
+    {
+        return Err(MultiproofError::NonPqAuthorization(Codec::XeddsaMsig).into());
+    }
+
+    // the codec pairing the mint would enforce: the challenge binds the
+    // same key codec class the mint's statements compose
+    let key_codec = public_key.codec();
+    if xeddsa::is_xeddsa_codec(proof_codec) {
+        if !xeddsa::acceptable_key_codecs(Codec::XeddsaMsig).contains(&key_codec) {
+            return Err(MultiproofError::CodecMismatch {
+                statement: Codec::XeddsaMsig,
+                signature: key_codec,
+            }
+            .into());
+        }
+    } else if !signature::acceptable_key_codecs(proof_codec).contains(&key_codec) {
+        return Err(MultiproofError::CodecMismatch {
+            statement: proof_codec,
+            signature: key_codec,
+        }
+        .into());
+    }
+
+    // the freshness digest the producing context derives; the
+    // placeholder and final statements compose over the same builder
+    let freshness = position.derived_freshness()?;
+
+    // the placeholder form: every attribute of the final statement
+    // with a one-byte family payload standing in for the signature
+    // bytes it signs later. The ids the statement classes serve carry
+    // no family payload, so the placeholder's traced history equals
+    // the final statement's.
+    let placeholder = statement_builder(
+        purpose,
+        key_codec,
+        public_key,
+        &position.subject,
+        &suite,
+        &freshness,
+        context,
+    )
+    .with_payload(vec![0u8; 1])
+    .try_build()?;
+
+    let squeeze =
+        trace_producing_challenge(&verifier_program, block, &placeholder, position, supplied)?;
+    Ok(squeeze.to_vec())
+}
+
+fn trace_producing_challenge(
+    verifier_program: &Program,
+    block: &[Vec<u8>],
+    placeholder: &Multiproof,
+    position: &UpdateContext,
+    supplied: &SuppliedValues,
+) -> Result<Zeroizing<Vec<u8>>, ProverBuilderError> {
+    // the trace of the verifier program's absorb list, in program
+    // order, over the producing context's resolution classes
+    let mut sponge = Multisponge::new(DOMAIN);
+    let mut recorded: Option<Zeroizing<Vec<u8>>> = None;
+    // the pushed identity commits the combined checks can still consume:
+    // the ledger of a run consumes the first-unconsumed identity commit
+    // per combined check, and the producing trace mirrors that ledger
+    let mut vlad_commits = 0usize;
+    for instruction in verifier_program.instructions() {
+        match instruction {
+            Instruction::Absorb { data_id } => {
+                let value =
+                    resolve_producing_value(data_id, block, placeholder, position, supplied)?;
+                if value.len() > SCRIPT_ABSORB_CAP
+                    && !RUN_VALUE_CAP_EXEMPT.contains(&data_id.as_slice())
+                {
+                    return Err(ProverBuilderError::AbsorbValueTooLarge(data_id.clone()));
+                }
+                sponge.append_label(data_id, &value);
+            }
+            Instruction::Challenge { label, out_len } => {
+                // the label and out-length maxima of the host's
+                // challenge rule sit at the program construction, so
+                // the zero out-length is the only divergence left: a
+                // squeeze no verifier run repeats rejects here
+                if *out_len == 0 {
+                    return Err(ProverBuilderError::ZeroChallengeOutLen);
+                }
+                // the trace records the squeezes like the run does, and
+                // the last one is the challenge the signature binds
+                let mut challenge = Zeroizing::from(vec![0u8; *out_len]);
+                sponge
+                    .challenge_bytes(label, &mut challenge)
+                    .map_err(Error::from)?;
+                recorded = Some(challenge);
+            }
+            // the identity commit is pushing: the run's `pushvlad` step
+            // serves the commit, whose material the producing side never
+            // mints
+            Instruction::PushVladSignature => {
+                vlad_commits += 1;
+            }
+            // the verifier-side instructions bind on the verifier side;
+            // the combined check's material is a pushed identity commit
+            // the run context serves, never this mint: a check with an
+            // unconsumed commit rides that material and rides the trace,
+            // and a check over no pushed commit would bind the mint's
+            // own statement in the combined form, which the trace
+            // rejects
+            Instruction::CheckCombinedSignature { .. } => {
+                if vlad_commits > 0 {
+                    vlad_commits -= 1;
+                } else {
+                    return Err(ProverBuilderError::CombinedSigning);
+                }
+            }
+            _ => {}
+        }
+    }
+    recorded.ok_or(ProverBuilderError::MissingChallengeInstruction)
 }
 
 /// compose the statement builder the mint's placeholder and final
@@ -1145,6 +1324,63 @@ mod tests {
             .build()
             .expect_err("a combined check rejects");
         assert!(matches!(err, ProverBuilderError::CombinedSigning));
+    }
+
+    #[test]
+    fn a_combined_check_over_a_pushed_commit_rides_the_trace() {
+        let (secret, public) = ml_dsa_65_keypair();
+        let record = update(&public);
+        // the same program as the rejecting one, with the pushed identity
+        // commit before the combined check
+        let program = multi_transcript::Program::new_with_public_inputs(
+            ProgramRole::Verifier,
+            vec![
+                Instruction::Absorb {
+                    data_id: public_input_id(0),
+                },
+                Instruction::Absorb {
+                    data_id: public_input_id(1),
+                },
+                Instruction::Absorb {
+                    data_id: public_input_id(2),
+                },
+                Instruction::Challenge {
+                    label: SIGN_MESSAGE_LABEL.to_vec(),
+                    out_len: SIGN_MESSAGE_LEN,
+                },
+                Instruction::PushVladSignature,
+                Instruction::CheckCombinedSignature {
+                    key_id: public_input_id(0),
+                },
+            ],
+            vec![
+                DOMAIN.to_vec(),
+                Vec::from(Varuint(crate::transcript::PROTOCOL_VERSION)),
+                Vec::from(Varuint(u64::from(SpongeMode::ACTIVE.as_u8()))),
+            ],
+        )
+        .expect("the combined-check program builds");
+        let container = publication_container(&program, &public, &record);
+
+        // the producing entry point traces past the combined check: the
+        // push serves the check's material, which the producing side
+        // never mints, and the squeeze survives for the detached signature
+        let squeeze = producing_challenge(&container, &record, &SuppliedValues::new(), &public)
+            .expect("the pushed commit covers the combined check's material");
+        assert!(!squeeze.is_empty(), "the squeeze carries challenge bytes");
+
+        // the mint follows the same ledger: with the push present the
+        // build produces its detached statement instead of rejecting
+        let created = ProverMultiproof::builder(&container)
+            .with_prover_program(&canonical_push_program())
+            .with_context(&record)
+            .with_signing_key(&secret)
+            .build()
+            .expect("the pushed commit covers the combined check's material");
+        assert!(
+            !created.proof.payload().is_empty(),
+            "the prover statement carries its signature payload"
+        );
     }
 
     // -- the byte-equality paths

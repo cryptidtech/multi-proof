@@ -1,5 +1,13 @@
 # Multi-Proof Security Review
 
+> **Design note (2026-12-15):** this review audits the 0.4.0 tree at
+> commit `7f68a48`, and the 2026-11-29 note below carries it to the 0.5.0
+> design. The 0.6.0 design replaces six boundaries: B2 Statement-rule gate, B4 Context
+> binding, B7 Transcript and two-stage run boundary, B9 Program container
+> and pin boundary, B10 Policy, declaration, ladder boundary, and B11 Host
+> run-context boundary. The review body stays unchanged as the audit
+> record. This includes its historical WACC text.
+
 This report records the security design review and the code audit of the multi-proof workspace, its member crates, and its two integration boundaries.
 
 > **Design note (2026-11-29):** the audit body is a version-stamped snapshot of the

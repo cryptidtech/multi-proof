@@ -4,9 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.3.x   | :white_check_mark: |
-| 0.2.x   | :white_check_mark: |
-| 0.1.x   | :white_check_mark: |
+| 0.6.x   | :white_check_mark: |
+| < 0.6   | :x: |
 
 ## Reporting a Vulnerability
 
@@ -158,7 +157,10 @@ through a key handle. The CryptoProvider resolves the key handle to the
 secret key that it holds. The secret stays in the CryptoProvider.
 
 No secret enters a Stack, a container, a log line, or an error message.
-CryptoProvider secrets stay in `zeroize` types.
+The crate itself carries no secret material: no container, no stack
+value, and no wire form of this crate holds a secret. A CryptoProvider
+implementation that holds secret key material owns its hygiene, and the
+`provenance-log` provider is the reference for that hygiene.
 
 ## Check and Verify-Form Semantics
 

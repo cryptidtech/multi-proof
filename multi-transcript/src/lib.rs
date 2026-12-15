@@ -2,7 +2,7 @@
 
 //! # multi-transcript
 //!
-//! The stack command set of the [Multiproof][MULTIPROOF] transcript. A
+//! The stack command set of the Multiproof transcript. A
 //! [`Transcript`] is the ordered command list of one Multiproof, under one
 //! of two roles: a prover generates proof data and ends with exactly one
 //! value on the stack, and a verifier pushes the proof data and the public

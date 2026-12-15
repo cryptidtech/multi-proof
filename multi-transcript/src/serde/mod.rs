@@ -117,4 +117,24 @@ mod tests {
             assert_eq!(wrapper.transcript, transcript);
         }
     }
+
+    /// the readable map form rejects octets after the transcript wire
+    #[test]
+    fn test_reject_trailing_octets() {
+        let mut bytes = verifier().encode();
+        bytes.push(0xff);
+        let s = multi_base::encode(multi_base::Base::Base58Btc, bytes);
+        let json = format!("{{\"role\":\"verifier\",\"transcript\":\"{s}\"}}");
+        assert!(serde_json::from_str::<Transcript>(&json).is_err());
+    }
+
+    /// the readable map form rejects a role name outside the display
+    /// names of the two roles
+    #[test]
+    fn test_reject_unknown_role_name() {
+        let bytes = verifier().encode();
+        let s = multi_base::encode(multi_base::Base::Base58Btc, bytes);
+        let json = format!("{{\"role\":\"presentation\",\"transcript\":\"{s}\"}}");
+        assert!(serde_json::from_str::<Transcript>(&json).is_err());
+    }
 }

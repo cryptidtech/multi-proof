@@ -19,7 +19,7 @@ default = ["mpcith"]
 # SHA2-256 program digest pins and a SHAKE256 sponge duplex instead of the
 # blake3 and Keccak-f1600 defaults. Challenge values differ between modes,
 # so proofs verify only in the mode they were built in.
-fips = ["multi-sponge/fips", "multi-hash/fips", "multi-transcript/fips"]
+fips = ["multi-sponge/fips", "multi-hash/fips"]
 # Six classic signature codecs additionally authorized for both protocol
 # roles: authorization and key publication. Post-quantum remains the
 # default set in every build.
@@ -37,10 +37,10 @@ multi-base = { version = "1.1", default-features = false }
 multi-codec = "2.0"
 multi-hash = { version = "4.0", default-features = false }
 multi-key = "3.0"
-multi-mpcith = { path = "multi-mpcith", version = "0.3", optional = true }
+multi-mpcith = { path = "multi-mpcith", version = "0.4", optional = true }
 multi-sig = "3.0"
 multi-sponge = { path = "multi-sponge", version = "0.4" }
-multi-transcript = { path = "multi-transcript", version = "0.2" }
+multi-transcript = { path = "multi-transcript", version = "0.3" }
 multi-trait = { version = "1.1", default-features = false }
 multi-util = "2.0"
 thiserror = { version = "2.0" }

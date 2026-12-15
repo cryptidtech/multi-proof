@@ -6,11 +6,11 @@
 //! under one of two string domains, each followed by a one-byte purpose
 //! tag:
 //!
-//! - `b"wacc-mpcith-commit-v1"` covers commitments: per-party tape seed
+//! - `b"multi-mpcith-commit-v1"` covers commitments: per-party tape seed
 //!   commitments, last-party commitments, the per-instance
 //!   commitment hashes, the masked-key and broadcast-message commitments,
 //!   Merkle fold nodes, and the empty padding slot.
-//! - `b"wacc-mpcith-fs-v1"` covers Fiat-Shamir and key material: the
+//! - `b"multi-mpcith-fs-v1"` covers Fiat-Shamir and key material: the
 //!   secret instance-tree root, tree child seeds, per-party tape
 //!   extension, the challenge digest, and the challenge expansion.
 //!
@@ -24,10 +24,10 @@ use crate::error::Error;
 use multi_codec::Codec;
 
 /// string domain of commitment and Merkle fold hashing
-const COMMIT_DOMAIN: &[u8] = b"wacc-mpcith-commit-v1";
+const COMMIT_DOMAIN: &[u8] = b"multi-mpcith-commit-v1";
 
 /// string domain of Fiat-Shamir and key-material hashing
-const FS_DOMAIN: &[u8] = b"wacc-mpcith-fs-v1";
+const FS_DOMAIN: &[u8] = b"multi-mpcith-fs-v1";
 
 /// empty padding slot of the Cv fold
 pub const TAG_EMPTY: u8 = 0x00;

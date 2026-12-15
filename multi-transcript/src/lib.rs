@@ -2,63 +2,79 @@
 
 //! # multi-transcript
 //!
-//! The program container of the statement sponge: the instruction encoding
-//! a Multi-Proof verifier executes. Two forms share one wire shape, the
-//! prover program and the verifier program, and they pair into one
-//! two-stage run: a prover run resolves its `push` data ids and records
-//! the deposit table its paired verifier run consumes, and a verifier run
-//! opens that deposit table, re-traces the same absorb history, squeezes
-//! the challenges, and runs the check instructions.
+//! The stack command set of the [Multiproof][MULTIPROOF] transcript. A
+//! [`Transcript`] is the ordered command list of one Multiproof, under one
+//! of two roles: a prover generates proof data and ends with exactly one
+//! value on the stack, and a verifier pushes the proof data and the public
+//! keys through references and runs the check commands.
 //!
 //! ## Wire
 //!
-//! [`Program`] encodes as the program sigil ([`PROVER_PROGRAM_SIGIL`] or
-//! [`VERIFIER_PROGRAM_SIGIL`]), the role, the instruction count, and one
-//! tagged, varbytes-framed argument blob per [`Instruction`]; a verifier
-//! program may carry one public-input block after its last instruction,
-//! one varbytes-framed value per block position, and a prover program
-//! carries none. The encoding is canonical: every varuint is
-//! minimal-length, and [`Program::decode`] rejects every deviation from
-//! the rules — an unknown sigil, a role that disagrees with its sigil, a
-//! non-canonical varuint, an unknown or removed instruction tag, an
-//! instruction outside its side's set, a violated cap, a public-input
-//! violation, and trailing octets all reject before any instruction
-//! executes.
+//! [`Transcript::encode`] frames the command count and one tagged command
+//! per entry, and the `push` command alone carries the immediate operand
+//! of a [`ValueIndex`]. The encoding is canonical: every varuint is
+//! minimal-length, and [`Transcript::decode`] rejects every deviation from
+//! the rules — a non-canonical varuint, an unknown command tag, a command
+//! outside its role's set, a violated cap, a static stack-shape
+//! violation, and framing that runs past the end of the input all reject
+//! before any command runs. The role rules reject a prover without a
+//! generation command and a verifier without a check command, and the
+//! static stack-shape check rejects a prover that does not end with
+//! exactly one value on the stack.
 //!
-//! The side rules bound the two forms: the prover form carries [`Instruction::Push`]
-//! only, and `absorb` is verifier only. A verifier program that carries a
-//! public-input block names its three context values first, as the data
-//! ids [`public_input_id`] returns for positions 0 through 2, and an
-//! instruction that references such a data id resolves it from the block.
+//! The crate is the wire layer only: it carries no domain meaning, no
+//! host assumptions, and it executes nothing. It pins the shared wire,
+//! the caps, the role command sets, and the static stack-shape check; the
+//! [`Transcript::validate`] rules are the exact rules a `Context` run
+//! enforces again at execution time.
 //!
-//! The crate is the wire layer only: it carries no domain strings and no
-//! host assumptions, and it executes nothing. The executor, the prover
-//! bytes builder that traces a verifier program's absorb list, and the
-//! run context that resolves data ids live with the Multi-Proof
-//! implementation; this crate pins their shared wire, the caps, and the
-//! policy pinning surface.
+//! ## Caps
 //!
-//! ## Digests and descriptors
+//! One transcript carries at most [`MAX_COMMANDS`] commands, a run stack
+//! holds at most [`MAX_STACK_DEPTH`] values, one squeeze returns at most
+//! [`MAX_SQUEEZE_LEN`] octets, and one stack value holds at most
+//! [`MAX_VALUE_LEN`] octets. Each command gains at most one value, so the
+//! command cap implies the stack cap at decode time, and the depth guard
+//! of [`Transcript::validate`] protects the run-time stack.
 //!
-//! [`program_digest`] is blake3-256 by default and SHA2-256 under the
-//! `fips` feature. A [`ProgramDescriptor`] carries a program and its
-//! digest; the pin check ([`ProgramDescriptor::check`]) recomputes the
-//! digest over the descriptor's program bytes — the public-input block
-//! rides them — and rejects a mismatch before execution.
+//! ## Command table
+//!
+//! [`Command`] defines the tags 0 to 19. Each check command exists in a
+//! plain form that pushes its result, and a verify form that pushes
+//! nothing on success and stops the run with an error on failure. The
+//! table below names the stack effect of every command, with the top of
+//! the stack on the right.
+//!
+//! | Command | Stack effect | Allowed in |
+//! |---------|--------------|------------|
+//! | `push(i)` | `-- v` | both |
+//! | `pop` | `v --` | both |
+//! | `dup` | `v -- v v` | both |
+//! | `over` | `a b -- a b a` | both |
+//! | `swap` | `a b -- b a` | both |
+//! | `absorb` | `label data --` | both |
+//! | `squeeze` | `label len -- challenge` | both |
+//! | `hash` | `data codec -- digest` | both |
+//! | `sign` | `challenge key-handle -- signature` | prover |
+//! | `encapsulate` | `plaintext public-key -- sealed` | prover |
+//! | `check_decapsulate[_verify]` | `sealed expected key-handle -- result` | verifier |
+//! | `check_combined_signature[_verify]` | `signature expected-msg public-key -- result` | verifier |
+//! | `check_detached_signature[_verify]` | `signature msg public-key -- result` | verifier |
+//! | `check_preimage[_verify]` | `preimage digest -- result` | verifier |
+//! | `check_mpcith[_verify]` | `proof seed public-key circuit-steps -- result` | verifier |
 //!
 //! ```
-//! use multi_transcript::{Instruction, Program, ProgramDescriptor, ProgramRole};
+//! use multi_transcript::{Command, Transcript, TranscriptRole, ValueIndex};
 //!
-//! let program = Program::new(
-//!     ProgramRole::Prover,
-//!     vec![Instruction::Push {
-//!         data_id: b"statement".to_vec(),
-//!     }],
-//! )
-//! .unwrap();
-//! let descriptor = ProgramDescriptor::new(program.clone());
-//! assert!(descriptor.check().is_ok());
-//! assert_eq!(Program::decode(&program.encode()).unwrap(), program);
+//! let commands = vec![
+//!     Command::Push(ValueIndex::new(0)),
+//!     Command::Push(ValueIndex::new(1)),
+//!     Command::Sign,
+//!     Command::Pop,
+//!     Command::Push(ValueIndex::new(2)),
+//! ];
+//! let transcript = Transcript::new(TranscriptRole::Prover, commands).unwrap();
+//! assert_eq!(transcript, Transcript::decode(&transcript.encode(), TranscriptRole::Prover).unwrap().0);
 //! ```
 
 #![allow(
@@ -94,22 +110,23 @@
     clippy::needless_pass_by_value
 )]
 
-pub use descriptor::{ProgramDescriptor, program_digest};
+pub use command::{Command, ValueIndex};
 pub use error::Error;
-pub use instruction::Instruction;
-pub use program::{
-    MAX_CHALLENGE_LEN, MAX_ID_LEN, MAX_INSTRUCTIONS, MAX_LABEL_LEN, MAX_PUBLIC_INPUTS,
-    MAX_VALUE_LEN, PROVER_PROGRAM_SIGIL, Program, ProgramRole, VERIFIER_PROGRAM_SIGIL,
-    check_value_len, public_input_id,
+pub use role::TranscriptRole;
+pub use transcript::{
+    MAX_COMMANDS, MAX_SQUEEZE_LEN, MAX_STACK_DEPTH, MAX_VALUE_LEN, Transcript, check_value_len,
 };
 
-mod descriptor;
+mod command;
 
 mod error;
 
-mod instruction;
+mod role;
 
-mod program;
+mod transcript;
 
-/// shared varuint and varbytes wire helpers of the container types
+/// shared varuint wire helpers of the transcript
 mod wire;
+
+#[cfg(feature = "serde")]
+pub mod serde;

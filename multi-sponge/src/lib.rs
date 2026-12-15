@@ -87,9 +87,9 @@ const fn frame_len(len: usize) -> [u8; 8] {
 /// ```
 /// use multi_sponge::Multisponge;
 ///
-/// let domain = b"wacc-pop";
+/// let domain = b"multiproof-example";
 /// let mut transcript = Multisponge::new(domain);
-/// transcript.append_label(b"protocol", b"wacc-pop");
+/// transcript.append_label(b"protocol", b"multiproof-example");
 /// let mut seed = [0u8; 32];
 /// transcript.challenge_bytes(b"mpcith-seed", &mut seed).unwrap();
 /// ```

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Known-answer vectors for the `Multisponge` framing, both sponge modes
 //!
-//! The vectors replay one fixed absorb history over the `wacc-pop` domain:
+//! The vectors replay one fixed absorb history over the
+//! `multiproof-example` domain:
 //!
 //! ```text
-//! Multisponge::new(b"wacc-pop")
-//! append_label(b"protocol", b"wacc-pop")
+//! Multisponge::new(b"multiproof-example")
+//! append_label(b"protocol", b"multiproof-example")
 //! append_label(b"version", &[0x01])
 //! append_label(b"proof-codec", b"xeddsa-x25519-v1")
 //! append_label(b"public-key", PUBLIC_KEY)              // RFC 8032 Ed25519 vector 1
@@ -28,17 +29,17 @@ use multi_sponge::Multisponge;
 const PUBLIC_KEY_HEX: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
 
 /// expected `fs-seed` challenge bytes under the legacy Keccak duplex
-const KECCAK_FS_SEED: &str = "3d955ee775b4afbf4b77f2667836e03b1814e4bcff17f435d0c1021043acafde";
+const KECCAK_FS_SEED: &str = "6715355b41bfbf15c0e62ee7dfca370162b544a4ef9723f22f0cc1e662adaf48";
 
 /// expected `sign-message` challenge bytes under the legacy Keccak duplex
 const KECCAK_SIGN_MESSAGE: &str =
-    "edd6a90f5e4d21b66c0c2b3f3f67969d7d474204f2441c0d2ae949d9fb7fc939";
+    "a7fdc1fdff2cf72819034d0fb7df2a551f5d27109453394ef9c45a893e7a5567";
 
 /// expected `fs-seed` challenge bytes under the FIPS 202 SHAKE256 duplex
-const SHAKE_FS_SEED: &str = "f8ec9423533518a07f3be37e6a5a505837b83ea8379606b9bef3e47aecf366a1";
+const SHAKE_FS_SEED: &str = "0803020ca4fee20a5963a889fd233d77d0c5e072d59015c4e1090f4fc0753862";
 
 /// expected `sign-message` challenge bytes under the FIPS 202 SHAKE256 duplex
-const SHAKE_SIGN_MESSAGE: &str = "1bffe1f8d7d7488a94ec265d2a5640ff2262ab9480411a5297e9bfd4ae04cb28";
+const SHAKE_SIGN_MESSAGE: &str = "89f29563cd78b9195c0702613b513b097b6923dc0e982b00aaf2ce3e266fbbb7";
 
 /// expected outputs of the known-answer history for one sponge mode
 struct Expected {
@@ -67,8 +68,8 @@ const EXPECTED: Expected = Expected {
 /// Returns the `fs-seed` challenge and the `sign-message` challenge, in
 /// the order the history derives them.
 fn replay() -> (Vec<u8>, Vec<u8>) {
-    let mut transcript = Multisponge::new(b"wacc-pop");
-    transcript.append_label(b"protocol", b"wacc-pop");
+    let mut transcript = Multisponge::new(b"multiproof-example");
+    transcript.append_label(b"protocol", b"multiproof-example");
     transcript.append_label(b"version", &[0x01]);
     transcript.append_label(b"proof-codec", b"xeddsa-x25519-v1");
     transcript.append_label(b"public-key", &hex::decode(PUBLIC_KEY_HEX).unwrap());

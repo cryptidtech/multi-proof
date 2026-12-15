@@ -18,10 +18,10 @@ use multi_mpcith::{Circuit, Gate, Kkw18, KkwParams};
 use zeroize::Zeroizing;
 
 /// pinned byte length of the known-answer proof
-const KAT_PROOF_LEN: usize = 16337;
+const KAT_PROOF_LEN: usize = 16008;
 
 /// pinned blake3 hex digest of the known-answer proof
-const KAT_PROOF_DIGEST: &str = "c5bdd2f18847d533fadfdf8ff1a15f189e9fccd98d35d1768db1866d60844f51";
+const KAT_PROOF_DIGEST: &str = "e2b082dad8d8771f1971341bdba988086ff43247a58052ef881bd207b9ad9ebe";
 
 /// binding FS seed of the KAT engine
 const FS_SEED: [u8; 32] = [0xC3u8; 32];

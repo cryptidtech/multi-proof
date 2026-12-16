@@ -23,6 +23,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The `fips` feature no longer enables `multi-hash/fips`; it only
   switches the active duplex to the FIPS 202 SHAKE256.
 
+### Changed
+
+- The version stays at 0.4.0: a 0.4.0 sponge from the 2026-11-29
+  release and a 0.4.0 sponge from this release produce the same
+  outputs. The tests and the doc examples move from the retired
+  `wacc-pop` string domain to the `multiproof-example` domain, and the
+  known-answer constants the tests pin regenerate for the new domain
+  bytes. No behavior change and no compatibility break ships.
+
 ## [0.3.0] - 2026-11-26
 
 ### Changed

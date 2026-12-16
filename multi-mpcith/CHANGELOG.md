@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-15
+
+### Changed
+
+- **Breaking — the sponge string domains rename.** The engine's
+  commitment domain renames from `wacc-mpcith-commit-v1` to
+  `multi-mpcith-commit-v1`, and the Fiat-Shamir and key-material domain
+  renames from `wacc-mpcith-fs-v1` to `multi-mpcith-fs-v1`. Every hash
+  output changes, so the regenerated known-answer constants and every
+  0.3.0-era proof stop verifying. No compatibility path with the 0.2.0
+  domains ships.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

@@ -5,6 +5,101 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-15
+
+The two-role release. The 0.5.0 evidence container retires whole, and
+the crate becomes the shared container core of the two-role model: the
+`multiproof-evidence` sigil form at version 65, one role per container,
+the purpose and family as the roles a Context gives meaning to, the
+public values over references, and exactly one stack-machine transcript
+over the `multi-transcript` 0.3.0 command stacks. The producer and the
+verifier share the same wire: a prover container carries proof data the
+producer's commands generated, a verifier container pushes proof data
+and public keys through references and runs the check commands. The
+members follow: `multi-transcript` 0.3.0 replaces the instruction and
+program model with the command stacks, `multi-mpcith` 0.4.0 renames its
+sponge string domains, and `multi-sponge` stays at 0.4.0 over a
+test-domain-only change. No compatibility path ships with any of them.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the 0.5.0 evidence container retires.** The attribute
+  tables, the statement rules, the typed views, the suite registry, the
+  program policy and the program wire, the executor and the host run,
+  the update flow, the deposit-table run namespaces, the pop-signature
+  and XEdDSA integration surfaces, and the 0.5.0 producer builder with
+  its `ProverMultiproof`/`CreatedMultiproof`/`producing_challenge`
+  surfaces all leave the crate. The run context that carried
+  `PositionContext` and `SuppliedValues`, and the `ScriptContext`
+  program interface, retire with it. A 0.5.0 container decodes no
+  longer, and no re-encoder exists.
+- **Breaking — the two-role stack-transcript core.** A
+  `Multiproof<Purpose, Family>` carries the `multiproof-evidence` sigil
+  (`0xd04001`), the version tag `65`, its role, its purpose and family,
+  its public values, and exactly one transcript. `PublicValue` carries
+  bytes or a `Reference` under the name caps (`MAX_PUBLIC_VALUES`,
+  `MAX_PUBLIC_VALUE_LEN`, `MAX_REFERENCE_LEN`, `MAX_DECODED_SIZE`).
+  `Builder` constructs and encodes, `Multiproof::try_decode_from`
+  rejects a non-canonical form, an unknown role or purpose or family,
+  a cap violation, and trailing octets, and `EncodedMultiproof` carries
+  the encoded form.
+- **The provider traits.** `CryptoProvider` (moved from
+  `multi-trait`) is the trait a Context consults: `hash`, `sign`,
+  `check_combined_signature`, `check_detached_signature`,
+  `check_preimage`, `encapsulate`, `check_decapsulate`, `Verdict`, and
+  under the `mpcith` feature `check_mpcith` with `MpcithInputs`. The
+  `Stack` type and the `Context` trait carry the run semantics the
+  domain crates implement.
+- **The serde forms.** The container, its role, the commands, and the
+  public values carry serde forms behind the `serde` feature, and the
+  forms reject a malformed container.
+- **Dependencies**: `multi-transcript` 0.3, `multi-util` 2.0,
+  `multi-codec` 2.0, `multi-trait` 1.1, `multi-base` 1.1, `serde` and
+  `thiserror` 2.0. The sponge and the hash run through the Context, so
+  the crate depends on no `multi-sponge`.
+
+#### multi-transcript 0.3.0
+
+- **Breaking — the instruction and program model retires.**
+  `Instruction`, `Program`, and `Descriptor` leave the crate, with the
+  0.2.0 wire extension and the check zoo that rode the program wire. A
+  0.2.0 transcript decodes no longer, and no re-encoder exists.
+- **The stack command set.** A `Transcript` is the ordered command list
+  of one container: `push` over a `ValueIndex` immediate, `pop`, `dup`,
+  `over`, `swap`, `absorb`, `squeeze`, `hash`, `sign`, `Encapsulate`,
+  and one check command per provider check (`CheckCombinedSignature`,
+  `CheckDetachedSignature`, `CheckPreimage`, `CheckDecapsulate`, and
+  under the MPC-in-the-head family `CheckMpcith`), each with its
+  `Verify` form. The role command sets (`TranscriptRole`) pin what a
+  prover may run and what a verifier may run: a prover must generate
+  and ends with exactly one value on the stack, a verifier must check.
+- **The canonical wire.** `Transcript::encode` frames the command count
+  and one tagged command per entry, every varuint is minimal-length,
+  and `Transcript::decode` and `Transcript::validate` reject a
+  non-canonical varuint, an unknown command tag, a command outside its
+  role's set, a violated cap, a static stack-shape violation, and
+  framing that runs past the input's end before any command runs. The
+  serde forms round-trip the command stacks.
+
+#### multi-mpcith 0.4.0
+
+- **Breaking — the sponge string domains rename.** The engine's
+  commitment domain renames from `wacc-mpcith-commit-v1` to
+  `multi-mpcith-commit-v1`, and the Fiat-Shamir and key-material domain
+  renames from `wacc-mpcith-fs-v1` to `multi-mpcith-fs-v1`. Every hash
+  output changes, so the regenerated KAT constants and every 0.3.0-era
+  proof stop verifying. No compatibility path exists.
+
+#### multi-sponge 0.4.0
+
+- The version stays at 0.4.0: a 0.4.0 sponge from the 0.5.0 release and
+  a 0.4.0 sponge from this release produce the same outputs. The tests
+  and the doc examples move from the retired `wacc-pop` string domain to
+  the `multiproof-example` domain, and the known-answer constants the
+  tests pin regenerate for the new domain bytes.
+
 ## [0.5.0] - 2026-11-29
 
 The run release. The two-stage pairing retires the seal/open checkpoint

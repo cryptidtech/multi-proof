@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-15
+
+The stack command set release. The instruction and program model of
+0.2.0 retires whole, and a transcript becomes the ordered command list
+of one container. No compatibility path with 0.2.0 ships: a 0.2.0
+program container does not decode under this release.
+
+### Breaking
+
+- **The instruction and program model retires.** `Instruction`,
+  `Program`, and `Descriptor` leave the crate, with the 0.2.0 wire
+  extension and the check zoo that rode the program wire. No
+  re-encoder exists.
+
+### Changed
+
+- **The stack command set.** A `Transcript` carries the ordered
+  commands of one container: `push` over a `ValueIndex` immediate,
+  `pop`, `dup`, `over`, `swap`, `absorb`, `squeeze`, `hash`, `sign`,
+  `Encapsulate`, and one check command per provider check
+  (`CheckCombinedSignature`, `CheckDetachedSignature`, `CheckPreimage`,
+  `CheckDecapsulate`, and `CheckMpcith` for the MPC-in-the-head
+  family), each with its `Verify` form. The role command sets
+  (`TranscriptRole`) pin what a prover may run and what a verifier may
+  run: a prover must generate and ends with exactly one value on the
+  stack, a verifier must check.
+- **The canonical wire.** `Transcript::encode` frames the command count
+  and one tagged command per entry, every varuint is minimal-length,
+  and `Transcript::decode` and `Transcript::validate` reject a
+  non-canonical varuint, an unknown command tag, a command outside its
+  role's set, a violated cap, a static stack-shape violation, and
+  framing that runs past the input's end before any command runs. The
+  known-answer constants regenerate under the new set, and the serde
+  forms round-trip the command stacks.
+
 ## [0.2.0] - 2026-11-29
 
 The public-input-block and zoo release of the program container wire.

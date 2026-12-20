@@ -1,28 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::builder::Builder;
+use crate::engine::Engine;
 use crate::multiproof::{GenericValue, Multiproof};
 use crate::public_value::{PublicValue, Reference};
-use crate::role::Role;
 use core::{fmt, marker::PhantomData};
 use multi_base::{Base, decode};
-use multi_transcript::Transcript;
+use multi_transcript::{Instruction, Transcript, TranscriptRole};
 use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, Visitor},
 };
-
-/// one readable public-value entry: the bytes as a multibase string or
-/// the reference by name
-///
-/// The externally tagged form of the derived deserializer accepts the
-/// two variant keys, rejects every unknown key, and rejects a second
-/// key, because a readable entry carries exactly one variant.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ReadableValue {
-    Bytes(String),
-    Reference(String),
-}
 
 /// decode one multibase string of the readable form
 ///
@@ -42,13 +29,13 @@ where
 ///
 /// The multibase string decodes back to the bytes, and the name goes
 /// through [`Reference::new`], so the reference cap applies.
-fn map_public_value<E>(entry: ReadableValue) -> Result<PublicValue, E>
+fn map_public_value<E>(entry: super::ReadableValue) -> Result<PublicValue, E>
 where
     E: Error,
 {
     match entry {
-        ReadableValue::Bytes(encoded) => decode_multibase(&encoded).map(PublicValue::Bytes),
-        ReadableValue::Reference(name) => Reference::new(name)
+        super::ReadableValue::Bytes(encoded) => decode_multibase(&encoded).map(PublicValue::Bytes),
+        super::ReadableValue::Reference(name) => Reference::new(name)
             .map(PublicValue::Reference)
             .map_err(|e| Error::custom(e.to_string())),
     }
@@ -56,43 +43,88 @@ where
 
 /// assemble the container from the decoded fields
 ///
-/// The transcript wire decodes under the role with no octets after it,
-/// and [`Builder::try_build`] runs every container rule: the caps, the
-/// role rules, the stack-shape check, and the push-index check. An
+/// The two transcript wires decode under their roles with no octets
+/// after either one, and the first public value carries the hash sigil
+/// of the container in its canonical varuint form. [`Builder::try_build`]
+/// runs every container rule: the caps, the role rules, the
+/// stack-shape check, the engine set, and the push-index check. An
 /// assembled readable form therefore cannot express anything the wire
 /// rejects. Every [`crate::error::Error`] becomes the serde error
 /// message of the visitor, and the error type itself never crosses the
 /// serde boundary.
-fn from_parts<E, P, F>(
-    role_name: Option<String>,
+///
+/// The `prover_wire` parameter needs the extra `Option`: the field can
+/// be absent, and a present field can carry `null` for a container with
+/// no prover transcript.
+#[allow(clippy::option_option)]
+fn from_parts<S, P, F, E>(
     purpose: Option<P>,
     family: Option<F>,
     public_values: Option<Vec<PublicValue>>,
-    transcript_wire: Option<Vec<u8>>,
-) -> Result<Multiproof<P, F>, E>
+    verifier_wire: Option<Vec<u8>>,
+    prover_wire: Option<Option<Vec<u8>>>,
+) -> Result<Multiproof<P, F, E>, S>
 where
-    E: Error,
+    S: Error,
     P: GenericValue,
     F: GenericValue,
+    E: Engine,
 {
-    let role_name = role_name.ok_or_else(|| Error::missing_field("role"))?;
-    let role = role_name
-        .parse::<Role>()
-        .map_err(|e| Error::custom(e.to_string()))?;
     let purpose = purpose.ok_or_else(|| Error::missing_field("purpose"))?;
     let family = family.ok_or_else(|| Error::missing_field("family"))?;
-    let public_values = public_values.ok_or_else(|| Error::missing_field("public_values"))?;
-    let wire = transcript_wire.ok_or_else(|| Error::missing_field("transcript"))?;
-    let (transcript, rest) = Transcript::decode(wire.as_slice(), role.into())
+    let mut public_values = public_values.ok_or_else(|| Error::missing_field("public_values"))?;
+    let verifier_wire = verifier_wire.ok_or_else(|| Error::missing_field("verifier"))?;
+    let prover_wire = prover_wire.ok_or_else(|| Error::missing_field("prover"))?;
+    if public_values.is_empty() {
+        return Err(Error::custom(
+            "public value 0 is not a multihash function sigil",
+        ));
+    }
+    // the first entry of the full table is the hash sigil of the
+    // container: one canonical varuint of a multihash function code
+    let first = public_values.remove(0);
+    let sigil_bytes = match first {
+        PublicValue::Bytes(bytes) => bytes,
+        PublicValue::Reference(_) => {
+            return Err(Error::custom(
+                "public value 0 is not a multihash function sigil",
+            ));
+        }
+    };
+    let (code, rest) = crate::multiproof::decode_hash_sigil(&sigil_bytes)
         .map_err(|e| Error::custom(e.to_string()))?;
+    if !rest.is_empty() {
+        return Err(Error::custom(
+            "public value 0 is not a multihash function sigil",
+        ));
+    }
+    let (verifier, rest) =
+        Transcript::<Instruction>::decode(verifier_wire.as_slice(), TranscriptRole::Verifier)
+            .map_err(|e| Error::custom(e.to_string()))?;
     if !rest.is_empty() {
         return Err(Error::custom("trailing octets follow the transcript"));
     }
-    let instructions = transcript.instructions().to_vec();
-    Builder::new(purpose, family)
-        .role(role)
+    let verifier_instructions = verifier.instructions().to_vec();
+    let builder = Builder::<P, F, E>::engine(purpose, family)
+        .hash(code)
         .public_values(public_values)
-        .transcript(instructions)
+        .verifier(verifier_instructions);
+    let builder = match prover_wire {
+        None => builder,
+        Some(prover_wire) => {
+            let (prover, rest) = Transcript::<Instruction>::decode_with_proof_values(
+                prover_wire.as_slice(),
+                TranscriptRole::Prover,
+                E::MAX_PROOF_VALUES,
+            )
+            .map_err(|e| Error::custom(e.to_string()))?;
+            if !rest.is_empty() {
+                return Err(Error::custom("trailing octets follow the transcript"));
+            }
+            builder.prover(prover.instructions().to_vec())
+        }
+    };
+    builder
         .try_build()
         .map_err(|e| Error::custom(e.to_string()))
 }
@@ -100,36 +132,42 @@ where
 /// Deserialize instance of [`crate::Multiproof`]
 ///
 /// A human-readable deserializer gets the named-field structure and
-/// requires every field. A binary deserializer gets the canonical wire
-/// bytes and decodes them through the strict form
+/// requires every field; the `prover` field carries `null` for a
+/// container with no prover transcript. A binary deserializer gets the
+/// canonical wire bytes and decodes them through the strict form
 /// [`Multiproof::try_from`], which rejects trailing octets.
-impl<'de, P: GenericValue, F: GenericValue> Deserialize<'de> for Multiproof<P, F> {
+impl<'de, P: GenericValue, F: GenericValue, E: Engine> Deserialize<'de> for Multiproof<P, F, E> {
+    #[allow(clippy::implicit_hasher)]
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["role", "purpose", "family", "public_values", "transcript"];
+        const FIELDS: &[&str] = &["purpose", "family", "public_values", "verifier", "prover"];
 
         #[derive(Deserialize)]
         #[serde(field_identifier, rename_all = "snake_case")]
         enum Field {
-            Role,
             Purpose,
             Family,
             PublicValues,
-            Transcript,
+            Verifier,
+            Prover,
         }
 
-        struct MultiproofVisitor<P, F> {
-            marker: PhantomData<Multiproof<P, F>>,
+        struct MultiproofVisitor<P, F, E>
+        where
+            E: Engine,
+        {
+            marker: PhantomData<Multiproof<P, F, E>>,
         }
 
-        impl<'de, P, F> Visitor<'de> for MultiproofVisitor<P, F>
+        impl<'de, P, F, E> Visitor<'de> for MultiproofVisitor<P, F, E>
         where
             P: GenericValue,
             F: GenericValue,
+            E: Engine,
         {
-            type Value = Multiproof<P, F>;
+            type Value = Multiproof<P, F, E>;
 
             fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt.write_str("struct Multiproof")
@@ -139,19 +177,13 @@ impl<'de, P: GenericValue, F: GenericValue> Deserialize<'de> for Multiproof<P, F
             where
                 V: MapAccess<'de>,
             {
-                let mut role: Option<String> = None;
                 let mut purpose: Option<P> = None;
                 let mut family: Option<F> = None;
                 let mut public_values: Option<Vec<PublicValue>> = None;
-                let mut transcript: Option<Vec<u8>> = None;
+                let mut verifier: Option<Vec<u8>> = None;
+                let mut prover: Option<Option<Vec<u8>>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
-                        Field::Role => {
-                            if role.is_some() {
-                                return Err(Error::duplicate_field("role"));
-                            }
-                            role = Some(map.next_value()?);
-                        }
                         Field::Purpose => {
                             if purpose.is_some() {
                                 return Err(Error::duplicate_field("purpose"));
@@ -168,36 +200,51 @@ impl<'de, P: GenericValue, F: GenericValue> Deserialize<'de> for Multiproof<P, F
                             if public_values.is_some() {
                                 return Err(Error::duplicate_field("public_values"));
                             }
-                            let entries: Vec<ReadableValue> = map.next_value()?;
+                            let entries: Vec<super::ReadableValue> = map.next_value()?;
                             let values = entries
                                 .into_iter()
                                 .map(map_public_value)
                                 .collect::<Result<Vec<_>, V::Error>>()?;
                             public_values = Some(values);
                         }
-                        Field::Transcript => {
-                            if transcript.is_some() {
-                                return Err(Error::duplicate_field("transcript"));
+                        Field::Verifier => {
+                            if verifier.is_some() {
+                                return Err(Error::duplicate_field("verifier"));
                             }
                             let encoded: String = map.next_value()?;
-                            transcript = Some(decode_multibase(&encoded)?);
+                            verifier = Some(decode_multibase(&encoded)?);
+                        }
+                        Field::Prover => {
+                            if prover.is_some() {
+                                return Err(Error::duplicate_field("prover"));
+                            }
+                            let encoded: Option<String> = map.next_value()?;
+                            prover = Some(
+                                encoded
+                                    .map(|encoded| decode_multibase(&encoded))
+                                    .transpose()?,
+                            );
                         }
                     }
                 }
-                from_parts(role, purpose, family, public_values, transcript)
+                from_parts(purpose, family, public_values, verifier, prover)
             }
         }
 
-        struct WireVisitor<P, F> {
-            marker: PhantomData<Multiproof<P, F>>,
+        struct WireVisitor<P, F, E>
+        where
+            E: Engine,
+        {
+            marker: PhantomData<Multiproof<P, F, E>>,
         }
 
-        impl<'de, P, F> Visitor<'de> for WireVisitor<P, F>
+        impl<'de, P, F, E> Visitor<'de> for WireVisitor<P, F, E>
         where
             P: GenericValue,
             F: GenericValue,
+            E: Engine,
         {
-            type Value = Multiproof<P, F>;
+            type Value = Multiproof<P, F, E>;
 
             fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt.write_str("Multiproof wire bytes")
@@ -206,16 +253,16 @@ impl<'de, P: GenericValue, F: GenericValue> Deserialize<'de> for Multiproof<P, F
             // the default `visit_borrowed_bytes` forwards here, which
             // keeps `serde_cbor_2` on the borrowed path alongside the
             // reader-based decoders that hand over owned bytes
-            fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+            fn visit_bytes<Er>(self, v: &[u8]) -> Result<Self::Value, Er>
             where
-                E: Error,
+                Er: Error,
             {
                 Multiproof::try_from(v).map_err(|e| Error::custom(e.to_string()))
             }
 
-            fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
+            fn visit_byte_buf<Er>(self, v: Vec<u8>) -> Result<Self::Value, Er>
             where
-                E: Error,
+                Er: Error,
             {
                 self.visit_bytes(v.as_slice())
             }

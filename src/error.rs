@@ -27,12 +27,10 @@ pub enum Error {
     /// the container version is not the version of this release
     #[error("container version {0} does not exist in this release")]
     UnknownContainerVersion(u64),
-    /// the role varuint names no defined role
-    #[error("reserved role id: {0}")]
-    ReservedRole(u64),
-    /// a role name other than the display names of the two roles
-    #[error("unknown role name")]
-    UnknownRoleName,
+    /// public value 0 is not the sigil of a hash function of the
+    /// multicodec table
+    #[error("public value 0 is not a multihash function sigil")]
+    InvalidValue0,
     /// the number of public values exceeds the public-value cap
     #[error("public value count {count} exceeds maximum {max}")]
     TooManyPublicValues {
@@ -97,8 +95,7 @@ impl Error {
             Self::MissingSigil => "MissingSigil",
             Self::RemovedSigil(_) => "RemovedSigil",
             Self::UnknownContainerVersion(_) => "UnknownContainerVersion",
-            Self::ReservedRole(_) => "ReservedRole",
-            Self::UnknownRoleName => "UnknownRoleName",
+            Self::InvalidValue0 => "InvalidValue0",
             Self::ValueIndexOutOfRange { .. } => "ValueIndexOutOfRange",
             Self::TooManyPublicValues { .. } => "TooManyPublicValues",
             Self::UnknownValueTag(_) => "UnknownValueTag",

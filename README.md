@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries a stack-machine transcript. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.6"` in `Cargo.toml`. Import it as `multi_proof` in Rust. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
+A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.6"` in `Cargo.toml`. Import it as `multi_proof` in Rust. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../README.md"`).
 
 ## Table of Contents
 
@@ -28,7 +28,7 @@ This document describes the 0.6.0 design of `multi-proof`. The 0.6.0 design repl
 
 The crate is the minimal generic core:
 
-- the `Multiproof` container, its `Role`, its public values, and its transcript
+- the `Multiproof` container, its public values, and its verifier and prover transcripts
 - the `Stack` of the stack machine
 - the `Context` trait, which evaluates a transcript
 - the `CryptoProvider` and `Verdict` traits, which supply the cryptographic operations
@@ -42,18 +42,18 @@ The 0.6.0 wire does not decode 0.5.0 bytes, and 0.5.0 code does not decode 0.6.0
 A `Multiproof` holds six parts:
 
 1. the sigil
-2. the role
-3. the purpose
-4. the proof family
-5. the ordered public values
-6. exactly one transcript
+2. the purpose
+3. the proof family
+4. the ordered public values
+5. the verifier transcript
+6. the prover transcript
 
 The purpose and the proof family are generic type parameters. The crate user supplies them, for example as enums. `provenance-log` uses the purposes `EventAuthorization` and `KeyPublication`, and the families `Signature` and `Mpcith`.
 
-A transcript is a list of stack instructions. The role sets what the transcript does:
+A transcript is a list of stack instructions. The container holds a verifier transcript and a prover transcript, and the two transcripts share one table of public values:
 
-- A **prover** transcript generates proof data. The run ends with exactly one value on the stack, and that value is the proof data. The producer stores the proof data where its verifier can reach it, for example in the proofs map of a proposed log entry.
-- A **verifier** transcript checks proof data. It pushes the proof data and the public keys onto the stack through references, then it runs the checks.
+- A **verifier** transcript checks proof data. It holds at least one check. It pushes the proof data and the public keys onto the stack through references, then it runs the checks.
+- A **prover** transcript generates proof data. It holds at least one generation instruction, and its run ends with 1 to `E::MAX_PROOF_VALUES` values, the proof data. The producer stores the proof data where its verifier can reach it, for example in the proofs map of a proposed log entry. A container for an object that needs no proof data holds an empty prover transcript.
 
 A prover and its verifier repeat the same absorb and squeeze steps. Both derive the same challenge. The prover signs the challenge, and the verifier checks the signature over the challenge it derives itself.
 
@@ -64,17 +64,16 @@ The container carries no secret material. A transcript names a secret key only t
 The wire production of a `Multiproof` is:
 
 ```text
-<multiproof>   ::= 0xd04001 <varuint version = 65> <varuint role>
-                   <purpose> <family>
+<multiproof>   ::= 0xd04001 <varuint version = 66> <purpose> <family>
                    <varuint n values> <public value>*
-                   <transcript>
+                   <verifier transcript> <prover transcript>
 <public value> ::= <varuint 0> <varbytes bytes> | <varuint 1> <varbytes reference>
 <transcript>   ::= <varuint n instructions> (<varuint tag> [<varuint index> | <varuint minimum> <varuint signers>])*
 ```
 
 1. The sigil is the `multiproof-evidence` multicodec `0xd04001`.
-2. The container version is `65`. Any other version rejects with `UnknownContainerVersion`.
-3. The role ids are `Verifier = 0` and `Prover = 1`. Any other id rejects with `ReservedRole`.
+2. The container version is `66`. Version `65` and every other version reject with `UnknownContainerVersion`.
+3. An empty verifier transcript does not decode. An empty prover transcript decodes; it marks an object that needs no proof data. Bytes after the prover transcript reject.
 4. `<purpose>` and `<family>` are the `EncodeInto` output of the generic types.
 5. The `push` instruction carries the immediate operand of a `ValueIndex`. The two threshold instructions, `check_threshold(k, n)` and `check_threshold_verify(k, n)`, carry the immediate operand pair of `k` and `n`, each one canonical varuint.
 6. The encoding is canonical:
@@ -87,24 +86,25 @@ The wire production of a `Multiproof` is:
 The Rust type is:
 
 ```rust
-pub struct Multiproof<P, F> {
-    role: Role,
+pub struct Multiproof<P, F, E: Engine = FullSet> {
     purpose: P,
     family: F,
     public_values: Vec<PublicValue>,
-    transcript: Transcript,
+    verifier_transcript: Transcript,
+    prover_transcript: Transcript,
 }
-pub enum Role { Verifier, Prover }
 pub enum PublicValue { Bytes(Vec<u8>), Reference(Reference) }
 ```
 
-The fields are private. `Builder` is the one constructor, and decode runs the same validation. A container whose transcript does not fit its role cannot exist. `P` and `F` have the bounds `Clone + Debug + Eq + EncodeInto + for<'a> TryDecodeFrom<'a> + Serialize + DeserializeOwned`.
+The fields are private. `Builder` is the one constructor, and decode runs the same validation. A container whose verifier transcript breaks the verifier rules, or whose prover transcript breaks the prover rules, cannot exist. `P` and `F` have the bounds `Clone + Debug + Eq + EncodeInto + for<'a> TryDecodeFrom<'a> + Serialize + DeserializeOwned`.
+
+The engine type is not on the wire. `Multiproof<P, F>` without an engine argument means `Multiproof<P, F, FullSet>`. `Builder` and `EncodedMultiproof` carry the same engine parameter. The default engine is `FullSet`, the tooling engine: it accepts the full instruction table, its `MAX_PROOF_VALUES` is 16, and it has no interpreter. A tool that reads, writes, or moves containers uses it. `Multiproof::rebind` converts a container to another engine. The rebind fails when an instruction leaves the new engine's set, or when the prover transcript exceeds the new engine's maximum. A decoder rejects any container with an instruction outside its engine's set. `Multiproof` implements `Clone`, `Debug`, `PartialEq`, and `Eq` by hand, with no bound on `E`. Two containers with the same bytes and different engines encode to the same bytes and have the same content address.
 
 The serialization follows the `multi-key` and `multi-sig` pattern:
 
-- A human-readable serde serializer gets a struct of encoded strings.
+- A human-readable serde serializer gets a struct of encoded strings with exactly the fields `purpose`, `family`, `public_values`, `verifier`, and `prover`. A round trip passes with and without a prover transcript.
 - A binary serde serializer gets the canonical wire bytes.
-- `EncodedMultiproof<P, F>` is `BaseEncoded<Multiproof<P, F>>`, the `multi-base` string form.
+- `EncodedMultiproof<P, F, E>` is `BaseEncoded<Multiproof<P, F, E>>`, the `multi-base` string form.
 
 ## Public Values and References
 
@@ -112,6 +112,8 @@ The public values are an ordered list. `push(i)` pushes the value at index `i`.
 
 - A `Bytes` value pushes its bytes unchanged.
 - A `Reference` value names a value that the `Context` holds. The `Context` resolves the name to bytes when the instruction runs. A name that does not resolve is an evaluation error.
+
+Public value 0, the first value in the table, is the sigil of the transcript hash function: a canonical varuint that names a hash function with the `multihash` tag in the `multi-codec` table. `Builder::hash(sigil)` sets it, and the default is SHA2-512, the `0x13` sigil. The SHA2-256 sigil in value 0 still decodes, and each engine decides its acceptance. A container with no public value 0, or a value 0 that is not a known multihash sigil, does not decode. The content address is the digest of the canonical bytes.
 
 A `Reference` is validated UTF-8 with a 256-byte cap. The crate gives a reference no meaning. Each `Context` implementation defines its name space.
 
@@ -131,7 +133,7 @@ The `provenance-log` `Context` implementations define these names, for example:
 
 A plain name-path resolves against the committed state. An entry therefore cannot replace the key that authorizes it. A name under `/ctx` is not a name-path: one `Context` implementation binds it, and no op can create a node there.
 
-In `provenance-log`, each name-path is a node with a kind (folder or file), a value for a file, and a lock binding. The lock binding is the 64-byte content address of a verifier Multiproof. The reserved nodes map the fields of the entry, and no op can change them. The one exception is the reserved file `/entry`: a lock-only update changes the entry-authorization lock that it binds. That lock checks the single proof at `/proofs/entry`, and the proof covers the whole entry. A key-publication lock runs only for an op that publishes a key. It absorbs `/ctx/entry/body`, because `/entry` contains the key-publication proof itself.
+In `provenance-log`, each name-path is a node with a kind (folder or file), a value for a file, and a lock binding. The lock binding is the 64-byte content address of a Multiproof. The reserved nodes map the fields of the entry, and no op can change them. The one exception is the reserved file `/entry`: a lock-only update changes the entry-authorization lock that it binds. That lock checks the single proof at `/proofs/entry`, and the proof covers the whole entry. A key-publication lock runs only for an op that publishes a key. It absorbs `/ctx/entry/body`, because `/entry` contains the key-publication proof itself.
 
 ## The Instruction Set
 
@@ -175,21 +177,22 @@ Notes on the instructions:
 5. Each check of tags 10 to 19 has a plain form and a verify form. `check_threshold(k, n)` of tag 26 is the one plain form below tag 20, and its verify form is `check_threshold_verify(k, n)`. The equality, difference, range, prefix, set, membership, and possession checks exist as verify forms only. The [Check Results](#check-results) section gives the semantics of the plain and verify forms.
 6. In the KEM flow, a prover runs `encapsulate` to the verifier's public key. The verifier runs `check_decapsulate` with its own key handle.
 7. `check_threshold(k, n)` checks each of the `n` signature and key pairs that carries a signature; an absent signature is an empty byte string and does not verify. Two equal keys among the `n` keys fail the run with an error. A minimum of `k` verified signatures passes the check. The immediate operands are `k` and `n` with `1 <= k <= n <= 32`.
-8. `check_member_verify`, `check_group_threshold_verify`, and `check_possession_verify` ask the `Context` provider: the membership source states who is in a group and which keys a member holds, and the possession generator proves and checks a proof of possession.
+8. `check_member_verify`, `check_group_threshold_verify`, and `check_possession_verify` ask the `Context` provider: the membership source states who is in a group and which keys a member holds, and the possession generator proves and checks a proof of possession. The provider holds the generators that it accepts, a proof names the generator that made it, and a generator the provider does not accept fails the check.
 
 ## Transcript Rules
 
-The role rules:
+The transcript rules:
 
-- A prover transcript holds at least one generation instruction, `sign` or `encapsulate`.
-- A verifier transcript holds at least one check instruction.
+- A verifier transcript holds at least one check instruction. An empty verifier transcript does not decode.
+- A prover transcript holds at least one generation instruction, `sign`, `encapsulate`, or `prove_possession`.
+- A prover transcript ends with 1 to `E::MAX_PROOF_VALUES` values on the stack, and those values are the proof data.
+- An empty prover transcript is valid, and it is for an object that needs no proof data.
 - The instructions can occur in any order.
 
 The static stack-shape check:
 
-- Both roles start from an empty stack.
+- Each transcript starts from an empty stack.
 - Decode rejects a transcript that underflows from an empty stack.
-- A prover transcript must end with exactly one value on the stack.
 - A plain check pushes one value whether it passes or fails, and a pass stops the run. The shape of the stack is therefore known at decode time.
 
 The caps:
@@ -201,8 +204,9 @@ The caps:
 | bytes in one value | 1 MiB |
 | bytes in one reference | 256 |
 | stack depth | 256 |
+| total decoded size | `MAX_DECODED_SIZE` |
 
-The `Instruction` enum is `#[non_exhaustive]`. An unknown tag rejects at decode, and an interpreter fails closed on an instruction it does not know.
+The `Instruction` enum is `#[non_exhaustive]`. An unknown tag rejects at decode, an instruction outside the engine's set rejects at decode, and an interpreter fails closed on an instruction it does not know. `MAX_DECODED_SIZE` is checked before the decoder allocates, and the `Builder` checks it.
 
 ## Language Properties
 
@@ -220,7 +224,7 @@ Termination does not mean low cost. The worst-case cost of a run is bounded, and
 ## Traits
 
 ```rust
-pub trait Context<M, C> {
+pub trait Context<E: Engine> {
     type Name; type Value; type Output; type Error;
     fn resolve(&self, name: &Self::Name) -> Option<Self::Value>;
     fn evaluate(&mut self) -> Result<Self::Output, Self::Error>;
@@ -233,8 +237,8 @@ pub trait CryptoProvider {
 }
 ```
 
-- `Context<M, C>` is generic over the concrete `Multiproof` type `M` and the provider type `C`. `resolve` maps a reference name to a value. `evaluate` runs the transcript instruction by instruction. It returns `Ok` when no instruction errors and no stack violation occurs.
-- `CryptoProvider` supplies the hash, sign, encapsulate, and check operations. Its methods take byte slices. A method with more than three inputs takes an input struct. The provider resolves key handles to the secret keys it holds.
+- `Context<E>` is generic over the engine `E`. `resolve` maps a reference name to a value. `evaluate` runs the transcript instruction by instruction. It returns `Ok` when no instruction errors and no stack violation occurs.
+- `CryptoProvider` supplies the hash, sign, encapsulate, and check operations. Its methods take byte slices. A method with more than three inputs takes an input struct. The provider resolves key handles to the secret keys it holds. Four calls take an opaque `context` byte string of 0 to 255 bytes that the engine selects: `check_detached_signature`, `sign`, `prove_possession`, and `check_possession`. A context above 255 bytes is a typed error.
 - `Verdict` tells a `Context` whether a provider check passed.
 - `Stack<V>` is the bounded stack of a run. It has `push`, `pop`, `dup`, `over`, `swap`, `peek`, and `len`. A pop on an empty stack returns `StackError::Underflow`. A push above the depth cap returns `StackError::Overflow`.
 
@@ -259,7 +263,7 @@ The workspace covers four crates:
 | Crate | Responsibility |
 |-------|----------------|
 | `multi-proof` | the generic `Multiproof` container, its wire and serde forms, the `Stack`, and the `Context`, `CryptoProvider`, and `Verdict` traits. |
-| `multi-transcript` | the `Instruction` set, the `Transcript` type, the `ValueIndex`, the role rules, the static stack-shape check, the wire, and serde. No evaluation. |
+| `multi-transcript` | the `Instruction` set, the `Transcript` type, the `ValueIndex`, the prover and verifier transcript rules, the static stack-shape check, the wire, and serde. No evaluation. |
 | `multi-sponge` | the `DigestTranscript` digest transcript and the `AnyTranscript` digest-function selection. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 
@@ -269,10 +273,11 @@ The engine crate binds every proof to the caller-supplied `fs_seed` and `stateme
 
 ## Cargo Features
 
-The `multi-proof` crate has no protocol features. The `fips`, `compat`, and `mpcith` features move to `provenance-log`, which owns the provider that they configure.
+The `multi-proof` crate carries no protocol features. Its one non-default feature, `mock-possession`, adds the test-only `MockGenerator` for the ML-KEM public key codecs. The crate builds with and without the feature. The `fips`, `compat`, and `mpcith` features live in `provenance-log`, which owns the provider that they configure.
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
+| `multi-proof` | `mock-possession` | no | the mock generator for the ML-KEM public key codecs, for tests and development networks only. |
 | `multi-transcript` | `serde` | no | serde serialization of `Instruction` and `Transcript`. |
 | `multi-sponge` | `sha3` | yes | the SHA3-512 function of `AnyTranscript`. |
 | `multi-sponge` | `blake2` | yes | the BLAKE2b-512 function of `AnyTranscript`. |

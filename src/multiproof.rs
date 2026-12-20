@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Multiproof container: the sigil, the container version, the role,
-//! the generic purpose and family, the public values, and one transcript.
+//! The Multiproof container: the sigil, the container version, the
+//! generic purpose and family, the public values, the verifier
+//! transcript, and the prover transcript.
 //!
-//! A prover container generates proof data: its run ends with exactly one
-//! value on the stack, and that value is the proof data. A verifier
-//! container checks proof data: its transcript pushes the proof data and
-//! the public keys through references and runs the check instructions. This
-//! crate gives no meaning to a purpose, a family, or a reference name; the
-//! container user defines those meanings through its own `Context` and
-//! `CryptoProvider`.
+//! A Multiproof carries one table of public values, a verifier
+//! transcript, and an optional prover transcript, under one engine `E`.
+//! The verifier transcript obeys the verifier rules. The prover
+//! transcript is empty, or it obeys the prover rules and ends with
+//! `1..=E::MAX_PROOF_VALUES` values. An empty prover transcript is for
+//! an object that needs no proof data. This crate gives no meaning to a
+//! purpose, a family, or a reference name; the container user defines
+//! those meanings through its own [`Context`] and
+//! [`CryptoProvider`].
+//!
+//! The engine parameter is not on the wire: two containers with the
+//! same bytes and different engines encode to the same bytes.
 
+use crate::engine::Engine;
 use crate::error::Error;
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue, Reference};
-use crate::role::Role;
 use multi_base::Base;
 use multi_codec::Codec;
 use multi_trait::{EncodeInto, TryDecodeFrom};
+use multi_transcript::{Instruction, InstructionSet, Transcript, TranscriptRole};
 use multi_util::{BaseEncoded, CodecInfo, EncodingInfo, Varbytes, Varuint};
 
 /// the multicodec sigil of the Multiproof container
@@ -31,14 +38,17 @@ pub const SIGIL: Codec = Codec::MultiproofEvidence;
 ///
 /// A container whose version is another value rejects at decode with
 /// [`Error::UnknownContainerVersion`]. No compatibility path exists: a
-/// 0.5.0 container carries version `64` and rejects at decode.
-pub const CONTAINER_VERSION: u64 = 65;
+/// container of version `65` rejects at decode.
+pub const CONTAINER_VERSION: u64 = 66;
 
 /// the raw varuint values of the removed container sigils
 ///
-/// They left the multicodec table in the 2.0.0 sigil allocation, so a
-/// decoder can no longer name them; their varint bytes map to
-/// [`Error::RemovedSigil`] instead of an unknown-code error.
+/// The first two left the multicodec table in the 2.0.0 sigil
+/// allocation, so a decoder can no longer name them; the last two are
+/// still table rows under new names that no container may reuse. The
+/// `decode_sigil` pre-check maps the varint bytes of all four to
+/// [`Error::RemovedSigil`], which the fall-through unknown-code check
+/// alone cannot give for the two that exist.
 const REMOVED_SIGILS: [u64; 4] = [0xd0_1330, 0xd0_1331, 0xd0_4000, 0xd0_4002];
 
 /// the wire tags of the public-value variants
@@ -58,15 +68,49 @@ pub const MAX_PUBLIC_VALUE_LEN: usize = 1_048_576;
 /// Maximum total decoded size (in bytes) of the containers this crate
 /// accepts when decoding from untrusted wire data.
 ///
-/// A container whose framing consumes more octets rejects with
-/// `Error::InputTooLarge`, so the caps bound the weight of the containers
-/// a run can carry. The allocation of the decode itself stays bounded by
-/// the cap checks: the decoder checks every count and every length claim
-/// against its own cap before it allocates the value.
+/// The decoder checks the input length against the cap before it
+/// allocates, so a container whose framing carries more octets than the
+/// cap rejects with `Error::InputTooLarge` before any value enters
+/// memory. The builder enforces the cap on the wire of the container it
+/// produces.
 pub const MAX_DECODED_SIZE: usize = 16 * 1024 * 1024;
 
+/// the raw varuint code of SHA2-512, the default hash sigil
+///
+/// The builder writes the code as public value 0, as the canonical
+/// varuint, when the caller names no function through [`Builder::hash`]
+/// ([crate::Builder::hash]).
+pub(crate) const DEFAULT_HASH_SIGIL: u64 = 0x13;
+
+/// the multihash function codes of the multicodec table
+///
+/// Public value 0 carries the sigil of a hash function, and the table
+/// of the multi-codec crate carries no grouping for the multihash rows,
+/// so the set is the frozen list of the multihash codes of the 2.0.0
+/// table: the identity hash, the sha1, sha2, sha3, shake, and keccak
+/// families, blake3, the blake3 hashseq code, the double sha2-256 code,
+/// the md4 and md5 codes, the sha2 truncations, the x11 hash,
+/// kangarootwelve, sm3, and the blake2 families.
+fn is_multihash_code(code: u64) -> bool {
+    matches!(
+        code,
+        0x00
+            | 0x11..=0x1e
+            | 0x20
+            | 0x56
+            | 0x80
+            | 0xd4
+            | 0xd5
+            | 0x1012..=0x1015
+            | 0x1100
+            | 0x1d01
+            | 0x534d
+            | 0xb201..=0xb260
+    )
+}
+
 /// A base encoded Multiproof structure
-pub type EncodedMultiproof<P, F> = BaseEncoded<Multiproof<P, F>>;
+pub type EncodedMultiproof<P, F, E = crate::engine::FullSet> = BaseEncoded<Multiproof<P, F, E>>;
 
 /// The bounds every purpose and family value carries.
 ///
@@ -125,7 +169,7 @@ fn map_varint_error(error: multi_trait::Error) -> Error {
 /// Returns [`Error::Truncated`] when the input ends inside the varuint,
 /// and [`Error::NonCanonicalVarint`] when the encoding is not
 /// minimal-length.
-fn decode_varu64(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
+pub(crate) fn decode_varu64(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
     let (value, rest) = u64::try_decode_from(bytes).map_err(map_varint_error)?;
     if value.encode_into() != bytes[..bytes.len() - rest.len()] {
         return Err(Error::NonCanonicalVarint);
@@ -160,21 +204,63 @@ fn decode_sigil(bytes: &[u8]) -> Result<&[u8], Error> {
         })
 }
 
+/// decode the hash sigil bytes of public value 0
+///
+/// The content is one canonical varuint, and its code is a multihash
+/// function code of the multicodec table. The builder validates the code
+/// the caller names through the same rule.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidValue0`] when the content carries extra
+/// octets, names an unknown code, or names a code outside the multihash
+/// set.
+pub(crate) fn decode_hash_sigil(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
+    let (code, rest) = decode_varu64(bytes)?;
+    if !rest.is_empty() {
+        return Err(Error::InvalidValue0);
+    }
+    if Codec::try_from(code).is_ok() && is_multihash_code(code) {
+        Ok((code, rest))
+    } else {
+        Err(Error::InvalidValue0)
+    }
+}
+
+/// the public-value bytes of a hash-sigil code: the validation of the
+/// code of [`Builder::hash`] and its canonical
+/// varuint wire form
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidValue0`] when the code names no codec of the
+/// multicodec table, or names one outside the multihash set.
+pub(crate) fn hash_sigil_bytes(code: u64) -> Result<Vec<u8>, Error> {
+    if Codec::try_from(code).is_err() || !is_multihash_code(code) {
+        return Err(Error::InvalidValue0);
+    }
+    Ok(code.encode_into())
+}
+
 /// The self-describing proof object of a container user.
 ///
 /// The fields are private: [`Builder`](crate::Builder) is the one
-/// constructor, and decode runs the same validation, so a container whose
-/// transcript does not fit its role cannot exist. The container carries
-/// public evidence only — no secret material ever enters a `Multiproof` —
-/// so equality is the derived structural comparison and no constant-time
-/// equality exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Multiproof<P, F> {
-    role: Role,
+/// constructor, and decode runs the same validation, so a container
+/// whose transcripts do not fit the engine cannot exist. The container
+/// carries public evidence only — no secret material ever enters a
+/// `Multiproof` — so equality is the structural comparison and no
+/// constant-time equality exists.
+///
+/// The type parameters `P` and `F` are the purpose and the family. The
+/// engine type `E` names the instruction set, the proof-value cap, and
+/// the run types; it is not on the wire. `Multiproof<P, F>` means a
+/// container of the [`FullSet`](crate::FullSet) engine.
+pub struct Multiproof<P, F, E: Engine = crate::engine::FullSet> {
     purpose: P,
     family: F,
     public_values: Vec<PublicValue>,
-    transcript: multi_transcript::Transcript,
+    verifier: Transcript<E::Instructions>,
+    prover: Option<Transcript<E::Instructions>>,
 }
 
 /// map a varbytes framing rejection of the multi-util crate to the
@@ -194,13 +280,7 @@ fn map_varbytes(error: multi_util::Error) -> Error {
     }
 }
 
-impl<P, F> Multiproof<P, F> {
-    /// The role of the container.
-    #[must_use]
-    pub const fn role(&self) -> Role {
-        self.role
-    }
-
+impl<P, F, E: Engine> Multiproof<P, F, E> {
     /// The purpose of the proof, as the container user defines it.
     #[must_use]
     pub const fn purpose(&self) -> &P {
@@ -213,44 +293,105 @@ impl<P, F> Multiproof<P, F> {
         &self.family
     }
 
-    /// The ordered public values of the container.
+    /// The ordered public values of the container, in table order.
+    ///
+    /// Value 0 carries the hash sigil bytes, and the values behind it
+    /// follow in the order the builder gave them. Each `push` immediate
+    /// of the two transcripts names one position of this table.
     #[must_use]
     pub fn public_values(&self) -> &[PublicValue] {
         &self.public_values
     }
 
-    /// The transcript of the container.
+    /// The verifier transcript of the container.
     #[must_use]
-    pub const fn transcript(&self) -> &multi_transcript::Transcript {
-        &self.transcript
+    pub const fn verifier_transcript(&self) -> &Transcript<E::Instructions> {
+        &self.verifier
+    }
+
+    /// The prover transcript of the container, or `None` when the
+    /// transcript is empty.
+    #[must_use]
+    pub const fn prover_transcript(&self) -> Option<&Transcript<E::Instructions>> {
+        self.prover.as_ref()
     }
 
     /// constructor used by the builder and by decoding
     pub(crate) fn from_parts(
-        role: Role,
         purpose: P,
         family: F,
         public_values: Vec<PublicValue>,
-        transcript: multi_transcript::Transcript,
+        verifier: Transcript<E::Instructions>,
+        prover: Option<Transcript<E::Instructions>>,
     ) -> Self {
         Self {
-            role,
             purpose,
             family,
             public_values,
-            transcript,
+            verifier,
+            prover,
         }
+    }
+
+    /// Reinterpret the container under a different engine.
+    ///
+    /// The purpose, the family, the public values, and the two
+    /// transcripts carry over. Each instruction of the two transcripts
+    /// converts through the instruction set of `E2`, and the prover
+    /// transcript validates again against `E2::MAX_PROOF_VALUES`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Transcript`] with
+    /// [`multi_transcript::Error::InstructionNotInSet`] for an
+    /// instruction outside the set of `E2`, and with
+    /// [`multi_transcript::Error::ProverEndDepth`] when the prover
+    /// transcript ends with more values than the maximum of `E2`.
+    pub fn rebind<E2: Engine>(self) -> Result<Multiproof<P, F, E2>, Error> {
+        let verifier = Transcript::<E2::Instructions>::with_proof_values(
+            TranscriptRole::Verifier,
+            instruction_list(self.verifier.instructions()),
+            E2::MAX_PROOF_VALUES,
+        )?;
+        let prover = match self.prover {
+            None => None,
+            Some(prover) => Some(Transcript::<E2::Instructions>::with_proof_values(
+                TranscriptRole::Prover,
+                instruction_list(prover.instructions()),
+                E2::MAX_PROOF_VALUES,
+            )?),
+        };
+        Ok(Multiproof::from_parts(
+            self.purpose,
+            self.family,
+            self.public_values,
+            verifier,
+            prover,
+        ))
     }
 }
 
-impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
+/// the full-table instruction list of the instructions of one transcript
+fn instruction_list<S: InstructionSet>(instructions: &[S]) -> Vec<Instruction> {
+    instructions
+        .iter()
+        .map(|stored| stored.to_instruction())
+        .collect()
+}
+
+impl<P: GenericValue, F: GenericValue, E: Engine> Multiproof<P, F, E> {
     /// Encode the canonical container wire.
+    ///
+    /// The wire is the sigil, the container version, the purpose, the
+    /// family, the public-value count, one tagged public value per
+    /// entry, the verifier transcript wire, and the prover transcript
+    /// wire, which carries the instruction count `0` for an empty prover
+    /// transcript.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(Vec::from(SIGIL));
         out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(self.role.id().encode_into());
         out.extend(self.purpose.encode_into());
         out.extend(self.family.encode_into());
         out.extend(usize_as_u64(self.public_values.len()).encode_into());
@@ -268,7 +409,11 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
                 }
             }
         }
-        out.extend(self.transcript.encode());
+        out.extend(self.verifier.encode());
+        match &self.prover {
+            Some(prover) => out.extend(prover.encode()),
+            None => out.extend(0u64.encode_into()),
+        }
         out
     }
 
@@ -277,27 +422,32 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
     /// convention of the suite.
     ///
     /// The returned remainder is empty on success: octets after the
-    /// transcript reject, so a container ends exactly where its
-    /// transcript ends. [`Multiproof::try_from`] is the same strict form.
+    /// prover transcript reject, so a container ends exactly where its
+    /// prover transcript ends. [`Multiproof::try_from`] is the same
+    /// strict form.
     ///
     /// # Errors
     ///
     /// Returns every rejection of the container rules: a non-canonical
-    /// varuint, a removed or missing sigil, an unknown container version,
-    /// a reserved role id, a violated cap, an invalid UTF-8 reference, a
-    /// public value tag outside the tag set, a transcript that does not
-    /// decode under the role of the container, and trailing octets inside
-    /// the container.
+    /// varuint, a removed or missing sigil, a container version other
+    /// than 66, a violated cap, an invalid UTF-8 reference, a public
+    /// value tag outside the tag set, a public value 0 of the wrong
+    /// form, a verifier or prover transcript that does not decode under
+    /// the rules of the engine, and trailing octets inside the container.
     pub fn try_decode_from(bytes: &[u8]) -> Result<(Self, &[u8]), Error> {
-        let start_len = bytes.len();
+        // the cap check comes before any allocation: the decoder rejects
+        // an overly large input before it builds a value
+        if bytes.len() > MAX_DECODED_SIZE {
+            return Err(Error::InputTooLarge {
+                claimed: bytes.len(),
+                max: MAX_DECODED_SIZE,
+            });
+        }
         let mut ptr = decode_sigil(bytes)?;
         let (version, after) = decode_varu64(ptr)?;
         if version != CONTAINER_VERSION {
             return Err(Error::UnknownContainerVersion(version));
         }
-        ptr = after;
-        let (role_id, after) = decode_varu64(ptr)?;
-        let role = Role::from_id(role_id)?;
         ptr = after;
         let (purpose, after) = P::try_decode_from(ptr).map_err(|_| Error::Truncated)?;
         ptr = after;
@@ -321,7 +471,10 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
                     // cap before the allocation of the value; the claim
                     // peeks at the varbytes prefix without consuming it
                     let (claimed, _) = decode_varu64(ptr)?;
-                    let claimed = usize_as_len(claimed, MAX_PUBLIC_VALUE_LEN)?;
+                    let claimed = usize::try_from(claimed).map_err(|_| Error::ValueTooLarge {
+                        len: usize::MAX,
+                        max: MAX_PUBLIC_VALUE_LEN,
+                    })?;
                     if claimed > MAX_PUBLIC_VALUE_LEN {
                         return Err(Error::ValueTooLarge {
                             len: claimed,
@@ -330,9 +483,16 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
                     }
                     let (bytes, after) = Varbytes::try_decode_from(ptr).map_err(map_varbytes)?;
                     let bytes = bytes.to_inner();
+                    ptr = after;
+                    if public_values.is_empty() {
+                        // value 0 is the hash sigil of the container: its
+                        // content is one canonical varuint of a multihash
+                        // code, and the claim check above keeps the
+                        // allocation inside the caps
+                        decode_hash_sigil(&bytes)?;
+                    }
                     debug_assert_eq!(bytes.len(), claimed);
                     public_values.push(PublicValue::Bytes(bytes));
-                    ptr = after;
                 }
                 REFERENCE_TAG => {
                     // the length claim of the reference is checked against
@@ -340,12 +500,20 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
                     // claim peeks at the varbytes prefix without consuming
                     // it
                     let (claimed, _) = decode_varu64(ptr)?;
-                    let claimed = usize_as_len(claimed, MAX_REFERENCE_LEN)?;
+                    let claimed =
+                        usize::try_from(claimed).map_err(|_| Error::ReferenceTooLarge {
+                            len: usize::MAX,
+                            max: MAX_REFERENCE_LEN,
+                        })?;
                     if claimed > MAX_REFERENCE_LEN {
                         return Err(Error::ReferenceTooLarge {
                             len: claimed,
                             max: MAX_REFERENCE_LEN,
                         });
+                    }
+                    if public_values.is_empty() {
+                        // a reference cannot carry the hash sigil
+                        return Err(Error::InvalidValue0);
                     }
                     let (name, after) = Varbytes::try_decode_from(ptr).map_err(map_varbytes)?;
                     let name = name.to_inner();
@@ -358,34 +526,90 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
                 _ => return Err(Error::UnknownValueTag(tag)),
             }
         }
-        // the transcript is the last field: it decodes under the role,
-        // and the slice after it must be empty
-        let (transcript, rest) = multi_transcript::Transcript::decode(ptr, role.into())?;
-        if !rest.is_empty() {
-            return Err(Error::TrailingBytes(rest.len()));
+        if public_values.is_empty() {
+            return Err(Error::InvalidValue0);
         }
-        check_push_indexes(transcript.instructions(), public_values.len())?;
-        let consumed = start_len - ptr.len();
-        if consumed > MAX_DECODED_SIZE {
-            return Err(Error::InputTooLarge {
-                claimed: consumed,
-                max: MAX_DECODED_SIZE,
-            });
+        // the verifier transcript obeys the verifier rules: a minimum of
+        // one check, and every instruction inside the set of the engine
+        let (verifier, after) =
+            Transcript::<E::Instructions>::decode(ptr, TranscriptRole::Verifier)?;
+        ptr = after;
+        // the prover transcript is empty, or it obeys the prover rules
+        // with the maximum final depth of the engine. The count is the
+        // first varuint of the transcript wire itself: an empty prover
+        // transcript is the count `0`, and a decoded transcript consumes
+        // its own count.
+        let (prover_count, after) = decode_varu64(ptr)?;
+        let prover = if prover_count == 0 {
+            ptr = after;
+            None
+        } else {
+            let (prover, after) = Transcript::<E::Instructions>::decode_with_proof_values(
+                ptr,
+                TranscriptRole::Prover,
+                E::MAX_PROOF_VALUES,
+            )?;
+            ptr = after;
+            Some(prover)
+        };
+        if !ptr.is_empty() {
+            return Err(Error::TrailingBytes(ptr.len()));
+        }
+        let count = public_values.len();
+        check_push_indexes(verifier.instructions(), count)?;
+        if let Some(prover) = &prover {
+            check_push_indexes(prover.instructions(), count)?;
         }
         Ok((
-            Self::from_parts(role, purpose, family, public_values, transcript),
-            rest,
+            Self::from_parts(purpose, family, public_values, verifier, prover),
+            &[],
         ))
     }
 }
 
-impl<P: GenericValue, F: GenericValue> From<Multiproof<P, F>> for Vec<u8> {
-    fn from(mp: Multiproof<P, F>) -> Vec<u8> {
+impl<P: Clone, F: Clone, E: Engine> Clone for Multiproof<P, F, E> {
+    fn clone(&self) -> Self {
+        Self {
+            purpose: self.purpose.clone(),
+            family: self.family.clone(),
+            public_values: self.public_values.clone(),
+            verifier: self.verifier.clone(),
+            prover: self.prover.clone(),
+        }
+    }
+}
+
+impl<P: core::fmt::Debug, F: core::fmt::Debug, E: Engine> core::fmt::Debug for Multiproof<P, F, E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Multiproof")
+            .field("purpose", &self.purpose)
+            .field("family", &self.family)
+            .field("public_values", &self.public_values)
+            .field("verifier_transcript", &self.verifier)
+            .field("prover_transcript", &self.prover)
+            .finish()
+    }
+}
+
+impl<P: PartialEq, F: PartialEq, E: Engine> PartialEq for Multiproof<P, F, E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.purpose == other.purpose
+            && self.family == other.family
+            && self.public_values == other.public_values
+            && self.verifier == other.verifier
+            && self.prover == other.prover
+    }
+}
+
+impl<P: Eq, F: Eq, E: Engine> Eq for Multiproof<P, F, E> {}
+
+impl<P: GenericValue, F: GenericValue, E: Engine> From<Multiproof<P, F, E>> for Vec<u8> {
+    fn from(mp: Multiproof<P, F, E>) -> Vec<u8> {
         mp.encode()
     }
 }
 
-impl<P, F> CodecInfo for Multiproof<P, F> {
+impl<P, F, E: Engine> CodecInfo for Multiproof<P, F, E> {
     fn preferred_codec() -> Codec {
         SIGIL
     }
@@ -396,7 +620,7 @@ impl<P, F> CodecInfo for Multiproof<P, F> {
     }
 }
 
-impl<P, F> EncodingInfo for Multiproof<P, F> {
+impl<P, F, E: Engine> EncodingInfo for Multiproof<P, F, E> {
     fn preferred_encoding() -> Base {
         Base::Base16Lower
     }
@@ -410,18 +634,19 @@ impl<P, F> EncodingInfo for Multiproof<P, F> {
 /// container
 ///
 /// The transcript wire carries no value list, so the container decoder and
-/// the builder apply the check where the count is known.
+/// the builder apply the check where the count is known. The two
+/// transcripts share the one table of public values.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ValueIndexOutOfRange`] for an index above the value
 /// count.
-pub(crate) fn check_push_indexes(
-    instructions: &[multi_transcript::Instruction],
+pub(crate) fn check_push_indexes<S: InstructionSet>(
+    instructions: &[S],
     count: usize,
 ) -> Result<(), Error> {
-    for instruction in instructions.iter() {
-        if let multi_transcript::Instruction::Push(index) = *instruction
+    for stored in instructions.iter() {
+        if let Instruction::Push(index) = stored.to_instruction()
             && u64::from(index.get()) >= usize_as_u64(count)
         {
             return Err(Error::ValueIndexOutOfRange {
@@ -433,7 +658,7 @@ pub(crate) fn check_push_indexes(
     Ok(())
 }
 
-impl<'a, P, F> TryFrom<&'a [u8]> for Multiproof<P, F>
+impl<'a, P, F, E: Engine> TryFrom<&'a [u8]> for Multiproof<P, F, E>
 where
     P: GenericValue,
     F: GenericValue,
@@ -444,8 +669,8 @@ where
     /// any trailing bytes behind it.
     ///
     /// [`Multiproof::try_decode_from`] is the same strict form: octets
-    /// after the transcript reject, and its returned remainder is always
-    /// empty on success.
+    /// after the prover transcript reject, and its returned remainder is
+    /// always empty on success.
     fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
         let (mp, rest) = Self::try_decode_from(bytes)?;
         if !rest.is_empty() {
@@ -462,537 +687,687 @@ const fn usize_as_u64(len: usize) -> u64 {
     len as u64
 }
 
-/// a wire length as a `usize`
-///
-/// A claim above the platform `usize` is above every cap, so it rejects
-/// with the cap error of the caller.
-fn usize_as_len(len: u64, cap: usize) -> Result<usize, Error> {
-    usize::try_from(len).map_err(|_| Error::ValueTooLarge {
-        len: usize::MAX,
-        max: cap,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        BYTES_TAG, CONTAINER_VERSION, EncodedMultiproof, MAX_PUBLIC_VALUES, Multiproof, SIGIL,
+        CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
+        decode_varu64, is_multihash_code,
     };
+    use crate::builder::Builder;
+    use crate::engine::{Engine, FullSet};
     use crate::error::Error;
-    use crate::public_value::PublicValue;
-    use crate::role::Role;
-    use multi_base::Base;
+    use crate::public_value::{PublicValue, Reference};
     use multi_trait::EncodeInto;
+    use multi_transcript::{Instruction, InstructionSet, TranscriptRole, ValueIndex};
 
-    /// the wire id of the removed statement container
-    const REMOVED_STATEMENT_SIGIL: u64 = 0xd0_1330;
-    /// the wire id of the removed two-stage prover container
-    const REMOVED_PROVER_SIGIL: u64 = 0xd0_4000;
+    /// the SHA2-256 code, the second multihash sigil a container accepts
+    const SHA2_256: u64 = 0x12;
+    /// the SHA2-512 code, the default hash sigil
+    const SHA2_512: u64 = 0x13;
+    /// a codec that exists in the multi-codec table and names no
+    /// multihash function
+    const NOT_A_HASH: u64 = 0x40;
+    /// a code outside the multi-codec table
+    const NOT_A_CODEC: u64 = 0x7f;
 
-    /// a prover transcript that squeezes the challenge over its first
-    /// public value and signs it under the third as the key handle
-    fn prover_instructions() -> Vec<multi_transcript::Instruction> {
-        vec![
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Instruction::Squeeze,
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
-            multi_transcript::Instruction::Sign,
-        ]
+    /// An engine with the full table and a prover final depth of one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MaxOne;
+
+    impl Engine for MaxOne {
+        type Instructions = Instruction;
+
+        type Output = ();
+
+        type Error = core::convert::Infallible;
+
+        const MAX_PROOF_VALUES: usize = 1;
     }
 
-    /// the verifier twin: the same squeeze steps, closed by
-    /// check_detached_signature
-    fn verifier_instructions() -> Vec<multi_transcript::Instruction> {
-        vec![
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Instruction::Squeeze,
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(3)),
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(4)),
-            multi_transcript::Instruction::CheckDetachedSignature,
-        ]
+    /// An instruction set of the tags 0 to 19: the set of a lock engine.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LockSet {
+        /// the `push` instruction with its immediate
+        Push(ValueIndex),
+        /// the `squeeze` instruction
+        Squeeze,
+        /// the `sign` instruction
+        Sign,
     }
 
-    /// a three-value prover: the squeeze label, a plain public value, and
-    /// the key handle
-    fn prover() -> Multiproof<u8, u8> {
-        crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(vec![
-                PublicValue::Bytes(b"sign-message".to_vec()),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
-            ])
-            .transcript(prover_instructions())
-            .try_build()
-            .unwrap()
-    }
-
-    /// a five-value verifier over the same shapes
-    fn verifier() -> Multiproof<u8, u8> {
-        crate::Builder::new(1u8, 0u8)
-            .role(Role::Verifier)
-            .public_values(vec![
-                PublicValue::Bytes(b"sign-message".to_vec()),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
-                PublicValue::Bytes(b"proof".to_vec()),
-                PublicValue::Bytes(b"key".to_vec()),
-            ])
-            .transcript(verifier_instructions())
-            .try_build()
-            .unwrap()
-    }
-
-    /// hand-build container wire from one role id, one transcript wire,
-    /// and a value list
-    fn wire(role: u64, transcript_wire: &[u8], values: &[&str]) -> Vec<u8> {
-        let mut out = Vec::from(SIGIL);
-        out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(role.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(values.len().encode_into());
-        for value in values {
-            out.extend(BYTES_TAG.encode_into());
-            out.extend(value.len().encode_into());
-            out.extend(value.as_bytes());
+    impl InstructionSet for LockSet {
+        fn from_instruction(instruction: Instruction) -> Option<Self> {
+            match instruction {
+                Instruction::Push(index) => Some(Self::Push(index)),
+                Instruction::Squeeze => Some(Self::Squeeze),
+                Instruction::Sign => Some(Self::Sign),
+                _ => None,
+            }
         }
-        out.extend(transcript_wire);
+
+        fn to_instruction(self) -> Instruction {
+            match self {
+                Self::Push(index) => Instruction::Push(index),
+                Self::Squeeze => Instruction::Squeeze,
+                Self::Sign => Instruction::Sign,
+            }
+        }
+    }
+
+    /// An engine of the tags 0 to 19, like the lock engine.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LockEngine;
+
+    impl Engine for LockEngine {
+        type Instructions = LockSet;
+
+        type Output = ();
+
+        type Error = core::convert::Infallible;
+
+        const MAX_PROOF_VALUES: usize = 1;
+    }
+
+    /// the canonical container: purpose `1`, family `0`, the default hash
+    /// sigil, three byte values, a verifier transcript of one detached
+    /// signature check, and a prover transcript of one generation
+    fn canonical() -> crate::Multiproof<u8, u8> {
+        Builder::new(1u8, 0u8)
+            .public_values(vec![
+                PublicValue::Bytes(b"m".to_vec()),
+                PublicValue::Bytes(b"s".to_vec()),
+                PublicValue::Bytes(b"k".to_vec()),
+            ])
+            .verifier(vec![
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignature,
+            ])
+            .prover(vec![
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Sign,
+            ])
+            .try_build()
+            .unwrap()
+    }
+
+    /// like [`canonical`], without a prover transcript, and with one
+    /// public value of a reference
+    fn verifier_only() -> crate::Multiproof<u8, u8> {
+        Builder::new(1u8, 0u8)
+            .public_values(vec![
+                PublicValue::Bytes(b"m".to_vec()),
+                PublicValue::Bytes(b"k".to_vec()),
+                PublicValue::Bytes(b"p".to_vec()),
+                PublicValue::Bytes(b"y".to_vec()),
+                PublicValue::Reference(Reference::new("name".to_string()).unwrap()),
+            ])
+            .verifier(vec![
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(5)),
+                Instruction::CheckDetachedSignature,
+            ])
+            .try_build()
+            .unwrap()
+    }
+
+    /// the canonical varuint encoding of one value
+    fn varuint(value: u64) -> Vec<u8> {
+        value.encode_into()
+    }
+
+    /// one `bytes` public-value entry on the wire
+    fn bytes_entry(bytes: &[u8]) -> Vec<u8> {
+        let mut out = varuint(0);
+        out.extend(varuint(bytes.len() as u64));
+        out.extend_from_slice(bytes);
         out
     }
 
-    /// the transcript wire of an instruction list
-    fn transcript_wire(instructions: &[multi_transcript::Instruction]) -> Vec<u8> {
-        let mut out = instructions.len().encode_into();
+    /// one `reference` public-value entry on the wire
+    fn ref_entry(name: &str) -> Vec<u8> {
+        let mut out = varuint(1);
+        out.extend(varuint(name.len() as u64));
+        out.extend_from_slice(name.as_bytes());
+        out
+    }
+
+    /// the transcript wire of one instruction list: the count and one
+    /// tagged instruction per entry, with the immediate of `push` and of
+    /// the threshold pair
+    fn transcript_wire(instructions: &[Instruction]) -> Vec<u8> {
+        let mut out = varuint(instructions.len() as u64);
         for instruction in instructions {
-            out.extend(instruction.tag().encode_into());
-            if let multi_transcript::Instruction::Push(index) = *instruction {
-                out.extend(index.get().encode_into());
+            out.extend(varuint(instruction.tag()));
+            if let Instruction::Push(index) = *instruction {
+                out.extend(varuint(u64::from(index.get())));
+            }
+            if let Instruction::CheckThreshold(minimum, signers)
+            | Instruction::CheckThresholdVerify(minimum, signers) = *instruction
+            {
+                out.extend(varuint(u64::from(minimum.get())));
+                out.extend(varuint(u64::from(signers.get())));
             }
         }
         out
     }
 
-    /// both roles round-trip byte for byte through the wire and the
-    /// strict try_from form
+    /// the container wire from its parts: the sigil, the version, the
+    /// purpose, the family, the value entries, and the two transcripts
+    fn container_wire(
+        purpose: u8,
+        family: u8,
+        entries: &[Vec<u8>],
+        verifier: &[u8],
+        prover: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::<u8>::from(SIGIL);
+        out.extend(varuint(CONTAINER_VERSION));
+        out.extend(varuint(u64::from(purpose)));
+        out.extend(varuint(u64::from(family)));
+        out.extend(varuint(entries.len() as u64));
+        for entry in entries {
+            out.extend(entry.iter().copied());
+        }
+        out.extend_from_slice(verifier);
+        out.extend_from_slice(prover);
+        out
+    }
+
+    /// the default hash sigil bytes, the value-0 entry of every fixture
+    fn hash_sigil_entry(code: u64) -> Vec<u8> {
+        bytes_entry(&varuint(code))
+    }
+
+    /// One test pins the bytes of a small container of version 66.
     #[test]
-    fn wire_round_trip() {
-        for mp in [prover(), verifier()] {
+    fn test_pin_container_bytes() {
+        let wire = canonical().encode();
+        let sigil = [0x81, 0x80, 0xc1, 0x06];
+        assert_eq!(sigil, Vec::<u8>::from(SIGIL).as_slice(), "sigil varuint");
+        // version 0x42 = 66, then the purpose, the family, the count of
+        // four values with the hash sigil first, the five verifier
+        // instructions, and the four prover instructions
+        let expected = [
+            &sigil[..],
+            &[0x42],
+            &[0x01, 0x00, 0x04],
+            &bytes_entry(&[SHA2_512 as u8])[..],
+            &bytes_entry(b"m"),
+            &bytes_entry(b"s"),
+            &bytes_entry(b"k"),
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignature,
+            ]),
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Sign,
+            ]),
+        ]
+        .concat();
+        assert_eq!(wire, expected);
+    }
+
+    /// the round trip passes for a container with a prover transcript and
+    /// a container with an empty one
+    #[test]
+    fn test_wire_round_trip() {
+        for mp in [canonical(), verifier_only()] {
             let bytes = mp.encode();
-            let (decoded, rest) = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap();
-            assert_eq!(decoded, mp, "round trip of {:?}", mp);
-            assert!(rest.is_empty(), "{rest:?} trailing octets for {bytes:?}");
-            assert_eq!(
-                Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap(),
-                mp
-            );
+            let (decoded, rest) = crate::Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap();
+            assert_eq!(rest, [0u8; 0]);
+            assert_eq!(decoded, mp);
         }
     }
 
-    /// a removed sigil reports its removal by wire id
+    /// A container with version 65 does not decode.
     #[test]
-    fn wire_removed_sigils() {
-        for raw in [
-            REMOVED_STATEMENT_SIGIL,
-            REMOVED_PROVER_SIGIL,
-            0xd0_1331,
-            0xd0_4002,
-        ] {
-            let mut bytes = raw.encode_into();
-            bytes.extend(CONTAINER_VERSION.encode_into());
-            bytes.extend([0]);
-            let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
-            match err {
-                Error::RemovedSigil(sigil) => assert_eq!(sigil, raw),
-                Error::Truncated => {
-                    assert_eq!(bytes.last(), Some(&0u8));
-                }
-                other => panic!("unexpected error for sigil {raw}: {other:?}"),
-            }
-        }
+    fn test_reject_version_65() {
+        let mut wire = canonical().encode();
+        assert_eq!(wire[Vec::<u8>::from(SIGIL).len()], CONTAINER_VERSION as u8);
+        wire[Vec::<u8>::from(SIGIL).len()] = 65;
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert_eq!(error, Error::UnknownContainerVersion(65));
+        assert_eq!(error.kind(), "UnknownContainerVersion");
     }
 
-    /// a leading varuint that is not a sigil rejects
+    /// One container of more than MAX_DECODED_SIZE rejects before the
+    /// first allocation.
     #[test]
-    fn wire_missing_sigil() {
-        let mut bytes = 0x1234u64.encode_into();
-        bytes.extend(CONTAINER_VERSION.encode_into());
-        bytes.extend([0]);
-        let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
-        assert!(matches!(err, Error::MissingSigil));
-        let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
-        assert_eq!(err.kind(), "MissingSigil");
-    }
-
-    /// the retired version 64 and the versions around it reject
-    #[test]
-    fn wire_version_rejects() {
-        for stale in [64u64, 66, 0] {
-            let mut bytes = Vec::from(SIGIL);
-            bytes.extend(stale.encode_into());
-            bytes.extend(1u64.encode_into());
-            bytes.extend(1u64.encode_into());
-            bytes.extend(0u64.encode_into());
-            bytes.extend(3u64.encode_into());
-            bytes.extend([0, 0, 0]);
-            bytes.extend([1, 0, 1, 9, 8]);
-            let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
-            assert!(
-                matches!(err, Error::UnknownContainerVersion(version) if version == stale),
-                "version {stale} gave {err:?}"
-            );
-        }
-    }
-
-    /// a reserved role id rejects
-    #[test]
-    fn wire_reserved_role() {
-        let bytes = wire(
-            2,
-            &transcript_wire(&prover_instructions()),
-            &["sign-message", "0x40", "handle"],
-        );
-        let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
-        assert!(matches!(err, Error::ReservedRole(2)));
-        assert_eq!(err.kind(), "ReservedRole");
-    }
-
-    /// a non-canonical varuint inside the container rejects
-    #[test]
-    fn wire_non_canonical_varuint() {
-        let mut bytes = Vec::from(SIGIL);
-        bytes.extend([0x81, 0x00]);
-        let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
-        assert!(matches!(err, Error::NonCanonicalVarint));
-    }
-
-    /// a public value tag outside the tag set rejects
-    #[test]
-    fn wire_unknown_value_tag() {
-        let mut out = Vec::from(SIGIL);
-        out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(3u64.encode_into());
-        out.extend(9u64.encode_into());
-        let err = Multiproof::<u8, u8>::try_decode_from(&out).unwrap_err();
+    fn test_reject_input_too_large() {
+        let claimed = MAX_DECODED_SIZE + 1;
+        let bytes = vec![0u8; claimed];
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
         assert!(
-            matches!(err, Error::UnknownValueTag(9)),
-            "actual {err:?} for {out:?}"
+            matches!(error, Error::InputTooLarge { claimed: got, .. } if got == claimed),
+            "claimed size: {error:?}"
         );
-        assert_eq!(err.kind(), "UnknownValueTag");
     }
 
-    /// a reference that is not valid UTF-8 rejects
+    /// The builder rejects a container of more than MAX_DECODED_SIZE; the
+    /// test values stay inside the value caps, and the count stays inside
+    /// the container caps.
     #[test]
-    fn wire_invalid_reference() {
-        let mut name = b"proof".to_vec();
-        name.push(0xff);
-        let mut out = Vec::from(SIGIL);
-        out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(name.len().encode_into());
-        out.extend(&name);
-        // a verifier needs one check instruction to pass its shape check
-        out.extend(1u64.encode_into());
-        out.extend(16u64.encode_into());
-        let err = Multiproof::<u8, u8>::try_from(out.as_slice()).unwrap_err();
-        assert!(matches!(err, Error::InvalidReference(_)));
-        assert_eq!(err.kind(), "InvalidReference");
-    }
-
-    /// a `push` index above the public value count rejects at decode and
-    /// at build
-    #[test]
-    fn wire_push_index_out_of_range() {
-        // the builder rejects the index before any transcript validation
-        let mut instructions = prover_instructions();
-        instructions[0] = multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(7));
-        let err = crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(vec![
-                PublicValue::Bytes(b"sign-message".to_vec()),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
+    fn test_builder_size_cap() {
+        let values = std::iter::repeat_with(|| PublicValue::Bytes(vec![0u8; MAX_PUBLIC_VALUE_LEN]))
+            .take(MAX_PUBLIC_VALUES - 2)
+            .collect::<Vec<_>>();
+        // the value count alone must exceed the size cap, so the
+        // container rejects on its size and no other rule runs first
+        const { assert!(MAX_PUBLIC_VALUE_LEN * (MAX_PUBLIC_VALUES - 2) > MAX_DECODED_SIZE) }
+        let error = Builder::<u8, u8>::new(0u8, 0u8)
+            .public_values(values)
+            .verifier(vec![
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::CheckPreimage,
             ])
-            .transcript(instructions)
             .try_build()
             .unwrap_err();
-        assert!(matches!(
-            err,
-            Error::ValueIndexOutOfRange { index: 7, count: 3 }
-        ));
-        assert_eq!(err.kind(), "ValueIndexOutOfRange");
-        // the decoder hand-builds the same container wire and rejects with
-        // the same error: the transcript wire is valid under its role, so
-        // only the index-vs-count check can reject it
-        let mut corrupt = wire(
+        assert!(matches!(error, Error::InputTooLarge { .. }));
+    }
+
+    /// A container with an empty verifier transcript does not decode.
+    #[test]
+    fn test_reject_empty_verifier() {
+        let wire = container_wire(
             1,
-            &transcript_wire(&prover_instructions()),
-            &["sign-message", "0x40", "handle"],
-        );
-        assert!(Multiproof::<u8, u8>::try_from(corrupt.as_slice()).is_ok());
-        // rewrite the first push immediate: the transcript wire of a
-        // push(0) is `0 0`, and its second octet carries the index
-        let push_at = corrupt.len() - transcript_wire(&prover_instructions()).len() + 2;
-        corrupt[push_at] = 7;
-        let err = Multiproof::<u8, u8>::try_from(corrupt.as_slice()).unwrap_err();
-        assert!(matches!(
-            err,
-            Error::ValueIndexOutOfRange { index: 7, count: 3 }
-        ));
-    }
-
-    /// a container whose total framing consumption exceeds the
-    /// decoded-size cap rejects
-    #[test]
-    fn wire_input_too_large() {
-        // 17 values at the value cap exceed the 16 MiB decoded-size cap
-        let values: Vec<PublicValue> = (0u8..17)
-            .map(|_| PublicValue::Bytes(vec![0u8; 1_048_576]))
-            .collect();
-        let mp = crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(values)
-            .transcript(prover_instructions())
-            .try_build()
-            .unwrap();
-        let bytes = mp.encode();
-        let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
-        assert!(matches!(
-            err,
-            Error::InputTooLarge {
-                max: 16_777_216,
-                ..
-            }
-        ));
-        assert_eq!(err.kind(), "InputTooLarge");
-    }
-
-    /// a decode-side reference claim above the reference cap rejects
-    /// before any allocation, so an attacker does not need to deliver the
-    /// claimed bytes
-    #[test]
-    fn wire_reference_cap_decode() {
-        let mut out = Vec::from(SIGIL);
-        out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(257u64.encode_into());
-        let err = Multiproof::<u8, u8>::try_from(out.as_slice()).unwrap_err();
-        assert!(
-            matches!(err, Error::ReferenceTooLarge { len: 257, max: 256 }),
-            "actual {err:?}"
-        );
-        assert_eq!(err.kind(), "ReferenceTooLarge");
-    }
-
-    /// a container whose role disagrees with its transcript rejects: a
-    /// verifier role with a transcript that holds `sign`
-    #[test]
-    fn wire_role_mismatch() {
-        let bytes = wire(
             0,
-            &transcript_wire(&prover_instructions()),
-            &["sign-message", "0x40", "handle"],
+            &[
+                hash_sigil_entry(SHA2_512),
+                bytes_entry(b"m"),
+                bytes_entry(b"s"),
+            ],
+            &transcript_wire(&[]),
+            &transcript_wire(&[]),
         );
-        let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
-        assert!(matches!(err, Error::Transcript(_)), "actual {err:?}");
-        assert_eq!(err.kind(), "Transcript");
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::Transcript(_)));
     }
 
-    /// the multibase string form round-trips and carries the canonical
-    /// wire bytes
+    /// A container with an empty prover transcript is valid.
     #[test]
-    fn wire_string_round_trip() {
-        let mp = prover();
-        let encoded = EncodedMultiproof::<u8, u8>::new(Base::Base16Lower, mp.clone());
-        let s = encoded.to_string();
-        let decoded = EncodedMultiproof::<u8, u8>::try_from(s.as_str()).unwrap();
-        assert_eq!(decoded.to_inner(), mp);
-        // the string form is the base16-lower multibase of the canonical
-        // wire: the prefix names the base, and the rest is the hex of the
-        // container
-        assert_eq!(s, multi_base::encode(Base::Base16Lower, mp.encode()));
+    fn test_empty_prover_is_valid() {
+        let wire = verifier_only().encode();
+        let (mp, rest) = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap();
+        assert_eq!(rest, [0u8; 0]);
+        assert!(mp.prover_transcript().is_none());
+        assert_eq!(mp.verifier_transcript().role(), TranscriptRole::Verifier);
     }
 
-    /// the public value count cap rejects
+    /// A prover transcript with instructions and no generation
+    /// instruction does not decode.
     #[test]
-    fn wire_too_many_values() {
-        let values: Vec<PublicValue> = (0..=MAX_PUBLIC_VALUES)
-            .map(|_| PublicValue::Bytes(vec![0]))
-            .collect();
-        let err = crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(values)
-            .transcript(prover_instructions())
-            .try_build()
-            .unwrap_err();
-        assert!(matches!(err, Error::TooManyPublicValues { count: 257, .. }));
-        assert_eq!(err.kind(), "TooManyPublicValues");
+    fn test_reject_prover_without_generation() {
+        // one `dup` instruction is no generation instruction, and its
+        // final depth of zero also fails the prover rule
+        let mut wire = verifier_only().encode();
+        let prover_count_at = wire.len() - 1;
+        assert_eq!(wire[prover_count_at], 0, "empty prover count");
+        wire[prover_count_at] = 1;
+        wire.extend(varuint(Instruction::Dup.tag()));
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::Transcript(_)));
     }
 
-    /// a public value above the value cap rejects at build
+    /// A prover transcript that ends with more values than the maximum
+    /// of the engine does not decode, and decodes under a wider engine.
     #[test]
-    fn wire_value_cap() {
-        let err = crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(vec![
-                PublicValue::Bytes(vec![0; 1_048_577]),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
-            ])
-            .transcript(prover_instructions())
-            .try_build()
-            .unwrap_err();
-        assert!(matches!(err, Error::ValueTooLarge { len: 1_048_577, .. }));
-        assert_eq!(err.kind(), "ValueTooLarge");
-    }
-
-    /// a decode-side value claim above the cap rejects before any
-    /// allocation, so an attacker does not need to deliver the claimed
-    /// bytes
-    #[test]
-    fn wire_value_cap_decode() {
-        let claim_1mib_plus_1 = [0x81u8, 0x80, 0x40];
-        let mut out = Vec::from(SIGIL);
-        out.extend(CONTAINER_VERSION.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(1u64.encode_into());
-        out.extend(0u64.encode_into());
-        out.extend(claim_1mib_plus_1);
-        let err = Multiproof::<u8, u8>::try_from(out.as_slice()).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::ValueTooLarge {
-                    len: 1_048_577,
-                    max: 1_048_576
-                }
-            ),
-            "actual {err:?}"
+    fn test_reject_prover_final_depth() {
+        // the prover transcript of one extra `dup` ends with two values,
+        // one above the maximum of one of the narrow engine
+        let wire = container_wire(
+            1,
+            0,
+            &[
+                hash_sigil_entry(SHA2_512),
+                bytes_entry(b"m"),
+                bytes_entry(b"s"),
+                bytes_entry(b"k"),
+            ],
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignature,
+            ]),
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Sign,
+                Instruction::Dup,
+            ]),
         );
-    }
-
-    /// a reference above the reference cap rejects at build
-    #[test]
-    fn wire_reference_cap() {
-        let count_error = crate::Reference::new("x".repeat(257)).unwrap_err();
+        let error = crate::Multiproof::<u8, u8, MaxOne>::try_decode_from(&wire).unwrap_err();
         assert!(matches!(
-            count_error,
-            Error::ReferenceTooLarge { len: 257, .. }
+            error,
+            Error::Transcript(multi_transcript::Error::ProverEndDepth { depth: 2, max: 1 })
         ));
-        assert_eq!(count_error.kind(), "ReferenceTooLarge");
-        // a reference at the cap builds and round-trips through the wire
-        let at_cap = crate::Reference::new("y".repeat(256)).unwrap();
-        let mp = crate::Builder::new(1u8, 0u8)
-            .role(Role::Prover)
-            .public_values(vec![
-                PublicValue::Bytes(b"sign-message".to_vec()),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
-                PublicValue::Reference(at_cap),
+        // the same bytes under the full engine decode, and the two
+        // containers with different engines encode to the same bytes
+        let (wide, rest) = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap();
+        assert_eq!(rest, [0u8; 0]);
+        assert_eq!(wide.encode(), wire);
+    }
+
+    /// A container with an instruction outside the set of its engine
+    /// does not decode; under an engine of the full table it decodes.
+    #[test]
+    fn test_reject_instruction_not_in_set() {
+        // the verifier transcript of the canonical container checks a
+        // detached signature; the same shape checks the equality of the
+        // two top values, and the lock set carries no verify guard
+        let wire = container_wire(
+            1,
+            0,
+            &[
+                hash_sigil_entry(SHA2_512),
+                bytes_entry(b"m"),
+                bytes_entry(b"s"),
+            ],
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckEqVerify,
+            ]),
+            &transcript_wire(&[]),
+        );
+        let bytes = crate::Multiproof::<u8, u8, FullSet>::try_decode_from(&wire)
+            .unwrap()
+            .0
+            .encode();
+        assert_eq!(bytes, wire, "the full table carries the guard");
+        let error = crate::Multiproof::<u8, u8, LockEngine>::try_decode_from(&wire).unwrap_err();
+        assert!(
+            error.to_string().contains("instruction"),
+            "display: {error}"
+        );
+        // the rebind of the same container fails for the same reason
+        let mp = crate::Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap();
+        let error = mp.rebind::<LockEngine>().unwrap_err();
+        assert!(
+            error.to_string().contains("instruction"),
+            "display: {error}"
+        );
+    }
+
+    /// `rebind` converts a container that fits, and fails when the two
+    /// transcripts do not fit the new engine or its prover maximum.
+    #[test]
+    fn test_rebind() {
+        let mp = canonical();
+        let rebound = mp.clone().rebind::<MaxOne>().unwrap();
+        assert_eq!(rebound.encode(), mp.encode());
+        // a prover transcript that ends with two values does not fit the
+        // engine of the maximum one; the fixture keeps the `sign` and
+        // appends one `dup`, so the prover still carries a generation
+        let mut wire = canonical().encode();
+        // the prover transcript is the last block: the count, two pushes
+        // with their immediates, one squeeze, and one sign
+        let prover_count_at = wire.len() - 7;
+        assert_eq!(wire[prover_count_at], 4, "canonical prover count");
+        wire[prover_count_at] = 5;
+        wire.extend(varuint(Instruction::Dup.tag()));
+        let wide = crate::Multiproof::<u8, u8>::try_from(wire.as_slice()).unwrap();
+        let error = wide.rebind::<MaxOne>().unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::ProverEndDepth { depth: 2, max: 1 })
+        ));
+    }
+
+    /// A `push` index outside the shared table fails in the builder and
+    /// in the decoder.
+    #[test]
+    fn test_reject_push_index_out_of_range() {
+        let builder_error = Builder::<u8, u8>::new(0u8, 0u8)
+            .public_values(vec![PublicValue::Bytes(b"m".to_vec())])
+            .verifier(vec![
+                Instruction::Push(ValueIndex::new(9)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::CheckPreimage,
             ])
-            .transcript(prover_instructions())
+            .try_build()
+            .unwrap_err();
+        assert!(matches!(
+            builder_error,
+            Error::ValueIndexOutOfRange { index: 9, count: 2 }
+        ));
+        // the decoder of a container with four values rejects a push of
+        // the index nine in the same shape
+        let wire = container_wire(
+            1,
+            0,
+            &[
+                hash_sigil_entry(SHA2_512),
+                bytes_entry(b"m"),
+                bytes_entry(b"s"),
+                bytes_entry(b"k"),
+            ],
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(9)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::CheckEqVerify,
+            ]),
+            &transcript_wire(&[]),
+        );
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::ValueIndexOutOfRange { index: 9, .. }
+        ));
+    }
+
+    /// A container with no public value, or with a public value 0 that
+    /// is not a multihash sigil of the right form, does not decode.
+    #[test]
+    fn test_reject_value_zero() {
+        // no public value
+        let wire = container_wire(1, 0, &[], &transcript_wire(&[]), &transcript_wire(&[]));
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidValue0));
+        // a reference at the value-0 position
+        let wire = container_wire(
+            1,
+            0,
+            &[ref_entry("name")],
+            &transcript_wire(&[]),
+            &transcript_wire(&[]),
+        );
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidValue0));
+        // a code outside the multi-codec table
+        let wire = container_wire(
+            1,
+            0,
+            &[hash_sigil_entry(NOT_A_CODEC)],
+            &transcript_wire(&[]),
+            &transcript_wire(&[]),
+        );
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidValue0));
+        // a table codec that names no multihash function
+        let wire = container_wire(
+            1,
+            0,
+            &[hash_sigil_entry(NOT_A_HASH)],
+            &transcript_wire(&[]),
+            &transcript_wire(&[]),
+        );
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidValue0));
+        // extra octets behind the varuint
+        let wire = container_wire(
+            1,
+            0,
+            &[bytes_entry(&[0x13, 0x13])],
+            &transcript_wire(&[]),
+            &transcript_wire(&[]),
+        );
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidValue0));
+        // the sigil of SHA2-256 decodes; the engine decides the function
+        let mp = Builder::<u8, u8>::new(1u8, 0u8)
+            .hash(SHA2_256)
+            .public_values(vec![PublicValue::Bytes(b"m".to_vec())])
+            .verifier(vec![
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::CheckPreimage,
+            ])
             .try_build()
             .unwrap();
+        assert_eq!(mp.public_values()[0], PublicValue::Bytes(vec![0x12]));
         let bytes = mp.encode();
-        let (decoded, rest) = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap();
+        let (decoded, _) = crate::Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap();
         assert_eq!(decoded, mp);
-        assert_eq!(rest.len(), 0);
     }
 
-    /// trailing octets behind the transcript reject in the strict form
+    /// the removed container sigils report their removal
     #[test]
-    fn wire_trailing() {
-        let mut bytes = prover().encode();
-        bytes.push(0xff);
-        let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
-        assert!(matches!(err, Error::TrailingBytes(1)));
-        assert_eq!(err.kind(), "TrailingBytes");
-    }
-
-    /// truncation inside the container framing rejects
-    #[test]
-    fn wire_truncated() {
-        let bytes = prover().encode();
-        for cut in [0usize, 3, bytes.len() - 4] {
-            let err = Multiproof::<u8, u8>::try_from(&bytes[..cut]).unwrap_err();
+    fn test_reject_removed_sigils() {
+        for raw in [0xd0_1330, 0xd0_1331, 0xd0_4000, 0xd0_4002] {
+            let error = crate::Multiproof::<u8, u8>::try_decode_from(&varuint(raw)).unwrap_err();
             assert!(
-                matches!(
-                    err,
-                    Error::Truncated | Error::MissingSigil | Error::Transcript(_)
-                ),
-                "cut {cut} gave {err:?}"
+                matches!(error, Error::RemovedSigil(got) if got == raw),
+                "sigil {raw:#x}: {error:?}"
             );
         }
     }
 
-    /// a purpose that does not decode rejects
+    /// octets after the prover transcript reject through both decode
+    /// shapes
     #[test]
-    fn wire_purpose_rejects() {
-        // the purpose type here is a single-octet varuint id, so the
-        // multi-octet form behind the role is not its wire
-        let mut bytes = Vec::from(SIGIL);
-        bytes.extend(CONTAINER_VERSION.encode_into());
-        bytes.extend(1u64.encode_into());
-        bytes.extend(0x81u64.encode_into());
-        bytes.extend(0u64.encode_into());
-        bytes.extend(3u64.encode_into());
-        bytes.extend([0, 0, 0]);
-        let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
-        assert!(matches!(err, Error::Truncated));
+    fn test_reject_trailing_octets() {
+        let mut wire = canonical().encode();
+        wire.push(0xff);
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::TrailingBytes(1)));
+        let error = crate::Multiproof::<u8, u8>::try_from(wire.as_slice()).unwrap_err();
+        assert!(matches!(error, Error::TrailingBytes(1)));
     }
 
-    /// the purpose and family of one container stay generic: the second
-    /// field carries its own wire
+    /// a non-canonical varuint rejects, and an input that ends inside
+    /// the framing truncates
     #[test]
-    fn wire_generic_purpose_family() {
-        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(transparent)]
-        struct Purpose(u64);
+    fn test_reject_varint_forms() {
+        let mut wire = canonical().encode();
+        // the count of four values, one value octet behind the purpose
+        // and family, in the overlong form of eight octets
+        let count_at = Vec::<u8>::from(SIGIL).len() + 3;
+        let overlong = [vec![0x80, 0x00], wire[count_at + 1..].to_vec()].concat();
+        wire.truncate(count_at);
+        wire.extend(overlong);
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::NonCanonicalVarint));
+        let mut wire = canonical().encode();
+        wire.truncate(wire.len() - 3);
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::Transcript(_)));
+    }
 
-        impl multi_trait::EncodeInto for Purpose {
-            fn encode_into(&self) -> Vec<u8> {
-                multi_trait::EncodeInto::encode_into(&self.0)
-            }
+    /// a count of public values above the cap rejects
+    #[test]
+    fn test_reject_too_many_values() {
+        let mut wire = canonical().encode();
+        let count_at = Vec::<u8>::from(SIGIL).len() + 3;
+        let count_rest = wire[count_at + 1..].to_vec();
+        wire.truncate(count_at);
+        wire.extend(varuint((MAX_PUBLIC_VALUES as u64) + 1));
+        wire.extend(count_rest);
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::TooManyPublicValues { .. }));
+    }
+
+    /// a value length claim above the value cap rejects before the
+    /// allocation of the value
+    #[test]
+    fn test_reject_value_too_large() {
+        let entries = [
+            hash_sigil_entry(SHA2_512),
+            bytes_entry(&vec![0u8; MAX_PUBLIC_VALUE_LEN]),
+            bytes_entry(&vec![0u8; MAX_PUBLIC_VALUE_LEN + 1]),
+        ];
+        let wire = container_wire(1, 0, &entries, &transcript_wire(&[]), &transcript_wire(&[]));
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::ValueTooLarge { .. }));
+    }
+
+    /// a reference length claim above the reference cap rejects
+    #[test]
+    fn test_reject_reference_too_large() {
+        let entries = [
+            hash_sigil_entry(SHA2_512),
+            bytes_entry(b"m"),
+            ref_entry(&"x".repeat(257)),
+        ];
+        let wire = container_wire(1, 0, &entries, &transcript_wire(&[]), &transcript_wire(&[]));
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::ReferenceTooLarge { .. }));
+    }
+
+    /// a reference that is no valid UTF-8 name rejects
+    #[test]
+    fn test_reject_invalid_reference_utf8() {
+        let mut entries = vec![hash_sigil_entry(SHA2_512), bytes_entry(b"m")];
+        let mut entry = varuint(1);
+        entry.extend(varuint(2));
+        entry.extend_from_slice(&[0xff, 0xfe]);
+        entries.push(entry);
+        let wire = container_wire(1, 0, &entries, &transcript_wire(&[]), &transcript_wire(&[]));
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::InvalidReference(_)));
+    }
+
+    /// a public value tag outside the defined tag set rejects
+    #[test]
+    fn test_reject_unknown_value_tag() {
+        let entries = [hash_sigil_entry(SHA2_512), bytes_entry(b"m")];
+        let mut wire = container_wire(1, 0, &entries, &transcript_wire(&[]), &transcript_wire(&[]));
+        // the tag octet of the second value sits behind the first entry
+        let tag_at = wire.len() - transcript_wire(&[]).len() - bytes_entry(b"m").len() - 1;
+        assert_eq!(wire[tag_at], 0, "bytes tag");
+        wire[tag_at] = 2;
+        let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
+        assert!(matches!(error, Error::UnknownValueTag(2)));
+    }
+
+    /// the multihash code set of the table stays inside its frozen rows
+    #[test]
+    fn test_is_multihash_code() {
+        for code in [
+            0x00, 0x11, 0x12, SHA2_512, 0x1e, 0x20, 0x56, 0x80, 0xd4, 0x1d01, 0x534d,
+        ] {
+            assert!(is_multihash_code(code), "code {code:#x} is a multihash");
         }
-
-        impl<'a> multi_trait::TryDecodeFrom<'a> for Purpose {
-            type Error = multi_trait::Error;
-
-            fn try_decode_from(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Self::Error> {
-                let (id, rest) = u64::try_decode_from(bytes)?;
-                Ok((Self(id), rest))
-            }
+        for code in [0x0f, 0x1f, 0x21, 0x1101, 0x120c, NOT_A_HASH, NOT_A_CODEC] {
+            assert!(!is_multihash_code(code), "code {code:#x} is no multihash");
         }
+    }
 
-        let mp = crate::Builder::new(Purpose(5), 0u8)
-            .role(Role::Prover)
-            .public_values(vec![
-                PublicValue::Bytes(b"sign-message".to_vec()),
-                PublicValue::Bytes(b"0x40".to_vec()),
-                PublicValue::Bytes(b"handle".to_vec()),
-            ])
-            .transcript(prover_instructions())
-            .try_build()
-            .unwrap();
-        assert_eq!(mp.purpose().0, Purpose(5).0);
-        let bytes = mp.encode();
-        match Multiproof::<Purpose, u8>::try_from(bytes.as_slice()) {
-            Ok(_) => {}
-            Err(err) => panic!("decode of generic-purpose container gave {err:?}"),
-        }
+    /// the varuint helper of the container wire rejects and accepts as
+    /// the suite canonicalizes
+    #[test]
+    fn test_decode_varu64() {
+        let varint = varuint(300);
+        let (value, rest) = decode_varu64(&varint).unwrap();
+        assert_eq!(value, 300);
+        assert_eq!(rest, [0u8; 0]);
+        assert!(decode_varu64(&[0x80, 0x00]).is_err());
+        assert!(decode_varu64(&[0x80]).is_err());
     }
 }

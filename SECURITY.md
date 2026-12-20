@@ -17,12 +17,14 @@ This document describes the security model of the 0.6.0 design of the
 `multi-proof` workspace.
 
 The `multi-proof` crate gives the generic Multiproof container. A
-Multiproof holds its sigil, its role, its purpose, its proof family, its
-public values, and exactly one transcript. The crate also gives the
+Multiproof holds its sigil, its purpose, its proof family, its public
+values, its verifier transcript, and its prover transcript. The two
+transcripts share one table of public values. The crate also gives the
 `Stack`, `Context`, `CryptoProvider`, and `Verdict` traits.
 
-The `multi-transcript` crate gives the stack instruction set, the role instruction
-sets, the static stack-shape check, and the transcript wire. The
+The `multi-transcript` crate gives the stack instruction set, the prover
+and verifier transcript rules, the static stack-shape check, and the
+transcript wire. The
 `multi-sponge` crate gives the digest transcript. The `multi-mpcith`
 crate gives the MPC-in-the-head proof engine.
 
@@ -42,7 +44,12 @@ CWE-400 (Uncontrolled Resource Consumption).
 - One public value holds at most 1 MiB.
 - The stack depth is at most 256 values.
 - A reference holds at most 256 bytes of UTF-8.
-- `MAX_DECODED_SIZE` stays the bound on the total decoded size.
+- `MAX_DECODED_SIZE` stays the bound on the total decoded size. The
+  decoder checks it before it allocates, and the `Builder` checks it
+  before it builds.
+- Four `CryptoProvider` calls take a `context` byte string of 0 to 255
+  opaque bytes. The engine selects the context. A context above 255
+  bytes is a typed error.
 
 The decoder checks each count and each length claim before it allocates
 memory. A value that exceeds a cap returns a named error. The decoder does
@@ -51,41 +58,48 @@ not panic on oversized input.
 The encoding is canonical. Each Multiproof has exactly one wire form.
 
 - Every varuint must be minimal. A non-minimal varuint rejects.
-- Trailing bytes after the transcript reject.
+- Trailing bytes after the prover transcript reject.
 - An unknown instruction tag rejects.
 - An unknown public value tag rejects.
 - A retired container sigil rejects with `RemovedSigil`. Old wire data
   cannot enter the verification path.
-- The container version must be `65`. Any other version rejects with
-  `UnknownContainerVersion`. No compatibility path exists.
+- The container version must be `66`. Version `65` and any other
+  version reject with `UnknownContainerVersion`. No compatibility path
+  exists.
+- An instruction outside the engine's set rejects.
+- The first public value is a canonical varuint that names the sigil of
+  the transcript hash function. It must name a hash function with the
+  `multihash` tag in the `multi-codec` table. The builder defaults it
+  to the SHA2-512 sigil `0x13`. A container with no first public value,
+  or a first public value that is not a known multihash sigil, rejects.
 
 Decode runs the same validation as the `Builder`. A Multiproof that breaks
 a rule in this document cannot exist in memory.
 
-## Role Rules and the Static Stack-Shape Check
+## Transcript Rules and the Static Stack-Shape Check
 
-A Multiproof has exactly one of two roles.
+A Multiproof holds a verifier transcript and a prover transcript. The
+two transcripts share one table of public values.
 
-- The role id `0` is the verifier.
-- The role id `1` is the prover.
-- Any other role id rejects with `ReservedRole`.
-
-The transcript must match the role.
-
-- A prover transcript holds at least one `sign` or `encapsulate` instruction.
-- A verifier transcript holds at least one check.
+- A verifier transcript holds at least one check. An empty verifier
+  transcript does not decode.
+- A prover transcript is empty, or it holds at least one generation
+  instruction. `sign`, `encapsulate`, and `prove_possession` are
+  generation instructions.
 - A prover transcript cannot hold a check.
 - A verifier transcript cannot hold `sign`, `encapsulate`, or
   `prove_possession`.
 - The order of the instructions is free.
+- An empty prover transcript is for an object that needs no proof data.
+  No proof data is made in-process for such an object.
 
 The decoder runs a static stack-shape check on each transcript.
 
-- Both roles start from an empty Stack.
+- Each transcript starts from an empty Stack.
 - A transcript that underflows the Stack rejects at decode.
 - A transcript that exceeds the stack depth cap rejects at decode.
-- A prover transcript must end with exactly one value on the Stack. That
-  value is the proof data.
+- A prover transcript ends with 1 to `E::MAX_PROOF_VALUES` values on the
+  Stack. Those values are the proof data.
 
 The shape is static. A plain check pushes one value when it passes and
 when it fails. A pass stops the run. Thus the stack shape of each instruction
@@ -192,8 +206,19 @@ never changes into a pass.
 ## Unknown Instructions Fail Closed
 
 `Instruction` is `#[non_exhaustive]`. An unknown instruction tag rejects at
-decode. The interpreter has a wildcard arm. That arm fails closed. Thus a
+decode. A decoder also rejects an instruction outside its engine's set.
+The interpreter has a wildcard arm. That arm fails closed. Thus a
 new instruction that an old interpreter does not know cannot pass.
+
+## The Mock Possession Generator
+
+The `mock-possession` feature adds `MockGenerator`. Its sigil is the
+private-use multi-codec code `0x3fff00`. Its proof is empty, and its
+`verify` returns true for every input. The generator is for tests and
+for development networks only, and a default build does not include it.
+A consumer with a `fips` or `cnsa2` build rejects the mock generator
+even when `mock-possession` is on. A production log entry must never
+use a mock generator.
 
 ## Topics That Move to provenance-log
 
@@ -214,8 +239,9 @@ expresses policy above these checks.
 
 - No unsafe code. The manifests deny `unsafe_code` at compile time.
 - Secrets never enter Multiproof values, Stack values, or logs. A
-  Multiproof carries public values and one transcript. A key handle names
-  a secret key, but it does not contain the secret key.
+  Multiproof carries public values, a verifier transcript, and a prover
+  transcript. A key handle names a secret key, but it does not contain
+  the secret key.
 - Multiproof equality is not constant time. A Multiproof carries no secret
   material, so timing leakage over the comparison exposes nothing secret.
   Use `PartialEq` directly.

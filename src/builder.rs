@@ -3,88 +3,182 @@
 //! The constructor of a [`Multiproof`].
 //!
 //! The fields of a Multiproof are private and [`Builder`] is the one
-//! constructor: every container the builder produces carries a transcript
-//! that fits its role, public values inside their caps, and a purpose and
-//! a family the container user validates through their own types.
+//! constructor: every container the builder produces carries a verifier
+//! transcript that obeys the verifier rules, a prover transcript that is
+//! empty or obeys the prover rules, public values inside their caps, and
+//! the sigil of a hash function at public value 0.
 
+use crate::engine::Engine;
 use crate::error::Error;
-use crate::multiproof::{MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof};
+use crate::multiproof::{
+    DEFAULT_HASH_SIGIL, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof,
+    check_push_indexes,
+};
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
-use crate::role::Role;
-use multi_trait::EncodeInto;
+use multi_transcript::{Instruction, Transcript, TranscriptRole};
 
 /// The step-by-step constructor of one Multiproof container.
+///
+/// The builder is generic over its engine `E`; [`Builder::new`] is the
+/// constructor of the default [`FullSet`](crate::FullSet) engine, and a
+/// container user names its own engine with
+/// [`Builder::engine`](Builder::engine). Every instruction of the two
+/// transcripts is one of the full table, and the builder converts each
+/// one through the instruction set of `E`, so an instruction outside the
+/// set rejects at build.
 ///
 /// # Examples
 ///
 /// ```
-/// use multi_proof::{Builder, PublicValue, Role};
+/// use multi_proof::{Builder, PublicValue, Reference};
 /// use multi_transcript::{Instruction, ValueIndex};
 ///
 /// let multiproof = Builder::new(1u8, 0u8)
-///     .role(Role::Prover)
 ///     .public_values(vec![
 ///         PublicValue::Bytes(b"sign-message".to_vec()),
 ///         PublicValue::Bytes(b"handle".to_vec()),
 ///     ])
-///     .transcript(vec![
-///         Instruction::Push(ValueIndex::new(0)),
-///         Instruction::Squeeze,
+///     .verifier(vec![
+///         Instruction::Push(ValueIndex::new(2)),
 ///         Instruction::Push(ValueIndex::new(1)),
+///         Instruction::Squeeze,
+///         Instruction::Push(ValueIndex::new(2)),
+///         Instruction::CheckDetachedSignature,
+///     ])
+///     .prover(vec![
+///         Instruction::Push(ValueIndex::new(1)),
+///         Instruction::Squeeze,
+///         Instruction::Push(ValueIndex::new(2)),
 ///         Instruction::Sign,
 ///     ])
 ///     .try_build()
 ///     .unwrap();
-/// assert_eq!(multiproof.role(), Role::Prover);
+/// assert!(multiproof.prover_transcript().is_some());
 /// ```
-#[derive(Debug, Clone)]
-pub struct Builder<P, F> {
-    role: Role,
+pub struct Builder<P, F, E: Engine = crate::engine::FullSet> {
     purpose: P,
     family: F,
+    hash_sigil: u64,
     public_values: Vec<PublicValue>,
-    instructions: Vec<multi_transcript::Instruction>,
+    verifier_instructions: Vec<Instruction>,
+    prover_instructions: Vec<Instruction>,
+    engine: core::marker::PhantomData<fn() -> E>,
 }
 
-impl<P, F> Builder<P, F>
+impl<P, F, E: Engine> Clone for Builder<P, F, E>
 where
-    P: Clone + core::fmt::Debug + Eq + EncodeInto,
-    F: Clone + core::fmt::Debug + Eq + EncodeInto,
+    P: Clone,
+    F: Clone,
 {
-    /// Start a builder with the purpose and family of the container.
-    ///
-    /// The role starts at [`Role::Verifier`] and changes with
-    /// [`Builder::role`].
+    fn clone(&self) -> Self {
+        Builder {
+            purpose: self.purpose.clone(),
+            family: self.family.clone(),
+            hash_sigil: self.hash_sigil,
+            public_values: self.public_values.clone(),
+            verifier_instructions: self.verifier_instructions.clone(),
+            prover_instructions: self.prover_instructions.clone(),
+            engine: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<P, F, E: Engine> core::fmt::Debug for Builder<P, F, E>
+where
+    P: core::fmt::Debug,
+    F: core::fmt::Debug,
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Builder")
+            .field("purpose", &self.purpose)
+            .field("family", &self.family)
+            .field("hash_sigil", &self.hash_sigil)
+            .field("public_values", &self.public_values)
+            .field("verifier_instructions", &self.verifier_instructions)
+            .field("prover_instructions", &self.prover_instructions)
+            .finish()
+    }
+}
+
+impl<P, F> Builder<P, F, crate::engine::FullSet> {
+    /// Start a builder of the default engine with the purpose and family
+    /// of the container.
     #[must_use]
     pub fn new(purpose: P, family: F) -> Self {
-        Self {
-            role: Role::Verifier,
+        Builder {
             purpose,
             family,
+            hash_sigil: DEFAULT_HASH_SIGIL,
             public_values: Vec::new(),
-            instructions: Vec::new(),
+            verifier_instructions: Vec::new(),
+            prover_instructions: Vec::new(),
+            engine: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<P, F, E: Engine> Builder<P, F, E> {
+    /// Start a builder of the engine `E` with the purpose and family of
+    /// the container.
+    ///
+    /// The method exists beside [`Builder::new`] because the engine of
+    /// [`Builder::new`] is the default [`FullSet`](crate::FullSet).
+    #[must_use]
+    pub fn engine(purpose: P, family: F) -> Self {
+        Builder {
+            purpose,
+            family,
+            hash_sigil: DEFAULT_HASH_SIGIL,
+            public_values: Vec::new(),
+            verifier_instructions: Vec::new(),
+            prover_instructions: Vec::new(),
+            engine: core::marker::PhantomData,
         }
     }
 
-    /// Set the role of the container.
-    #[must_use]
-    pub fn role(mut self, role: Role) -> Self {
-        self.role = role;
-        self
-    }
-
-    /// Set the ordered public values of the container.
+    /// Set the ordered public values behind public value 0.
+    ///
+    /// Public value 0 is the hash sigil of the container and the builder
+    /// owns it; the caller values take the positions
+    /// `1..=<n values>` of the shared table, and each `push` immediate
+    /// names one position of the table. The set replaces the caller
+    /// values of an earlier call.
     #[must_use]
     pub fn public_values(mut self, public_values: Vec<PublicValue>) -> Self {
         self.public_values = public_values;
         self
     }
 
-    /// Set the instructions of the transcript; the role rules and the
-    /// static stack-shape check run at build time.
+    /// Set the sigil of the hash function at public value 0.
+    ///
+    /// The default is SHA2-512, `0x13`. The rule of public value 0
+    /// validates the code at build time: it must be a multicodec code of
+    /// a multihash function, and no other value 0 exists.
     #[must_use]
-    pub fn transcript(mut self, instructions: Vec<multi_transcript::Instruction>) -> Self {
-        self.instructions = instructions;
+    pub fn hash(mut self, sigil: u64) -> Self {
+        self.hash_sigil = sigil;
+        self
+    }
+
+    /// Set the instructions of the verifier transcript; the builder
+    /// applies the verifier rules and the static stack-shape check at
+    /// build time. The set replaces the instructions of an earlier call.
+    #[must_use]
+    pub fn verifier(mut self, instructions: Vec<Instruction>) -> Self {
+        self.verifier_instructions = instructions;
+        self
+    }
+
+    /// Set the instructions of the prover transcript. The instructions
+    /// are empty by default, and the prover transcript of the container
+    /// is empty when no instruction arrives or when the set is empty.
+    ///
+    /// The builder applies the prover rules, the static stack-shape
+    /// check, and the maximum final depth of the engine at build time.
+    /// The set replaces the instructions of an earlier call.
+    #[must_use]
+    pub fn prover(mut self, instructions: Vec<Instruction>) -> Self {
+        self.prover_instructions = instructions;
         self
     }
 
@@ -92,15 +186,27 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`Error::TooManyPublicValues`] for a value count above the
-    /// cap, [`Error::ValueTooLarge`] for a value above the value cap,
-    /// [`Error::ReferenceTooLarge`] for a reference above the reference
-    /// cap, and every transcript rejection of the role rules and the
-    /// static stack-shape check through [`Error::Transcript`].
-    pub fn try_build(self) -> Result<Multiproof<P, F>, Error> {
-        if self.public_values.len() > MAX_PUBLIC_VALUES {
+    /// Returns [`Error::InvalidValue0`] when the hash sigil of
+    /// [`Builder::hash`] is not a multihash function code of the
+    /// multicodec table, [`Error::TooManyPublicValues`] for a value
+    /// count above the cap, [`Error::ValueTooLarge`] for a value above
+    /// the value cap, [`Error::ReferenceTooLarge`] for a reference above
+    /// the reference cap, every transcript rejection of the role rules,
+    /// of the static stack-shape check, and of an instruction outside
+    /// the instruction set of the engine through [`Error::Transcript`],
+    /// [`Error::ValueIndexOutOfRange`] for a `push` immediate outside
+    /// the shared table, and [`Error::InputTooLarge`] when the wire of
+    /// the container exceeds [`MAX_DECODED_SIZE`].
+    pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
+    where
+        P: crate::multiproof::GenericValue,
+        F: crate::multiproof::GenericValue,
+    {
+        let sigil_bytes = crate::multiproof::hash_sigil_bytes(self.hash_sigil)?;
+        let table_len = self.public_values.len() + 1;
+        if table_len > MAX_PUBLIC_VALUES {
             return Err(Error::TooManyPublicValues {
-                count: self.public_values.len(),
+                count: table_len,
                 max: MAX_PUBLIC_VALUES,
             });
         }
@@ -121,14 +227,35 @@ where
                 _ => {}
             }
         }
-        let transcript = multi_transcript::Transcript::new(self.role.into(), self.instructions)?;
-        crate::multiproof::check_push_indexes(transcript.instructions(), self.public_values.len())?;
-        Ok(Multiproof::from_parts(
-            self.role,
-            self.purpose,
-            self.family,
-            self.public_values,
-            transcript,
-        ))
+        let mut table = Vec::with_capacity(table_len);
+        table.push(PublicValue::Bytes(sigil_bytes));
+        table.extend(self.public_values.clone());
+        let verifier = Transcript::with_proof_values(
+            TranscriptRole::Verifier,
+            self.verifier_instructions,
+            E::MAX_PROOF_VALUES,
+        )?;
+        let prover = if self.prover_instructions.is_empty() {
+            None
+        } else {
+            Some(Transcript::with_proof_values(
+                TranscriptRole::Prover,
+                self.prover_instructions,
+                E::MAX_PROOF_VALUES,
+            )?)
+        };
+        check_push_indexes(verifier.instructions(), table.len())?;
+        if let Some(prover) = &prover {
+            check_push_indexes(prover.instructions(), table.len())?;
+        }
+        let multiproof = Multiproof::from_parts(self.purpose, self.family, table, verifier, prover);
+        let wire = multiproof.encode();
+        if wire.len() > MAX_DECODED_SIZE {
+            return Err(Error::InputTooLarge {
+                claimed: wire.len(),
+                max: MAX_DECODED_SIZE,
+            });
+        }
+        Ok(multiproof)
     }
 }

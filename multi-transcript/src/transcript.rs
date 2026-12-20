@@ -153,6 +153,28 @@ impl<S: InstructionSet> Transcript<S> {
     /// Returns every rejection of the transcript wire, of
     /// [`Transcript::validate`], and of [`Error::InstructionNotInSet`].
     pub fn decode(bytes: &[u8], role: TranscriptRole) -> Result<(Self, &[u8]), Error> {
+        Self::decode_with_proof_values(bytes, role, 1)
+    }
+
+    /// Decode the transcript wire under one role with the maximum final
+    /// depth of the prover run. The decoder of a container passes the
+    /// maximum of its engine, so a prover transcript whose run ends with
+    /// more values than the engine allows rejects at decode.
+    ///
+    /// Returns the transcript and the slice after it, so the enclosing
+    /// Multiproof decoder checks its own trailing-octet rule. The limit
+    /// is a property of the prover rule; for the verifier role the limit
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns every rejection of [`Transcript::decode`], with the prover
+    /// final depth checked against `max_proof_values` instead of one.
+    pub fn decode_with_proof_values(
+        bytes: &[u8],
+        role: TranscriptRole,
+        max_proof_values: usize,
+    ) -> Result<(Self, &[u8]), Error> {
         let (count, mut rest) = wire::decode_varusize(bytes)?;
         if count > MAX_INSTRUCTIONS {
             return Err(Error::TooManyInstructions {
@@ -214,7 +236,7 @@ impl<S: InstructionSet> Transcript<S> {
             instructions.push(instruction);
             rest = after;
         }
-        let transcript = Self::with_proof_values(role, instructions, 1)?;
+        let transcript = Self::with_proof_values(role, instructions, max_proof_values)?;
         Ok((transcript, rest))
     }
 
@@ -579,6 +601,33 @@ mod tests {
             Transcript::<Instruction>::with_proof_values(TranscriptRole::Prover, instructions, 2)
                 .unwrap();
         assert_eq!(transcript.instructions().len(), 4);
+    }
+
+    /// the decode with the proof-value limit validates the prover final
+    /// depth against the passed limit instead of one
+    #[test]
+    fn test_decode_with_proof_values() {
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Sign,
+            Instruction::Dup,
+        ];
+        let transcript =
+            Transcript::<Instruction>::with_proof_values(TranscriptRole::Prover, instructions, 2)
+                .unwrap();
+        let bytes = transcript.encode();
+        // the limit of one rejects the two-value prover run
+        let err =
+            Transcript::<Instruction>::decode_with_proof_values(&bytes, TranscriptRole::Prover, 1)
+                .unwrap_err();
+        assert!(matches!(err, Error::ProverEndDepth { depth: 2, max: 1 }));
+        // the limit of two accepts
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode_with_proof_values(&bytes, TranscriptRole::Prover, 2)
+                .unwrap();
+        assert_eq!(decoded, transcript);
+        assert_eq!(rest, [0u8; 0]);
     }
 
     /// an instruction count over the cap rejects at decode

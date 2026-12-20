@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
-description = "Generic two-role stack-transcript Multiproof objects"
+description = "Generic stack-transcript Multiproof objects"
 repository = "https://github.com/cryptidtech/multi-proof.git"
 readme = "README.md"
 license = "Apache-2.0"
@@ -23,6 +23,12 @@ multi-util = "2.0"
 unsigned-varint = "0.8"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 thiserror = { version = "2.0" }
+
+[features]
+# The mock generator of a proof of possession: for the ML-KEM public key
+# codecs, an empty proof that always verifies. For tests and development
+# networks only; a build without the feature carries nothing of it.
+mock-possession = []
 
 [dev-dependencies]
 # the serde formats the family tests round-trip over

@@ -14,10 +14,10 @@ use crate::error::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     /// the checking side: the transcript pushes the proof data and the
-    /// public keys through references and runs the check commands
+    /// public keys through references and runs the check instructions
     Verifier,
     /// the generating side: the transcript runs at least one generation
-    /// command and ends with exactly one value on the stack, the proof
+    /// instruction and ends with exactly one value on the stack, the proof
     /// data
     Prover,
 }

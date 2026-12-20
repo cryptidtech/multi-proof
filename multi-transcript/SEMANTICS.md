@@ -1,22 +1,24 @@
 # Run semantics of the stack instructions
 
 This document states the run semantics of the stack instruction set of
-`multi-transcript` for the instruction tags 0 to 19. The crate itself
+`multi-transcript` for the instruction tags 0 to 30. The crate itself
 executes nothing: it carries the instruction wire, the role rules, the
 caps, and the static shape check. An interpreter of the instruction set
 implements the rules of this document. One interpreter exists in every engine that defines its own
 instruction set over the same table. The interpreter of `provenance-log`
 is the only interpreter today.
 
-The instruction tags 0 to 19 keep one meaning and one encoding in every
+The instruction tags 0 to 30 keep one meaning and one encoding in every
 engine. One instruction added later obeys the same rule.
 
 ## 1. The instruction table
 
 Each instruction is one tag and, for `push` only, one immediate
-operand. The operand is the zero-based index of one public value of the
-enclosing container. The stack notation puts the top of the stack on
-the right.
+operand, and, for the two threshold instructions, one immediate operand
+pair. The operand is the zero-based index of one public value of the
+enclosing container. The operand pair of tags 26 and 27 is the minimum
+`k` and the signer count `n` of the threshold rule. The stack notation
+puts the top of the stack on the right.
 
 | Tag | Instruction | Stack effect | Runs in |
 |----:|-------------|--------------|---------|
@@ -40,11 +42,25 @@ the right.
 | 17 | `check_preimage_verify` | same, result form dropped | verifier |
 | 18 | `check_mpcith` | `proof seed public-key circuit-steps -- result` | verifier |
 | 19 | `check_mpcith_verify` | same, result form dropped | verifier |
+| 20 | `check_eq_verify` | `a b --` | verifier |
+| 21 | `check_ne_verify` | `a b --` | verifier |
+| 22 | `check_range_verify` | `value low high --` | verifier |
+| 23 | `check_prefix_verify` | `list prefix --` | verifier |
+| 24 | `check_in_set_verify` | `value set --` | verifier |
+| 25 | `check_member_verify` | `member group --` | verifier |
+| 26 | `check_threshold(k, n)` | `message sig_1 key_1 ... sig_n key_n -- result` | verifier |
+| 27 | `check_threshold_verify(k, n)` | same, result form dropped | verifier |
+| 28 | `check_group_threshold_verify` | `signatures message group key-name minimum --` | verifier |
+| 29 | `prove_possession` | `challenge key-handle -- proof` | prover |
+| 30 | `check_possession_verify` | `message proof public-key --` | verifier |
 
-A tag 10 to 19 instruction is a check. Tags 8 and 9 are generation
-instructions. The verify form of a check pops the same operands, pushes
-nothing, and treats a failed condition as a run error instead of a
-check result.
+A tag 10 to 28 and 30 instruction is a check. Tags 8, 9, and 29 are
+generation instructions. The tags 20 to 25 and 28 and 30 exist as verify
+forms only: the tags 20 to 25 compare operands, and the tags 28 and 30
+carry no plain form to pair with. A prover carries tag 29 and rejects
+every check; a verifier carries every check and rejects tag 29. The
+verify form of a check pops the same operands, pushes nothing, and
+treats a failed condition as a run error instead of a check result.
 
 ## 2. Run state and lifecycle
 
@@ -71,7 +87,8 @@ The stack holds one of four value kinds:
   with the check count at the pass.
 
 A byte operand accepts both the bytes kind and the challenge kind. The
-challenge operand of `sign` accepts only the challenge kind. A failure
+challenge operand of `sign` and of `prove_possession` accepts only the
+challenge kind. A failure
 or success value as a byte operand is the operand-not-bytes error. Each
 value that enters the run carries at most the value cap of section 7,
 as the wire layer caps each public value and each reference name before
@@ -97,6 +114,20 @@ off the stack first.
 - `check_preimage[_verify]` pop the digest, then the preimage.
 - `check_mpcith[_verify]` pop the circuit steps, the public key, the
   seed, and the proof.
+- `check_eq_verify` and `check_ne_verify` pop the two byte values; the
+  two bytes compare as a pair, so the pop order carries no meaning.
+- `check_range_verify` pops `high`, then `low`, then `value`.
+- `check_prefix_verify` pops the prefix, then the list.
+- `check_in_set_verify` pops the set, then the value.
+- `check_member_verify` pops the group, then the member.
+- Tags 26 and 27 pop, from the last slot to the first, the key and then
+  the signature of each slot, and then the message.
+- `check_group_threshold_verify` pops the minimum, then the key name,
+  then the group, then the message, then the pair list.
+- `prove_possession` pops the key handle, then the challenge, like
+  `sign`.
+- `check_possession_verify` pops the public key, then the proof, then
+  the message.
 
 A pop from an empty stack, or a depth above the cap, is a
 stack-violation error. The static shape check of the wire layer rejects
@@ -198,6 +229,150 @@ The provider decides the cryptographic truth:
   relation that the circuit steps describe, for the public key, with
   the seed as its Fiat-Shamir seed.
 
+The tags 20 to 24 make no provider call: the interpreter compares the
+operands itself, as section 5.9 states. The tags 25, 26, 27, 28, and 30
+consult the membership source of section 5.10 or the provider, as
+sections 5.10 to 5.14 state.
+
+### 5.9 The operand checks of tags 20 to 24
+
+The interpreter decides the result of each of these checks from the
+operands alone. No provider call happens and no script result
+applies.
+
+- `check_eq_verify` passes when the two byte values are equal.
+- `check_ne_verify` passes when the two byte values differ.
+- `check_range_verify` reads three byte values that each decode as one
+  canonical minimal-length varuint, and passes when
+  `low <= value <= high` holds. The range test is inclusive at both
+  bounds. A value that does not decode is the invalid-operand error.
+- `check_prefix_verify` pops the canonical list `prefix` and the
+  canonical list `list`, and passes when each item of `prefix` equals
+  the item of `list` at its position. A prefix longer than the list
+  fails. An empty prefix passes over any list.
+- `check_in_set_verify` pops the set and the value, and passes when the
+  set holds the value.
+
+The canonical list form is the wire form of a byte string operand: the
+item count as one canonical varuint, then each item as one varuint
+length and its bytes. The set form is a canonical list in ascending
+byte order with no item twice. A list operand that is not a canonical
+list, an unordered set, and a set with one item twice are each the
+invalid-operand error. The invalid-operand error is a run error and not
+a verify failure: the run stops, and no check result enters the count.
+
+### 5.10 `check_member_verify` and the membership source
+
+`check_member_verify` pops the group, then the member, and consults the
+membership source the engine supplies. The source states, for the
+member and the group, whether the member is in the group. A statement
+of membership makes the check pass, and a statement of no membership
+makes the check fail. A source that cannot answer the lookup stops the
+run with the provider error.
+
+### 5.11 The threshold checks of tags 26 and 27
+
+The immediate operand pair carries the minimum `k` and the signer count
+`n` as two canonical varuints, and the wire rule
+`1 <= k <= n <= 32` rejects every other pair at decode. The
+instruction pops `1 + 2n` values: the message, then `n` slots, each one
+signature and the key handle of its signer.
+
+The rules of one run of the check:
+
+- The signature operand of a slot may be the empty byte string; an
+  empty signature is an absent slot. The run skips an absent slot and
+  makes no provider call for it.
+- Before it calls the provider, the run compares the keys of the slots.
+  Two slots that carry the same key stop the run with the
+  duplicate-key error, and no provider call of the check has run at
+  that point.
+- The run hands each non-absent slot to the provider in slot order,
+  first to last, and the provider states whether the detached
+  signature verifies over the message under the key that the handle
+  names. The run stops at a provider error.
+- A one-time leaf that a slot consumed stays consumed when the
+  threshold as a whole fails.
+- The check passes when at least `k` non-absent slots verify, and
+  fails otherwise.
+
+The plain form of tag 26 pushes its result under the run flow of
+section 6: a pass stops the run, and a failure adds 1 to the count and
+pushes a failure value. The verify form of tag 27 pushes nothing and
+treats the unmet minimum as the verify-failed error.
+
+### 5.12 `check_group_threshold_verify`
+
+`check_group_threshold_verify` pops the minimum, the key name, the
+group, the message, and the pair list. The operands:
+
+- The pair list is a canonical list of pairs: the pair count as one
+  varuint, then each pair as one length-prefixed member and one
+  length-prefixed canonical list of the signatures of the member. The
+  pairs sit in ascending member byte order, no member appears twice,
+  and the list carries at most 32 pairs. A different order, a member
+  twice, and more than 32 pairs are each the invalid-operand error.
+- The minimum operand is a byte string that decodes as one canonical
+  varuint of at least 1. A different form is the invalid-operand error.
+- The engine reads the keys of each member under the key name through
+  its key table.
+
+A pair is valid when every part holds: the member is in the group
+under the membership source of section 5.10, the key table holds keys
+of the member under the key name, the signature count meets the
+engine's requirement, and each signature verifies over the message
+under the key of the member's key set at the same position. The
+signature at a position verifies against the key at that position, and
+never against another key of the set.
+
+The run consults the membership source, then the key table, then the
+provider for the signatures of each pair, in pair order. A membership
+lookup that cannot answer and a failed provider call each stop the run
+with the provider error. A member with no key under the key name
+states no keys: the pair is not valid, and the check fails; it is not
+a run error. One invalid pair fails the check.
+
+The check passes when every pair is valid and the pair count is greater
+than or equal to the minimum. One invalid pair fails the check. The
+verify form pushes nothing and treats the failed check as the
+verify-failed error.
+
+### 5.13 `prove_possession`
+
+`prove_possession` pops the key handle, then the challenge, and pushes
+the proof bytes of the possession of the key that the handle names.
+The rules:
+
+- The challenge operand must be a challenge value that a `squeeze` of
+  the same run produced. A bytes value there is the
+  operand-not-challenge error, as for `sign`.
+- The provider selects the generator of the proof for the algorithm of
+  the key. The proof starts with the canonical varuint sigil of its
+  generator, and the sigil names the generator that section 5.14
+  checks with. For a signature generator, the proof is one Multisig,
+  and the Multisig sigil is the generator sigil; the proof carries no
+  second prefix.
+- A verifier transcript carries no `prove_possession`. The wire layer
+  rejects it.
+
+### 5.14 `check_possession_verify`
+
+`check_possession_verify` pops the public key, the proof, and the
+message, and asks the provider whether the proof verifies. The rules:
+
+- The proof is a byte string that starts with the canonical varuint
+  sigil of its generator. A proof whose sigil does not decode is the
+  invalid-operand error.
+- The engine accepts the generators of its own table. A generator that
+  the provider does not accept makes the check fail.
+- The provider checks the proof with the generator the sigil names and
+  the public key and message. A verifying proof makes the check pass,
+  and a proof that does not verify makes the check fail. A failed
+  provider call stops the run.
+
+The verify form pushes nothing and treats the failed check as the
+verify-failed error.
+
 ## 6. Run flow
 
 - A **plain check** that passes pushes a success value with the current
@@ -268,6 +443,8 @@ states its own result for both rules.
 | `invalid-squeeze-length` | the length operand of `squeeze` does not decode as one canonical varuint |
 | `squeeze-too-large` | the length operand of `squeeze` exceeds 1024 octets |
 | `invalid-codec` | the codec operand of `hash` does not decode as one canonical varuint |
+| `invalid-operand` | an operand the run reads in a canonical form is not in that form: a canonical varuint, a canonical list, an ascending set, a canonical pair list inside its cap, or a canonical sigil |
+| `duplicate-key` | two slots of one threshold check carry the same key |
 | `check-count-cap` | a failed plain check would raise the count above 256 |
 | `provider` | a provider call fails |
 | `proof-data` | a prover run reached a pass |
@@ -297,7 +474,19 @@ A vector holds:
 - the instructions in run order;
 - the reference bindings, each name with its byte string;
 - the scripted result of each check, consumed in instruction order: a
-  pass, a failure, or a provider error;
+  pass, a failure, or a provider error; a threshold check consumes one
+  entry per non-absent signature slot, and a group-threshold check
+  consumes one entry per pair of its pair list, in pair order;
+- the scripted result of each membership lookup, consumed in
+  instruction order: a statement of membership, a statement of no
+  membership, or an unavailable source; a group-threshold check
+  consumes one entry per pair of its pair list, in pair order;
+- the scripted member keys, each entry one member with one key name
+  and its public keys; a key lookup with no entry for its member and
+  name finds no keys;
+- the scripted result of each possession check, consumed in
+  instruction order: a verifying proof, a proof that does not verify,
+  or a provider error;
 - the scripted byte-string output of each generation instruction,
   consumed in instruction order;
 - the expected outcome: a pass with a count, no pass, an error kind,
@@ -316,8 +505,11 @@ The harness of one interpreter follows these steps:
 3. Build the transcript. A vector with a decode rejection must reject
    here, with the expected `kind()` string.
 4. Run the transcript with a provider that returns the scripted check
-   results and the scripted generation outputs in order. A scripted
-   provider error makes the provider call fail.
+   results, the scripted membership results, and the scripted
+   generation outputs in order, and that answers each key lookup
+   through the scripted key table and each possession check through
+   the scripted possession results. A scripted provider error and an
+   unavailable membership source make the provider call fail.
 5. Compare the outcome with the expected outcome.
 
 The permitted reference names of the vectors are:
@@ -346,8 +538,51 @@ The vectors of `vectors()` cover these cases, one vector per name:
 - `provider-error`
 - `prover-signs-challenge`
 - `bound-reference-pushes`
+- `check-eq-verify-passes`
+- `check-eq-verify-fails`
+- `check-ne-verify-passes`
+- `check-ne-verify-fails`
+- `check-range-verify-passes-at-low`
+- `check-range-verify-passes-at-high`
+- `check-range-verify-fails-below-low`
+- `check-range-verify-fails-above-high`
+- `check-range-verify-noncanonical-value`
+- `check-prefix-verify-passes-equal-lists`
+- `check-prefix-verify-passes-longer-list`
+- `check-prefix-verify-passes-empty-prefix`
+- `check-prefix-verify-fails-shorter-list`
+- `check-prefix-verify-fails-differing-item`
+- `check-prefix-verify-noncanonical-operand`
+- `check-in-set-verify-passes`
+- `check-in-set-verify-fails`
+- `check-in-set-verify-unordered-set`
+- `check-in-set-verify-duplicate-item`
+- `check-member-verify-passes`
+- `check-member-verify-fails`
+- `membership-source-unavailable`
+- `check-threshold-plain-passes`
+- `check-threshold-plain-under-minimum`
+- `check-threshold-plain-duplicate-keys`
+- `check-threshold-plain-provider-error`
+- `check-threshold-verify-passes`
+- `check-threshold-verify-fails`
+- `check-group-threshold-verify-passes`
+- `check-group-threshold-verify-fails-minimum-unmet`
+- `check-group-threshold-verify-fails-nonmember`
+- `check-group-threshold-verify-fails-member-without-key`
+- `check-group-threshold-verify-fails-signature`
+- `check-group-threshold-verify-unordered-pairs`
+- `check-group-threshold-verify-duplicate-member`
+- `check-group-threshold-verify-too-many-pairs`
+- `check-group-threshold-verify-zero-minimum`
+- `prove-possession-without-challenge`
+- `prover-proves-possession`
+- `check-possession-verify-passes`
+- `check-possession-verify-fails`
+- `check-possession-verify-undecodable-sigil`
 
 Two vectors of the table are extra beyond the minimum case list:
 `prover-signs-challenge` proves the proof-bytes outcome of a successful
 prover run, and `bound-reference-pushes` proves a `push` of a bound
-reference.
+reference. Several vectors of the tags 20 to 30 pin a boundary of their
+rule on more than the one case, so each name names its subcase.

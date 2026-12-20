@@ -4,7 +4,7 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
-description = "Multiproof transcript command data"
+description = "Multiproof transcript instruction data"
 repository = "https://github.com/cryptidtech/multi-transcript.git"
 readme = "../README.md"
 license = "Apache-2.0"
@@ -13,7 +13,7 @@ categories = ["cryptography", "encoding"]
 
 [features]
 # The conformance vectors of the run semantics: pure data that every
-# interpreter of the stack command set proves with the same vectors.
+# interpreter of the stack instruction set proves with the same vectors.
 conformance = []
 default = []
 # Serde forms for the transcript: a human-readable serializer gets a struct

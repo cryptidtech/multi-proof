@@ -19,7 +19,7 @@ use multi_trait::EncodeInto;
 ///
 /// ```
 /// use multi_proof::{Builder, PublicValue, Role};
-/// use multi_transcript::{Command, ValueIndex};
+/// use multi_transcript::{Instruction, ValueIndex};
 ///
 /// let multiproof = Builder::new(1u8, 0u8)
 ///     .role(Role::Prover)
@@ -29,11 +29,11 @@ use multi_trait::EncodeInto;
 ///         PublicValue::Bytes(b"handle".to_vec()),
 ///     ])
 ///     .transcript(vec![
-///         Command::Push(ValueIndex::new(0)),
-///         Command::Push(ValueIndex::new(1)),
-///         Command::Squeeze,
-///         Command::Push(ValueIndex::new(2)),
-///         Command::Sign,
+///         Instruction::Push(ValueIndex::new(0)),
+///         Instruction::Push(ValueIndex::new(1)),
+///         Instruction::Squeeze,
+///         Instruction::Push(ValueIndex::new(2)),
+///         Instruction::Sign,
 ///     ])
 ///     .try_build()
 ///     .unwrap();
@@ -45,7 +45,7 @@ pub struct Builder<P, F> {
     purpose: P,
     family: F,
     public_values: Vec<PublicValue>,
-    commands: Vec<multi_transcript::Command>,
+    instructions: Vec<multi_transcript::Instruction>,
 }
 
 impl<P, F> Builder<P, F>
@@ -64,7 +64,7 @@ where
             purpose,
             family,
             public_values: Vec::new(),
-            commands: Vec::new(),
+            instructions: Vec::new(),
         }
     }
 
@@ -82,11 +82,11 @@ where
         self
     }
 
-    /// Set the commands of the transcript; the role rules and the static
-    /// stack-shape check run at build time.
+    /// Set the instructions of the transcript; the role rules and the
+    /// static stack-shape check run at build time.
     #[must_use]
-    pub fn transcript(mut self, commands: Vec<multi_transcript::Command>) -> Self {
-        self.commands = commands;
+    pub fn transcript(mut self, instructions: Vec<multi_transcript::Instruction>) -> Self {
+        self.instructions = instructions;
         self
     }
 
@@ -123,8 +123,8 @@ where
                 _ => {}
             }
         }
-        let transcript = multi_transcript::Transcript::new(self.role.into(), self.commands)?;
-        crate::multiproof::check_push_indexes(transcript.commands(), self.public_values.len())?;
+        let transcript = multi_transcript::Transcript::new(self.role.into(), self.instructions)?;
+        crate::multiproof::check_push_indexes(transcript.instructions(), self.public_values.len())?;
         Ok(Multiproof::from_parts(
             self.role,
             self.purpose,

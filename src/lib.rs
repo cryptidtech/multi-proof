@@ -14,7 +14,7 @@
 //! producer stores the proof data where its verifier can reach it. A
 //! [`Role::Verifier`] container checks proof data: its transcript pushes
 //! the proof data and the public keys through references, and then it
-//! runs the check commands. A prover and its verifier repeat the same
+//! runs the check instructions. A prover and its verifier repeat the same
 //! absorb and squeeze steps, so both derive the same challenge; the
 //! prover signs the challenge, and the verifier checks the signature over
 //! the challenge that it derives itself.
@@ -40,23 +40,23 @@
 //!
 //! One container carries at most 256 public values, one public value
 //! carries at most 1 MiB, one reference at most 256 octets. The
-//! transcript caps — 256 commands, a stack depth of 256, a squeeze length
+//! transcript caps — 256 instructions, a stack depth of 256, a squeeze length
 //! of 1024 — are those of the multi-transcript crate. The decoder also
 //! caps the total decoded size of a container at
 //! [`MAX_DECODED_SIZE`].
 //!
 //! ## The evaluation model
 //!
-//! The [`Context`] trait resolves references and runs the commands of one
+//! The [`Context`] trait resolves references and runs the instructions of one
 //! transcript. The [`CryptoProvider`] supplies the hash, sign,
 //! encapsulate, and check operations, and the [`Verdict`] trait carries
-//! the pass or fail property of one check result. The stack commands work
+//! the pass or fail property of one check result. The stack instructions work
 //! on [`Stack`], a bounded value stack that rejects an underflow and a
 //! push above the depth cap.
 //!
 //! ```
 //! use multi_proof::{Builder, Multiproof, PublicValue, Role};
-//! use multi_transcript::{Command, ValueIndex};
+//! use multi_transcript::{Instruction, ValueIndex};
 //!
 //! let multiproof = Builder::new(0u8, 0u8)
 //!     .role(Role::Prover)
@@ -66,11 +66,11 @@
 //!         PublicValue::Bytes(b"handle".to_vec()),
 //!     ])
 //!     .transcript(vec![
-//!         Command::Push(ValueIndex::new(0)),
-//!         Command::Push(ValueIndex::new(1)),
-//!         Command::Squeeze,
-//!         Command::Push(ValueIndex::new(2)),
-//!         Command::Sign,
+//!         Instruction::Push(ValueIndex::new(0)),
+//!         Instruction::Push(ValueIndex::new(1)),
+//!         Instruction::Squeeze,
+//!         Instruction::Push(ValueIndex::new(2)),
+//!         Instruction::Sign,
 //!     ])
 //!     .try_build()
 //!     .unwrap();

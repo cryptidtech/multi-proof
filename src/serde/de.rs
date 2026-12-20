@@ -88,11 +88,11 @@ where
     if !rest.is_empty() {
         return Err(Error::custom("trailing octets follow the transcript"));
     }
-    let commands = transcript.commands().to_vec();
+    let instructions = transcript.instructions().to_vec();
     Builder::new(purpose, family)
         .role(role)
         .public_values(public_values)
-        .transcript(commands)
+        .transcript(instructions)
         .try_build()
         .map_err(|e| Error::custom(e.to_string()))
 }

@@ -13,32 +13,32 @@ mod ser;
 
 #[cfg(test)]
 mod tests {
-    use crate::{Command, Transcript, TranscriptRole, ValueIndex};
+    use crate::{Instruction, Transcript, TranscriptRole, ValueIndex};
     use serde::{Deserialize, Serialize};
 
     /// one detached-signature prover transcript under round-trip
     fn sample() -> Transcript {
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::Absorb,
-            Command::Push(ValueIndex::new(2)),
-            Command::Push(ValueIndex::new(3)),
-            Command::Squeeze,
-            Command::Push(ValueIndex::new(4)),
-            Command::Sign,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Absorb,
+            Instruction::Push(ValueIndex::new(2)),
+            Instruction::Push(ValueIndex::new(3)),
+            Instruction::Squeeze,
+            Instruction::Push(ValueIndex::new(4)),
+            Instruction::Sign,
         ];
-        Transcript::new(TranscriptRole::Prover, commands).unwrap()
+        Transcript::new(TranscriptRole::Prover, instructions).unwrap()
     }
 
     /// one verifier transcript under round-trip
     fn verifier() -> Transcript {
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::CheckPreimage,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::CheckPreimage,
         ];
-        Transcript::new(TranscriptRole::Verifier, commands).unwrap()
+        Transcript::new(TranscriptRole::Verifier, instructions).unwrap()
     }
 
     /// the readable struct carries the role name and the multibase wire

@@ -2,24 +2,23 @@
 
 //! The two transcript roles: verifier and prover.
 //!
-//! The role comes from the enclosing Multiproof and names the command set
-//! the transcript carries: a prover pushes operands and runs the
-//! generation commands, and a verifier pushes proof data through
-//! references and runs the check commands. A command outside the command
-//! set of the role rejects at decode.
+//! The role comes from the enclosing Multiproof and names the instruction
+//! set the transcript carries: a prover pushes operands and runs the
+//! generation instructions, and a verifier pushes proof data through
+//! references and runs the check instructions. An instruction outside the
+//! instruction set of the role rejects at decode.
 
-use crate::command::Command;
 use crate::error::Error;
+use crate::instruction::Instruction;
 
 /// The role of a transcript: the side of the proof the Multiproof runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TranscriptRole {
     /// the checking side: its transcript pushes the proof data and the
-    /// public keys through references and runs the check commands
+    /// public keys through references and runs the check instructions
     Verifier,
     /// the generating side: its transcript runs at least one generation
-    /// command and ends with exactly one value on the stack, the proof
-    /// data
+    /// instruction and ends with its proof data on the stack
     Prover,
 }
 
@@ -46,12 +45,15 @@ impl TranscriptRole {
         }
     }
 
-    /// Whether the role allows the command.
+    /// Whether the role allows the instruction.
     #[must_use]
-    pub const fn allows(self, command: Command) -> bool {
+    pub const fn allows(self, instruction: Instruction) -> bool {
         match self {
-            Self::Verifier => !matches!(command, Command::Sign | Command::Encapsulate),
-            Self::Prover => !command.is_check(),
+            Self::Verifier => !matches!(
+                instruction,
+                Instruction::Sign | Instruction::Encapsulate | Instruction::ProvePossession
+            ),
+            Self::Prover => !instruction.is_check(),
         }
     }
 }
@@ -88,8 +90,8 @@ impl TryFrom<u64> for TranscriptRole {
 #[cfg(test)]
 mod tests {
     use super::TranscriptRole;
-    use crate::command::{Command, ValueIndex};
     use crate::error::Error;
+    use crate::instruction::{Instruction, ValueIndex};
 
     #[test]
     fn test_role_ids() {
@@ -119,34 +121,57 @@ mod tests {
     }
 
     #[test]
-    fn test_role_command_sets() {
+    fn test_role_instruction_sets() {
         let checks = [
-            Command::CheckDecapsulate,
-            Command::CheckDetachedSignatureVerify,
-            Command::CheckMpcith,
+            Instruction::CheckDecapsulate,
+            Instruction::CheckDetachedSignatureVerify,
+            Instruction::CheckMpcith,
+            Instruction::CheckEqVerify,
+            Instruction::CheckNeVerify,
+            Instruction::CheckRangeVerify,
+            Instruction::CheckPrefixVerify,
+            Instruction::CheckInSetVerify,
+            Instruction::CheckMemberVerify,
+            Instruction::CheckGroupThresholdVerify,
+            Instruction::CheckPossessionVerify,
         ];
-        let generation = [Command::Sign, Command::Encapsulate];
+        let generation = [
+            Instruction::Sign,
+            Instruction::Encapsulate,
+            Instruction::ProvePossession,
+        ];
         let common = [
-            Command::Push(ValueIndex::new(0)),
-            Command::Pop,
-            Command::Dup,
-            Command::Over,
-            Command::Swap,
-            Command::Absorb,
-            Command::Squeeze,
-            Command::Hash,
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Pop,
+            Instruction::Dup,
+            Instruction::Over,
+            Instruction::Swap,
+            Instruction::Absorb,
+            Instruction::Squeeze,
+            Instruction::Hash,
         ];
-        for command in checks {
-            assert!(TranscriptRole::Verifier.allows(command));
-            assert!(!TranscriptRole::Prover.allows(command));
+        let (minimum, signers) = crate::instruction::ThresholdMinimum::pair(1, 2).unwrap();
+        for instruction in checks {
+            assert!(
+                !TranscriptRole::Prover.allows(instruction),
+                "prover rejects check tag {tag}",
+                tag = instruction.tag()
+            );
+            let instruction = if instruction.is_verify_form() {
+                instruction
+            } else {
+                Instruction::CheckThreshold(minimum, signers)
+            };
+            assert!(TranscriptRole::Verifier.allows(instruction));
+            assert!(!TranscriptRole::Prover.allows(instruction));
         }
-        for command in generation {
-            assert!(!TranscriptRole::Verifier.allows(command));
-            assert!(TranscriptRole::Prover.allows(command));
+        for instruction in generation {
+            assert!(!TranscriptRole::Verifier.allows(instruction));
+            assert!(TranscriptRole::Prover.allows(instruction));
         }
-        for command in common {
-            assert!(TranscriptRole::Verifier.allows(command));
-            assert!(TranscriptRole::Prover.allows(command));
+        for instruction in common {
+            assert!(TranscriptRole::Verifier.allows(instruction));
+            assert!(TranscriptRole::Prover.allows(instruction));
         }
     }
 }

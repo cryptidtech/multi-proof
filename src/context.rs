@@ -3,7 +3,7 @@
 //! The abstract evaluator of one Multiproof.
 //!
 //! [`Context` resolves the references of one
-//! run and runs the commands of the transcript of the container in
+//! run and runs the instructions of the transcript of the container in
 //! order. `M` is the concrete `Multiproof` type and `C` is the
 //! `CryptoProvider` type, and the trait does not bound them.
 //!
@@ -11,14 +11,14 @@
 //! reference name to its value, or reports that the name does not
 //! resolve. [`Context::evaluate`
 //! returns `Ok`
-//! when no command fails with an error and no stack violation occurs. A
+//! when no instruction fails with an error and no stack violation occurs. A
 //! stack violation is a pop on an empty stack, the
 //! [`StackError::Underflow` error,
 //! or a push above the depth cap of
 //! [`MAX_STACK_DEPTH`](multi_transcript::MAX_STACK_DEPTH), the
 //! [`StackError::Overflow` error.
 //!
-//! A `Context` implementation stops with an error on a command that it
+//! A `Context` implementation stops with an error on an instruction that it
 //! does not know.
 //!
 //! The `Context` decides the effect of a check result on the run. The
@@ -70,7 +70,7 @@
 //! ```
 
 /// The abstract evaluator of one run: the reference resolver and the
-/// command runner of one transcript.
+/// instruction runner of one transcript.
 ///
 /// `M` is the concrete [`Multiproof`](crate::Multiproof) type and `C` is
 /// the [`CryptoProvider` type, and the
@@ -82,7 +82,7 @@ pub trait Context<M, C> {
     type Value;
     /// The output of one run of the transcript.
     type Output;
-    /// The error of a rejected command in the run.
+    /// The error of a rejected instruction in the run.
     type Error;
 
     /// Map a reference name to its value.
@@ -90,12 +90,12 @@ pub trait Context<M, C> {
     /// `None` reports that the name does not resolve.
     fn resolve(&self, name: &Self::Name) -> Option<Self::Value>;
 
-    /// Run the commands of the transcript of the container in order.
+    /// Run the instructions of the transcript of the container in order.
     ///
     /// # Errors
     ///
-    /// Returns an error of the implementor for the first command that
-    /// fails, for the first failed verify form, for an unknown command,
+    /// Returns an error of the implementor for the first instruction that
+    /// fails, for the first failed verify form, for an unknown instruction,
     /// or for a stack violation.
     fn evaluate(&mut self) -> Result<Self::Output, Self::Error>;
 }

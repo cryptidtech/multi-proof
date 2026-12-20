@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The transcript: the ordered command list of a Multiproof, its caps, and
-//! its static stack-shape check.
+//! The transcript: the ordered instruction list of a Multiproof, its caps,
+//! and its static stack-shape check.
 //!
-//! A transcript carries one role and one command list. The decoder applies
-//! the role rules and the static stack-shape check, so a transcript that
-//! underflows, exceeds a cap, carries a command outside its role set, or,
-//! for a prover, does not end with exactly one proof data value cannot
-//! exist. The shape is static: a plain check pushes one value whether it
-//! passes or fails, and a pass stops the run, so the depth after each
-//! command is known at decode time.
+//! A transcript carries one role and one instruction list of one
+//! [`InstructionSet`]. The constructor and the decoder convert each
+//! instruction of the full table through the set, apply the role rules and
+//! the static stack-shape check, and reject a transcript that underflows,
+//! exceeds a cap, carries an instruction outside its role set or its
+//! instruction set, or, for a prover, does not end with its proof data
+//! inside the proof-value limit. The shape is static: a plain check pushes
+//! one value whether it passes or fails, and a pass stops the run, so the
+//! depth after each instruction is known at decode time.
 
-use crate::command::{Command, ValueIndex};
 use crate::error::Error;
+use crate::instruction::{Instruction, InstructionSet, ThresholdMinimum, ValueIndex};
 use crate::role::TranscriptRole;
 use crate::wire;
 use multi_trait::EncodeInto;
 
-/// The maximum number of commands one transcript carries.
-pub const MAX_COMMANDS: usize = 256;
+/// The maximum number of instructions one transcript carries.
+pub const MAX_INSTRUCTIONS: usize = 256;
 
 /// The maximum depth of the run stack.
 pub const MAX_STACK_DEPTH: usize = 256;
@@ -26,10 +28,11 @@ pub const MAX_STACK_DEPTH: usize = 256;
 /// The maximum out-length of one challenge squeeze.
 pub const MAX_SQUEEZE_LEN: usize = 1024;
 
-/// The maximum length of a value a command pushes or pops: one mebibyte.
+/// The maximum length of a value an instruction pushes or pops: one
+/// mebibyte.
 ///
 /// The cap is a run-time property of the stack values. The structural
-/// transcript caps are [`MAX_COMMANDS`] and [`MAX_STACK_DEPTH`].
+/// transcript caps are [`MAX_INSTRUCTIONS`] and [`MAX_STACK_DEPTH`].
 pub const MAX_VALUE_LEN: usize = 1_048_576;
 
 /// Value cap check for the values a run pushes, pops, or consumes.
@@ -47,23 +50,62 @@ pub fn check_value_len(len: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// The ordered command list of one Multiproof under one role.
+/// The ordered instruction list of one Multiproof under one role, for one
+/// instruction set.
+///
+/// The default set is the full table [`Instruction`]. A set of a smaller
+/// engine selects its instructions through [`InstructionSet`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Transcript {
+pub struct Transcript<S: InstructionSet = Instruction> {
     role: TranscriptRole,
-    commands: Vec<Command>,
+    instructions: Vec<S>,
 }
 
-impl Transcript {
+impl<S: InstructionSet> Transcript<S> {
     /// Build a transcript and apply the role rules and the stack-shape
-    /// check.
+    /// check, with the default proof-value limit of one.
+    ///
+    /// Each instruction of the full table converts through
+    /// [`InstructionSet::from_instruction`], so an instruction outside the
+    /// set rejects with [`Error::InstructionNotInSet`].
     ///
     /// # Errors
     ///
-    /// Returns every rejection of [`Transcript::validate`].
-    pub fn new(role: TranscriptRole, commands: Vec<Command>) -> Result<Self, Error> {
-        Self::validate(role, &commands)?;
-        Ok(Self { role, commands })
+    /// Returns every rejection of [`Transcript::validate`] and
+    /// [`Error::InstructionNotInSet`].
+    pub fn new(role: TranscriptRole, instructions: Vec<Instruction>) -> Result<Self, Error> {
+        Self::with_proof_values(role, instructions, 1)
+    }
+
+    /// Build a transcript with the maximum final depth of a prover run.
+    ///
+    /// The prover validation accepts a final stack depth inside
+    /// `1..=max_proof_values`. The engine of the run selects the maximum
+    /// through its engine type; [`Transcript::new`]
+    /// uses the limit of one.
+    ///
+    /// # Errors
+    ///
+    /// Returns every rejection of [`Transcript::validate`] and
+    /// [`Error::InstructionNotInSet`].
+    pub fn with_proof_values(
+        role: TranscriptRole,
+        instructions: Vec<Instruction>,
+        max_proof_values: usize,
+    ) -> Result<Self, Error> {
+        Self::validate(role, &instructions, max_proof_values)?;
+        let owned: Vec<S> = instructions
+            .iter()
+            .map(|instruction| {
+                S::from_instruction(*instruction).ok_or(Error::InstructionNotInSet {
+                    tag: instruction.tag(),
+                })
+            })
+            .collect::<Result<Vec<S>, Error>>()?;
+        Ok(Self {
+            role,
+            instructions: owned,
+        })
     }
 
     /// The role of the transcript.
@@ -72,22 +114,30 @@ impl Transcript {
         self.role
     }
 
-    /// The commands of the transcript, in run order.
+    /// The instructions of the transcript, in run order, each one of the
+    /// transcript's instruction set.
     #[must_use]
-    pub fn commands(&self) -> &[Command] {
-        &self.commands
+    pub fn instructions(&self) -> &[S] {
+        &self.instructions
     }
 
-    /// Encode the transcript wire: the command count and one tagged
-    /// command, plus the `push` immediate, per command.
+    /// Encode the transcript wire: the instruction count and one tagged
+    /// instruction, plus the immediate operands, per instruction.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + self.commands.len() * 4);
-        out.extend((self.commands.len() as u64).encode_into());
-        for command in &self.commands {
-            out.extend(command.tag().encode_into());
-            if let Command::Push(index) = *command {
+        let mut out = Vec::with_capacity(8 + self.instructions.len() * 4);
+        out.extend((self.instructions.len() as u64).encode_into());
+        for stored in &self.instructions {
+            let instruction = stored.to_instruction();
+            out.extend(instruction.tag().encode_into());
+            if let Instruction::Push(index) = instruction {
                 out.extend(index.get().encode_into());
+            }
+            if let Instruction::CheckThreshold(minimum, signers)
+            | Instruction::CheckThresholdVerify(minimum, signers) = instruction
+            {
+                out.extend(u64::from(minimum.get()).encode_into());
+                out.extend(u64::from(signers.get()).encode_into());
             }
         }
         out
@@ -95,86 +145,114 @@ impl Transcript {
 
     /// Decode the transcript wire under one role. Returns the transcript
     /// and the slice after it, so the enclosing Multiproof decoder checks
-    /// its own trailing-octet rule.
+    /// its own trailing-octet rule. The proof-value limit is one.
+    ///
+    /// Each instruction decodes from the full table and converts through
+    /// [`InstructionSet::from_instruction`], so an instruction outside the
+    /// set rejects with [`Error::InstructionNotInSet`].
     ///
     /// # Errors
     ///
-    /// Returns every rejection of the transcript wire and of
-    /// [`Transcript::validate`].
+    /// Returns every rejection of the transcript wire, of
+    /// [`Transcript::validate`], and of [`Error::InstructionNotInSet`].
     pub fn decode(bytes: &[u8], role: TranscriptRole) -> Result<(Self, &[u8]), Error> {
         let (count, mut rest) = wire::decode_varusize(bytes)?;
-        if count > MAX_COMMANDS {
-            return Err(Error::TooManyCommands {
+        if count > MAX_INSTRUCTIONS {
+            return Err(Error::TooManyInstructions {
                 count,
-                max: MAX_COMMANDS,
+                max: MAX_INSTRUCTIONS,
             });
         }
-        let mut commands = Vec::with_capacity(count);
+        let mut instructions = Vec::with_capacity(count);
         for _ in 0..count {
             let (tag, after) = wire::decode_varu64(rest)?;
-            let (command, after) = match tag {
+            let (instruction, after) = match tag {
                 0 => {
                     let (index, after) = wire::decode_varu64(after)?;
                     let index =
                         u32::try_from(index).map_err(|_| Error::ValueIndexTooLarge { index })?;
-                    (Command::Push(ValueIndex::new(index)), after)
+                    (Instruction::Push(ValueIndex::new(index)), after)
                 }
-                1 => (Command::Pop, after),
-                2 => (Command::Dup, after),
-                3 => (Command::Over, after),
-                4 => (Command::Swap, after),
-                5 => (Command::Absorb, after),
-                6 => (Command::Squeeze, after),
-                7 => (Command::Hash, after),
-                8 => (Command::Sign, after),
-                9 => (Command::Encapsulate, after),
-                10 => (Command::CheckDecapsulate, after),
-                11 => (Command::CheckDecapsulateVerify, after),
-                12 => (Command::CheckCombinedSignature, after),
-                13 => (Command::CheckCombinedSignatureVerify, after),
-                14 => (Command::CheckDetachedSignature, after),
-                15 => (Command::CheckDetachedSignatureVerify, after),
-                16 => (Command::CheckPreimage, after),
-                17 => (Command::CheckPreimageVerify, after),
-                18 => (Command::CheckMpcith, after),
-                19 => (Command::CheckMpcithVerify, after),
-                _ => return Err(Error::UnknownCommand(tag)),
+                1 => (Instruction::Pop, after),
+                2 => (Instruction::Dup, after),
+                3 => (Instruction::Over, after),
+                4 => (Instruction::Swap, after),
+                5 => (Instruction::Absorb, after),
+                6 => (Instruction::Squeeze, after),
+                7 => (Instruction::Hash, after),
+                8 => (Instruction::Sign, after),
+                9 => (Instruction::Encapsulate, after),
+                10 => (Instruction::CheckDecapsulate, after),
+                11 => (Instruction::CheckDecapsulateVerify, after),
+                12 => (Instruction::CheckCombinedSignature, after),
+                13 => (Instruction::CheckCombinedSignatureVerify, after),
+                14 => (Instruction::CheckDetachedSignature, after),
+                15 => (Instruction::CheckDetachedSignatureVerify, after),
+                16 => (Instruction::CheckPreimage, after),
+                17 => (Instruction::CheckPreimageVerify, after),
+                18 => (Instruction::CheckMpcith, after),
+                19 => (Instruction::CheckMpcithVerify, after),
+                20 => (Instruction::CheckEqVerify, after),
+                21 => (Instruction::CheckNeVerify, after),
+                22 => (Instruction::CheckRangeVerify, after),
+                23 => (Instruction::CheckPrefixVerify, after),
+                24 => (Instruction::CheckInSetVerify, after),
+                25 => (Instruction::CheckMemberVerify, after),
+                26 | 27 => {
+                    let (minimum, after) = wire::decode_varu64(after)?;
+                    let (signers, after) = wire::decode_varu64(after)?;
+                    let (minimum, signers) = ThresholdMinimum::pair(minimum, signers)?;
+                    let instruction = if tag == 26 {
+                        Instruction::CheckThreshold(minimum, signers)
+                    } else {
+                        Instruction::CheckThresholdVerify(minimum, signers)
+                    };
+                    (instruction, after)
+                }
+                28 => (Instruction::CheckGroupThresholdVerify, after),
+                29 => (Instruction::ProvePossession, after),
+                30 => (Instruction::CheckPossessionVerify, after),
+                _ => return Err(Error::UnknownInstruction(tag)),
             };
-            commands.push(command);
+            instructions.push(instruction);
             rest = after;
         }
-        let transcript = Self::new(role, commands)?;
+        let transcript = Self::with_proof_values(role, instructions, 1)?;
         Ok((transcript, rest))
     }
 
     /// Apply the role rules and the static stack-shape check to one
-    /// command list.
+    /// instruction list of the full table.
     ///
-    /// The role rules: every command is inside the command set of the
-    /// role, a prover carries at least one generation command, and a
-    /// verifier carries at least one check command. The stack-shape check
-    /// rejects an underflow, rejects a depth above the stack cap, and
-    /// rejects a prover that does not end with exactly one value on the
-    /// stack.
+    /// The role rules: every instruction is inside the instruction set of
+    /// the role, a prover carries at least one generation instruction, and
+    /// a verifier carries at least one check instruction. The stack-shape
+    /// check rejects an underflow, rejects a depth above the stack cap,
+    /// and rejects a prover whose final stack depth is outside
+    /// `1..=max_proof_values`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::RoleMismatch`, `ProverWithoutGeneration`,
     /// `VerifierWithoutCheck`, `StackUnderflow`, `StackDepthCap`, or
     /// `ProverEndDepth`] for the first violated rule.
-    pub fn validate(role: TranscriptRole, commands: &[Command]) -> Result<(), Error> {
+    pub fn validate(
+        role: TranscriptRole,
+        instructions: &[Instruction],
+        max_proof_values: usize,
+    ) -> Result<(), Error> {
         let mut depth: usize = 0;
-        for command in commands {
-            if !role.allows(*command) {
+        for instruction in instructions {
+            if !role.allows(*instruction) {
                 return Err(Error::RoleMismatch {
                     role,
-                    command: command.tag(),
+                    instruction: instruction.tag(),
                 });
             }
-            let (pops, pushes) = command.effect();
+            let (pops, pushes) = instruction.effect();
             if pops > depth {
                 return Err(Error::StackUnderflow {
-                    command: command.tag(),
+                    instruction: instruction.tag(),
                 });
             }
             depth = depth - pops + pushes;
@@ -186,13 +264,18 @@ impl Transcript {
             }
         }
         match role {
-            TranscriptRole::Prover if !commands.iter().any(|c| c.is_generation()) => {
+            TranscriptRole::Prover if !instructions.iter().any(|c| c.is_generation()) => {
                 Err(Error::ProverWithoutGeneration)
             }
-            TranscriptRole::Verifier if !commands.iter().any(|c| c.is_check()) => {
+            TranscriptRole::Verifier if !instructions.iter().any(|c| c.is_check()) => {
                 Err(Error::VerifierWithoutCheck)
             }
-            TranscriptRole::Prover if depth != 1 => Err(Error::ProverEndDepth { depth }),
+            TranscriptRole::Prover if depth == 0 || depth > max_proof_values => {
+                Err(Error::ProverEndDepth {
+                    depth,
+                    max: max_proof_values,
+                })
+            }
             _ => Ok(()),
         }
     }
@@ -200,14 +283,35 @@ impl Transcript {
 
 #[cfg(test)]
 mod tests {
-    use super::{Transcript, TranscriptRole};
-    use crate::command::{Command, ValueIndex};
-    use crate::error::Error;
+    use super::{Error, Transcript, TranscriptRole};
+    use crate::instruction::{Instruction, InstructionSet, ThresholdMinimum, ValueIndex};
     use multi_trait::EncodeInto;
 
-    fn push(commands: &mut Vec<Command>, indexes: &[u64]) {
+    fn push(instructions: &mut Vec<Instruction>, indexes: &[u64]) {
         for i in indexes.iter() {
-            commands.push(Command::Push(ValueIndex::new(u32::try_from(*i).unwrap())));
+            instructions.push(Instruction::Push(ValueIndex::new(
+                u32::try_from(*i).unwrap(),
+            )));
+        }
+    }
+
+    /// a test instruction set of three instructions, for the set
+    /// conversions of the constructor and the decoder
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PlainSet(Instruction);
+
+    impl InstructionSet for PlainSet {
+        fn from_instruction(instruction: Instruction) -> Option<Self> {
+            match instruction {
+                Instruction::Push(_) | Instruction::Pop | Instruction::CheckPreimage => {
+                    Some(Self(instruction))
+                }
+                _ => None,
+            }
+        }
+
+        fn to_instruction(self) -> Instruction {
+            self.0
         }
     }
 
@@ -218,14 +322,15 @@ mod tests {
         // push(0) push(1) absorb, push(2) push(3) squeeze, push(4) sign
         let mut prover = Vec::new();
         push(&mut prover, &[0, 1]);
-        prover.push(Command::Absorb);
+        prover.push(Instruction::Absorb);
         push(&mut prover, &[2, 3]);
-        prover.push(Command::Squeeze);
+        prover.push(Instruction::Squeeze);
         push(&mut prover, &[4]);
-        prover.push(Command::Sign);
-        let prover = Transcript::new(TranscriptRole::Prover, prover).unwrap();
+        prover.push(Instruction::Sign);
+        let prover = Transcript::<Instruction>::new(TranscriptRole::Prover, prover).unwrap();
         let bytes = prover.encode();
-        let (decoded, rest) = Transcript::decode(&bytes, TranscriptRole::Prover).unwrap();
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode(&bytes, TranscriptRole::Prover).unwrap();
         assert_eq!(decoded, prover);
         assert_eq!(rest.len(), 0);
 
@@ -234,79 +339,203 @@ mod tests {
         let mut verifier = Vec::new();
         push(&mut verifier, &[0]);
         push(&mut verifier, &[1, 2]);
-        verifier.push(Command::Absorb);
+        verifier.push(Instruction::Absorb);
         push(&mut verifier, &[3, 4]);
-        verifier.push(Command::Squeeze);
+        verifier.push(Instruction::Squeeze);
         push(&mut verifier, &[5]);
-        verifier.push(Command::CheckDetachedSignature);
-        let verifier = Transcript::new(TranscriptRole::Verifier, verifier).unwrap();
+        verifier.push(Instruction::CheckDetachedSignature);
+        let verifier = Transcript::<Instruction>::new(TranscriptRole::Verifier, verifier).unwrap();
         let bytes = verifier.encode();
-        let (decoded, rest) = Transcript::decode(&bytes, TranscriptRole::Verifier).unwrap();
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap();
         assert_eq!(decoded, verifier);
         assert_eq!(rest.len(), 0);
     }
 
-    /// an unknown tag rejects at decode
+    /// an unknown tag rejects at decode: the tags 31 and up are outside
+    /// the defined tag set
     #[test]
     fn test_unknown_tag() {
         let mut bytes = 1u64.encode_into();
-        bytes.extend(20u64.encode_into());
-        let err = Transcript::decode(&bytes, TranscriptRole::Prover).unwrap_err();
-        assert!(matches!(err, Error::UnknownCommand(20)));
-        assert_eq!(err.kind(), "UnknownCommand");
+        bytes.extend(31u64.encode_into());
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Prover).unwrap_err();
+        assert!(matches!(err, Error::UnknownInstruction(31)));
+        assert_eq!(err.kind(), "UnknownInstruction");
     }
 
     /// a non-minimal varuint rejects at decode
     #[test]
     fn test_non_minimal_varuint() {
-        // an overlong two-octet encoding of zero inside one command
+        // an overlong two-octet encoding of zero inside one instruction
         let bytes = [1u8, 0x80, 0x00];
-        let err = Transcript::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
         assert!(matches!(err, Error::NonCanonicalVarint));
     }
 
-    /// a command outside the command set of the role rejects
+    /// a threshold operand pair outside the operand rule rejects at decode
+    #[test]
+    fn test_threshold_operands_reject() {
+        for (minimum, signers) in [
+            (0u64, 2u64), // an empty minimum
+            (3, 2),       // minimum above signers
+            (1, 33),      // signers above the cap
+        ] {
+            let mut bytes = 1u64.encode_into();
+            bytes.extend(26u64.encode_into());
+            bytes.extend(minimum.encode_into());
+            bytes.extend(signers.encode_into());
+            let err =
+                Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
+            assert!(matches!(err, Error::InvalidThreshold { .. }));
+            assert_eq!(err.kind(), "InvalidThreshold");
+        }
+    }
+
+    /// the two threshold instructions round-trip with their immediate
+    /// operand pair, and their pops bind the shape check
+    #[test]
+    fn test_threshold_round_trip_and_shape() {
+        let (minimum, signers) = ThresholdMinimum::pair(2, 3).unwrap();
+        // push the message and the three signature key pairs: 1 + 2n
+        let mut verifier = Vec::new();
+        push(&mut verifier, &[0, 1, 2, 3, 4, 5, 6]);
+        verifier.push(Instruction::CheckThreshold(minimum, signers));
+        let transcript =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, verifier).unwrap();
+        let bytes = transcript.encode();
+        // the wire is the count, then each push tag and immediate, then
+        // the threshold tag and its canonical varuint operand pair
+        assert_eq!(
+            bytes,
+            [8, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 26, 2, 3]
+        );
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap();
+        assert_eq!(decoded, transcript);
+        assert_eq!(rest.len(), 0);
+
+        // too few operands: one value short of 1 + 2n
+        let mut six = Vec::new();
+        push(&mut six, &[0, 1, 2, 3, 4, 5]);
+        six.push(Instruction::CheckThresholdVerify(minimum, signers));
+        let err = Transcript::<Instruction>::new(TranscriptRole::Verifier, six).unwrap_err();
+        assert!(matches!(err, Error::StackUnderflow { instruction: 27 }));
+    }
+
+    /// an instruction outside the instruction set rejects in the
+    /// constructor and in the decoder
+    #[test]
+    fn test_instruction_not_in_set() {
+        // dup is outside PlainSet
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Dup,
+            Instruction::CheckPreimage,
+        ];
+        let err = Transcript::<PlainSet>::new(TranscriptRole::Verifier, instructions).unwrap_err();
+        assert!(matches!(err, Error::InstructionNotInSet { tag: 2 }));
+        assert_eq!(err.kind(), "InstructionNotInSet");
+        // a wire that the full table accepts as a verifier transcript:
+        // push(0) push(1) check_preimage_verify
+        let mut bytes = 3u64.encode_into();
+        bytes.extend(0u64.encode_into());
+        bytes.extend(0u64.encode_into());
+        bytes.extend(0u64.encode_into());
+        bytes.extend(1u64.encode_into());
+        bytes.extend(17u64.encode_into());
+        let err = Transcript::<PlainSet>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
+        assert!(matches!(err, Error::InstructionNotInSet { tag: 17 }));
+        assert_eq!(err.kind(), "InstructionNotInSet");
+        // a decoder of the full table decodes the same wire
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap();
+        assert_eq!(decoded.instructions().len(), 3);
+        assert_eq!(rest.len(), 0);
+    }
+
+    /// a transcript of the full table and a transcript of a smaller set
+    /// give the same bytes for the same instructions
+    #[test]
+    fn test_set_transparent_bytes() {
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Pop,
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Push(ValueIndex::new(2)),
+            Instruction::CheckPreimage,
+        ];
+        let full =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions.clone()).unwrap();
+        let small = Transcript::<PlainSet>::new(TranscriptRole::Verifier, instructions).unwrap();
+        assert_eq!(full.encode(), small.encode());
+    }
+
+    /// a prover instruction outside the role set rejects, and so does a
+    /// verifier with a generation instruction
     #[test]
     fn test_role_mismatch() {
-        // a prover cannot carry a check command
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::CheckPreimageVerify,
+        // a prover cannot carry a check instruction
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::CheckPreimageVerify,
         ];
-        let err = Transcript::new(TranscriptRole::Prover, commands).unwrap_err();
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
         assert!(matches!(
             err,
             Error::RoleMismatch {
                 role: TranscriptRole::Prover,
-                command: 17
+                instruction: 17
             }
         ));
-        // a verifier cannot carry a generation command
-        let commands = vec![Command::Push(ValueIndex::new(0)), Command::Sign];
-        let err = Transcript::new(TranscriptRole::Verifier, commands).unwrap_err();
+        // a verifier cannot carry a generation instruction
+        let instructions = vec![Instruction::Push(ValueIndex::new(0)), Instruction::Sign];
+        let err =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap_err();
         assert!(matches!(
             err,
             Error::RoleMismatch {
                 role: TranscriptRole::Verifier,
-                command: 8
+                instruction: 8
+            }
+        ));
+        // a verifier cannot carry prove_possession
+        let instructions = vec![Instruction::ProvePossession];
+        let err =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::RoleMismatch {
+                role: TranscriptRole::Verifier,
+                instruction: 29
+            }
+        ));
+        // a prover cannot carry a verify form below tag 20
+        let instructions = vec![Instruction::CheckEqVerify];
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::RoleMismatch {
+                role: TranscriptRole::Prover,
+                instruction: 20
             }
         ));
     }
 
-    /// a prover without a generation command rejects
+    /// a prover without a generation instruction rejects
     #[test]
     fn test_prover_without_generation() {
-        let commands = vec![Command::Push(ValueIndex::new(0)), Command::Pop];
-        let err = Transcript::new(TranscriptRole::Prover, commands).unwrap_err();
+        let instructions = vec![Instruction::Push(ValueIndex::new(0)), Instruction::Pop];
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
         assert!(matches!(err, Error::ProverWithoutGeneration));
         assert_eq!(err.kind(), "ProverWithoutGeneration");
     }
 
-    /// a verifier without a check command rejects
+    /// a verifier without a check instruction rejects
     #[test]
     fn test_verifier_without_check() {
-        let commands = vec![Command::Push(ValueIndex::new(0)), Command::Dup];
-        let err = Transcript::new(TranscriptRole::Verifier, commands).unwrap_err();
+        let instructions = vec![Instruction::Push(ValueIndex::new(0)), Instruction::Dup];
+        let err =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap_err();
         assert!(matches!(err, Error::VerifierWithoutCheck));
         assert_eq!(err.kind(), "VerifierWithoutCheck");
     }
@@ -314,9 +543,9 @@ mod tests {
     /// a pop on an empty stack rejects
     #[test]
     fn test_underflow_from_empty_stack() {
-        let commands = vec![Command::Pop];
-        let err = Transcript::new(TranscriptRole::Prover, commands).unwrap_err();
-        assert!(matches!(err, Error::StackUnderflow { command: 1 }));
+        let instructions = vec![Instruction::Pop];
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
+        assert!(matches!(err, Error::StackUnderflow { instruction: 1 }));
     }
 
     /// a prover that ends with zero values rejects, and so does one that
@@ -324,34 +553,46 @@ mod tests {
     #[test]
     fn test_prover_end_depth() {
         // ends with zero values: push push sign pop
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::Sign,
-            Command::Pop,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Sign,
+            Instruction::Pop,
         ];
-        let err = Transcript::new(TranscriptRole::Prover, commands).unwrap_err();
-        assert!(matches!(err, Error::ProverEndDepth { depth: 0 }));
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
+        assert!(matches!(err, Error::ProverEndDepth { depth: 0, max: 1 }));
         // ends with two values: push push sign dup
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::Sign,
-            Command::Dup,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Sign,
+            Instruction::Dup,
         ];
-        let err = Transcript::new(TranscriptRole::Prover, commands).unwrap_err();
-        assert!(matches!(err, Error::ProverEndDepth { depth: 2 }));
+        let err = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap_err();
+        assert!(matches!(err, Error::ProverEndDepth { depth: 2, max: 1 }));
+        // the same two-value prover under the limit of two is a
+        // transcript
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Sign,
+            Instruction::Dup,
+        ];
+        let transcript =
+            Transcript::<Instruction>::with_proof_values(TranscriptRole::Prover, instructions, 2)
+                .unwrap();
+        assert_eq!(transcript.instructions().len(), 4);
     }
 
-    /// a command count over the cap rejects at decode
+    /// an instruction count over the cap rejects at decode
     #[test]
-    fn test_too_many_commands() {
+    fn test_too_many_instructions() {
         let mut bytes = 257u64.encode_into();
         for _ in 0..257 {
             bytes.extend(1u64.encode_into());
         }
-        let err = Transcript::decode(&bytes, TranscriptRole::Prover).unwrap_err();
-        assert!(matches!(err, Error::TooManyCommands { max: 256, .. }));
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Prover).unwrap_err();
+        assert!(matches!(err, Error::TooManyInstructions { max: 256, .. }));
     }
 
     /// a `push` index that does not fit the index type rejects
@@ -360,7 +601,7 @@ mod tests {
         let mut bytes = 1u64.encode_into();
         bytes.extend(0u64.encode_into());
         bytes.extend((u64::from(u32::MAX) + 1).encode_into());
-        let err = Transcript::decode(&bytes, TranscriptRole::Prover).unwrap_err();
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Prover).unwrap_err();
         assert!(matches!(err, Error::ValueIndexTooLarge { .. }));
         assert_eq!(err.kind(), "ValueIndexTooLarge");
     }
@@ -368,40 +609,47 @@ mod tests {
     /// truncated framing rejects at decode
     #[test]
     fn test_truncated() {
-        let err = Transcript::decode(&[], TranscriptRole::Verifier).unwrap_err();
+        let err = Transcript::<Instruction>::decode(&[], TranscriptRole::Verifier).unwrap_err();
         assert!(matches!(err, Error::Truncated));
         let mut bytes = 2u64.encode_into();
         bytes.extend(1u64.encode_into());
-        let err = Transcript::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
+        assert!(matches!(err, Error::Truncated));
+        // a threshold tag without its operand pair truncates
+        let mut bytes = 1u64.encode_into();
+        bytes.extend(26u64.encode_into());
+        bytes.extend(1u64.encode_into());
+        let err = Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
         assert!(matches!(err, Error::Truncated));
     }
 
-    /// a command count over the stack cap rejects through the command
-    /// cap: each command gains at most one value, so the command cap of
-    /// [`super::MAX_COMMANDS`] implies the stack cap of
-    /// [`super::MAX_STACK_DEPTH`], and the shape check carries the depth
-    /// guard for the run-time stack of the Context that uses the crate
+    /// an instruction count over the stack cap rejects through the
+    /// instruction cap: each instruction pushes at most one value, so the
+    /// instruction cap of [`MAX_INSTRUCTIONS`] implies the stack cap of
+    /// [`MAX_STACK_DEPTH`], and the shape check carries the depth guard
+    /// for the run-time stack of the Context that uses the crate
     #[test]
-    fn test_command_cap_binds_depth_cap() {
-        // 256 commands stay inside the command cap: 129 pushes, one
-        // absorb, 125 pops, and one sign end at depth one
-        let mut commands: Vec<Command> = Vec::with_capacity(256);
+    fn test_instruction_cap_binds_depth_cap() {
+        // 256 instructions stay inside the instruction cap: 129 pushes,
+        // one absorb, 125 pops, and one sign end at depth one
+        let mut instructions: Vec<Instruction> = Vec::with_capacity(256);
         for _ in 0..129 {
-            commands.push(Command::Push(ValueIndex::new(0)));
+            instructions.push(Instruction::Push(ValueIndex::new(0)));
         }
-        commands.push(Command::Absorb);
+        instructions.push(Instruction::Absorb);
         for _ in 0..125 {
-            commands.push(Command::Pop);
+            instructions.push(Instruction::Pop);
         }
-        commands.push(Command::Sign);
-        let transcript = Transcript::new(TranscriptRole::Prover, commands).unwrap();
-        assert_eq!(transcript.commands().len(), 256);
-        // 257 commands reject: the depth cap of 256 binds inside the
+        instructions.push(Instruction::Sign);
+        let transcript =
+            Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap();
+        assert_eq!(transcript.instructions().len(), 256);
+        // 257 instructions reject: the depth cap of 256 binds inside the
         // shape check
-        let err = Transcript::new(
+        let err = Transcript::<Instruction>::new(
             TranscriptRole::Prover,
             (0u32..257)
-                .map(|i| Command::Push(ValueIndex::new(i)))
+                .map(|i| Instruction::Push(ValueIndex::new(i)))
                 .collect(),
         )
         .unwrap_err();
@@ -412,33 +660,37 @@ mod tests {
     /// slice, and the enclosing container enforces its own rule
     #[test]
     fn test_trailing_octets_returned_in_rest() {
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::CheckPreimage,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::CheckPreimage,
         ];
-        let transcript = Transcript::new(TranscriptRole::Verifier, commands).unwrap();
+        let transcript =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap();
         let mut bytes = transcript.encode();
         bytes.extend([0xff, 0xff]);
-        let (decoded, rest) = Transcript::decode(&bytes, TranscriptRole::Verifier).unwrap();
+        let (decoded, rest) =
+            Transcript::<Instruction>::decode(&bytes, TranscriptRole::Verifier).unwrap();
         assert_eq!(decoded, transcript);
         assert_eq!(rest, [0xff, 0xff]);
     }
 
-    /// a `push` immediate encodes after its tag and every other command
-    /// encodes as a bare tag
+    /// a `push` immediate encodes after its tag, the threshold operands
+    /// encode after their tag, and every other instruction encodes as a
+    /// bare tag
     #[test]
-    fn test_push_immediate_framing() {
+    fn test_immediate_framing() {
         // push(0) push(1) push(2) push(3) absorb check_preimage
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::Push(ValueIndex::new(2)),
-            Command::Push(ValueIndex::new(3)),
-            Command::Absorb,
-            Command::CheckPreimage,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Push(ValueIndex::new(2)),
+            Instruction::Push(ValueIndex::new(3)),
+            Instruction::Absorb,
+            Instruction::CheckPreimage,
         ];
-        let transcript = Transcript::new(TranscriptRole::Verifier, commands).unwrap();
+        let transcript =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap();
         let bytes = transcript.encode();
         assert_eq!(bytes, [6, 0, 0, 0, 1, 0, 2, 0, 3, 5, 16]);
     }
@@ -448,16 +700,17 @@ mod tests {
     #[test]
     fn test_verify_form_underflow() {
         // check_mpcith_verify pops four values at a depth of three
-        let commands = vec![
-            Command::Push(ValueIndex::new(0)),
-            Command::Push(ValueIndex::new(1)),
-            Command::Push(ValueIndex::new(2)),
-            Command::Push(ValueIndex::new(3)),
-            Command::Pop,
-            Command::Swap,
-            Command::CheckMpcithVerify,
+        let instructions = vec![
+            Instruction::Push(ValueIndex::new(0)),
+            Instruction::Push(ValueIndex::new(1)),
+            Instruction::Push(ValueIndex::new(2)),
+            Instruction::Push(ValueIndex::new(3)),
+            Instruction::Pop,
+            Instruction::Swap,
+            Instruction::CheckMpcithVerify,
         ];
-        let err = Transcript::new(TranscriptRole::Verifier, commands).unwrap_err();
-        assert!(matches!(err, Error::StackUnderflow { command: 19 }));
+        let err =
+            Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions).unwrap_err();
+        assert!(matches!(err, Error::StackUnderflow { instruction: 19 }));
     }
 }

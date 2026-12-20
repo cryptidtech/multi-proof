@@ -13,7 +13,7 @@ A Rust implementation of the multiformats `Multiproof` container: a generic, sel
 - [Introduction](#introduction)
 - [Wire Format](#wire-format)
 - [Public Values and References](#public-values-and-references)
-- [The Command Set](#the-command-set)
+- [The Instruction Set](#the-instruction-set)
 - [Transcript Rules](#transcript-rules)
 - [Language Properties](#language-properties)
 - [Traits](#traits)
@@ -50,7 +50,7 @@ A `Multiproof` holds six parts:
 
 The purpose and the proof family are generic type parameters. The crate user supplies them, for example as enums. `provenance-log` uses the purposes `EventAuthorization` and `KeyPublication`, and the families `Signature` and `Mpcith`.
 
-A transcript is a list of stack commands. The role sets what the transcript does:
+A transcript is a list of stack instructions. The role sets what the transcript does:
 
 - A **prover** transcript generates proof data. The run ends with exactly one value on the stack, and that value is the proof data. The producer stores the proof data where its verifier can reach it, for example in the proofs map of a proposed log entry.
 - A **verifier** transcript checks proof data. It pushes the proof data and the public keys onto the stack through references, then it runs the checks.
@@ -69,18 +69,18 @@ The wire production of a `Multiproof` is:
                    <varuint n values> <public value>*
                    <transcript>
 <public value> ::= <varuint 0> <varbytes bytes> | <varuint 1> <varbytes reference>
-<transcript>   ::= <varuint n commands> (<varuint tag> [<varuint index>])*
+<transcript>   ::= <varuint n instructions> (<varuint tag> [<varuint index> | <varuint minimum> <varuint signers>])*
 ```
 
 1. The sigil is the `multiproof-evidence` multicodec `0xd04001`.
 2. The container version is `65`. Any other version rejects with `UnknownContainerVersion`.
 3. The role ids are `Verifier = 0` and `Prover = 1`. Any other id rejects with `ReservedRole`.
 4. `<purpose>` and `<family>` are the `EncodeInto` output of the generic types.
-5. Only the `push` command carries an immediate operand, a `ValueIndex`.
+5. The `push` instruction carries the immediate operand of a `ValueIndex`. The two threshold instructions, `check_threshold(k, n)` and `check_threshold_verify(k, n)`, carry the immediate operand pair of `k` and `n`, each one canonical varuint.
 6. The encoding is canonical:
    - Every varuint is minimal.
    - Trailing bytes reject.
-   - An unknown command tag rejects.
+   - An unknown instruction tag rejects.
    - Every cap is checked at decode.
 7. The retired container sigils reject with `RemovedSigil`. A 0.5.0 container carries the same sigil with version `64`, so it rejects with `UnknownContainerVersion`.
 
@@ -111,7 +111,7 @@ The serialization follows the `multi-key` and `multi-sig` pattern:
 The public values are an ordered list. `push(i)` pushes the value at index `i`.
 
 - A `Bytes` value pushes its bytes unchanged.
-- A `Reference` value names a value that the `Context` holds. The `Context` resolves the name to bytes when the command runs. A name that does not resolve is an evaluation error.
+- A `Reference` value names a value that the `Context` holds. The `Context` resolves the name to bytes when the instruction runs. A name that does not resolve is an evaluation error.
 
 A `Reference` is validated UTF-8 with a 256-byte cap. The crate gives a reference no meaning. Each `Context` implementation defines its name space.
 
@@ -133,11 +133,11 @@ A plain name-path resolves against the committed state. An entry therefore canno
 
 In `provenance-log`, each name-path is a node with a kind (folder or file), a value for a file, and a lock binding. The lock binding is the 64-byte content address of a verifier Multiproof. The reserved nodes map the fields of the entry, and no op can change them. The one exception is the reserved file `/entry`: a lock-only update changes the entry-authorization lock that it binds. That lock checks the single proof at `/proofs/entry`, and the proof covers the whole entry. A key-publication lock runs only for an op that publishes a key. It absorbs `/ctx/entry/body`, because `/entry` contains the key-publication proof itself.
 
-## The Command Set
+## The Instruction Set
 
-The command set is defined in `multi-transcript`. A command takes its operands from the stack. In each stack effect, the top of the stack is on the right. A verifier pushes the proof data first, so the proof data is always the deepest operand of a check.
+The instruction set is defined in `multi-transcript`. An instruction takes its operands from the stack. In each stack effect, the top of the stack is on the right. A verifier pushes the proof data first, so the proof data is always the deepest operand of a check.
 
-| Command | Stack effect | Allowed in |
+| Instruction | Stack effect | Allowed in |
 |---------|--------------|------------|
 | `push(i)` | `-- v` | both |
 | `pop` | `v --` | both |
@@ -154,23 +154,36 @@ The command set is defined in `multi-transcript`. A command takes its operands f
 | `check_detached_signature[_verify]` | `signature msg public-key -- result` | verifier |
 | `check_preimage[_verify]` | `preimage digest -- result` | verifier |
 | `check_mpcith[_verify]` | `proof seed public-key circuit-steps -- result` | verifier |
+| `check_eq_verify` | `a b --` | verifier |
+| `check_ne_verify` | `a b --` | verifier |
+| `check_range_verify` | `value low high --` | verifier |
+| `check_prefix_verify` | `list prefix --` | verifier |
+| `check_in_set_verify` | `value set --` | verifier |
+| `check_member_verify` | `member group --` | verifier |
+| `check_threshold(k, n)` | `message sig_1 key_1 ... sig_n key_n -- result` | verifier |
+| `check_threshold_verify(k, n)` | same, result form dropped | verifier |
+| `check_group_threshold_verify` | `signatures message group key-name minimum --` | verifier |
+| `prove_possession` | `challenge key-handle -- proof` | prover |
+| `check_possession_verify` | `message proof public-key --` | verifier |
 
-Notes on the commands:
+Notes on the instructions:
 
 1. `absorb` and `squeeze` drive one `multi-sponge` sponge for each run. The `Context` sets the sponge domain.
 2. `len` and `codec` are canonical varuint bytes. `len` is capped at 1024.
-3. `sign` accepts only a value that `squeeze` produced in the same run. A prover transcript therefore cannot make the producer sign arbitrary bytes.
+3. `sign` and `prove_possession` accept only a value that `squeeze` produced in the same run. A prover transcript therefore cannot make the producer sign arbitrary bytes.
 4. `sign` and `check_decapsulate` name a key through a key handle. No secret enters the stack.
-5. Each check has a plain form and a verify form. The [Check Results](#check-results) section gives their semantics.
+5. Each check of tags 10 to 19 has a plain form and a verify form. `check_threshold(k, n)` of tag 26 is the one plain form below tag 20, and its verify form is `check_threshold_verify(k, n)`. The equality, difference, range, prefix, set, membership, and possession checks exist as verify forms only. The [Check Results](#check-results) section gives the semantics of the plain and verify forms.
 6. In the KEM flow, a prover runs `encapsulate` to the verifier's public key. The verifier runs `check_decapsulate` with its own key handle.
+7. `check_threshold(k, n)` checks each of the `n` signature and key pairs that carries a signature; an absent signature is an empty byte string and does not verify. Two equal keys among the `n` keys fail the run with an error. A minimum of `k` verified signatures passes the check. The immediate operands are `k` and `n` with `1 <= k <= n <= 32`.
+8. `check_member_verify`, `check_group_threshold_verify`, and `check_possession_verify` ask the `Context` provider: the membership source states who is in a group and which keys a member holds, and the possession generator proves and checks a proof of possession.
 
 ## Transcript Rules
 
 The role rules:
 
-- A prover transcript holds at least one generation command, `sign` or `encapsulate`.
-- A verifier transcript holds at least one check command.
-- The commands can occur in any order.
+- A prover transcript holds at least one generation instruction, `sign` or `encapsulate`.
+- A verifier transcript holds at least one check instruction.
+- The instructions can occur in any order.
 
 The static stack-shape check:
 
@@ -183,27 +196,27 @@ The caps:
 
 | Item | Cap |
 |------|-----|
-| commands in a transcript | 256 |
+| instructions in a transcript | 256 |
 | public values | 256 |
 | bytes in one value | 1 MiB |
 | bytes in one reference | 256 |
 | stack depth | 256 |
 | `squeeze` length | 1024 |
 
-The `Command` enum is `#[non_exhaustive]`. An unknown tag rejects at decode, and an interpreter fails closed on a command it does not know.
+The `Instruction` enum is `#[non_exhaustive]`. An unknown tag rejects at decode, and an interpreter fails closed on an instruction it does not know.
 
 ## Language Properties
 
 The transcript language is not Turing complete:
 
-- It has no jump, loop, call, or recursion. Each command runs at most once, in order.
+- It has no jump, loop, call, or recursion. Each instruction runs at most once, in order.
 - The only data-dependent control flow is the early stop of a passed plain check. This stop can only make a run shorter.
-- A run executes at most 256 commands, so every run halts. No gas or fuel metering is necessary.
-- The stack shape after each command is known at decode time, so the static analysis is exact.
+- A run executes at most 256 instructions, so every run halts. No gas or fuel metering is necessary.
+- The stack shape after each instruction is known at decode time, so the static analysis is exact.
 
 A verifier transcript is a bounded predicate over the stack, not a general program. A sequence of plain checks is an ordered disjunction: the first check that passes ends the run. A verify form is a conjunction term: its failure ends the run with an error.
 
-Termination does not mean low cost. The worst-case cost of a run is bounded, and it is the sum of the maximum cost of each command. Commands such as `check_mpcith`, and `hash` over large values, are the expensive terms.
+Termination does not mean low cost. The worst-case cost of a run is bounded, and it is the sum of the maximum cost of each instruction. Instructions such as `check_mpcith`, and `hash` over large values, are the expensive terms.
 
 ## Traits
 
@@ -221,7 +234,7 @@ pub trait CryptoProvider {
 }
 ```
 
-- `Context<M, C>` is generic over the concrete `Multiproof` type `M` and the provider type `C`. `resolve` maps a reference name to a value. `evaluate` runs the transcript command by command. It returns `Ok` when no command errors and no stack violation occurs.
+- `Context<M, C>` is generic over the concrete `Multiproof` type `M` and the provider type `C`. `resolve` maps a reference name to a value. `evaluate` runs the transcript instruction by instruction. It returns `Ok` when no instruction errors and no stack violation occurs.
 - `CryptoProvider` supplies the hash, sign, encapsulate, and check operations. Its methods take byte slices. A method with more than three inputs takes an input struct. The provider resolves key handles to the secret keys it holds.
 - `Verdict` tells a `Context` whether a provider check passed.
 - `Stack<V>` is the bounded stack of a run. It has `push`, `pop`, `dup`, `over`, `swap`, `peek`, and `len`. A pop on an empty stack returns `StackError::Underflow`. A push above the depth cap returns `StackError::Overflow`.
@@ -247,7 +260,7 @@ The workspace covers four crates:
 | Crate | Responsibility |
 |-------|----------------|
 | `multi-proof` | the generic `Multiproof` container, its wire and serde forms, the `Stack`, and the `Context`, `CryptoProvider`, and `Verdict` traits. |
-| `multi-transcript` | the `Command` set, the `Transcript` type, the `ValueIndex`, the role rules, the static stack-shape check, the wire, and serde. No evaluation. |
+| `multi-transcript` | the `Instruction` set, the `Transcript` type, the `ValueIndex`, the role rules, the static stack-shape check, the wire, and serde. No evaluation. |
 | `multi-sponge` | the `Multisponge` absorb-challenge sponge and the `SpongeMode` sponge modes. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 
@@ -261,7 +274,7 @@ The `multi-proof` crate has no protocol features. The `fips`, `compat`, and `mpc
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
-| `multi-transcript` | `serde` | no | serde serialization of `Command` and `Transcript`. |
+| `multi-transcript` | `serde` | no | serde serialization of `Instruction` and `Transcript`. |
 | `multi-sponge` | `fips` | no | the SHAKE256 duplex replaces the Keccak-f1600 default. Challenge values differ between modes, so a proof verifies only in the mode it was built in. |
 | `multi-mpcith` | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 

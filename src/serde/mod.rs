@@ -25,7 +25,7 @@ mod tests {
     };
     use multi_base::{Base, encode};
     use multi_trait::{EncodeInto, TryDecodeFrom};
-    use multi_transcript::{Command, ValueIndex};
+    use multi_transcript::{Instruction, ValueIndex};
 
     /// a prover container with three byte values that squeezes the
     /// challenge over two of them and signs it under the third
@@ -38,11 +38,11 @@ mod tests {
                 PublicValue::Bytes(b"handle".to_vec()),
             ])
             .transcript(vec![
-                Command::Push(ValueIndex::new(0)),
-                Command::Push(ValueIndex::new(1)),
-                Command::Squeeze,
-                Command::Push(ValueIndex::new(2)),
-                Command::Sign,
+                Instruction::Push(ValueIndex::new(0)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Sign,
             ])
             .try_build()
             .unwrap()
@@ -62,13 +62,13 @@ mod tests {
                 PublicValue::Reference(Reference::new("handle".to_string()).unwrap()),
             ])
             .transcript(vec![
-                Command::Push(ValueIndex::new(0)),
-                Command::Push(ValueIndex::new(1)),
-                Command::Squeeze,
-                Command::Push(ValueIndex::new(2)),
-                Command::Push(ValueIndex::new(3)),
-                Command::Push(ValueIndex::new(4)),
-                Command::CheckDetachedSignature,
+                Instruction::Push(ValueIndex::new(0)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Push(ValueIndex::new(4)),
+                Instruction::CheckDetachedSignature,
             ])
             .try_build()
             .unwrap()
@@ -266,7 +266,7 @@ mod tests {
     }
 
     /// the readable map form rejects a transcript wire that ends inside
-    /// the command framing
+    /// the instruction framing
     #[test]
     fn test_reject_truncated_transcript_wire() {
         let wire = prover().transcript().encode();

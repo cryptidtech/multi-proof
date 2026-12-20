@@ -21,7 +21,7 @@ Multiproof holds its sigil, its role, its purpose, its proof family, its
 public values, and exactly one transcript. The crate also gives the
 `Stack`, `Context`, `CryptoProvider`, and `Verdict` traits.
 
-The `multi-transcript` crate gives the stack command set, the role command
+The `multi-transcript` crate gives the stack instruction set, the role instruction
 sets, the static stack-shape check, and the transcript wire. The
 `multi-sponge` crate gives the absorb-squeeze sponge. The `multi-mpcith`
 crate gives the MPC-in-the-head proof engine.
@@ -37,7 +37,7 @@ must enforce.
 The decoder enforces these caps on untrusted wire data. The caps mitigate
 CWE-400 (Uncontrolled Resource Consumption).
 
-- A transcript holds at most 256 commands.
+- A transcript holds at most 256 instructions.
 - A Multiproof holds at most 256 public values.
 - One public value holds at most 1 MiB.
 - The stack depth is at most 256 values.
@@ -53,7 +53,7 @@ The encoding is canonical. Each Multiproof has exactly one wire form.
 
 - Every varuint must be minimal. A non-minimal varuint rejects.
 - Trailing bytes after the transcript reject.
-- An unknown command tag rejects.
+- An unknown instruction tag rejects.
 - An unknown public value tag rejects.
 - A retired container sigil rejects with `RemovedSigil`. Old wire data
   cannot enter the verification path.
@@ -73,11 +73,12 @@ A Multiproof has exactly one of two roles.
 
 The transcript must match the role.
 
-- A prover transcript holds at least one `sign` or `encapsulate` command.
+- A prover transcript holds at least one `sign` or `encapsulate` instruction.
 - A verifier transcript holds at least one check.
 - A prover transcript cannot hold a check.
-- A verifier transcript cannot hold `sign` or `encapsulate`.
-- The order of the commands is free.
+- A verifier transcript cannot hold `sign`, `encapsulate`, or
+  `prove_possession`.
+- The order of the instructions is free.
 
 The decoder runs a static stack-shape check on each transcript.
 
@@ -88,7 +89,7 @@ The decoder runs a static stack-shape check on each transcript.
   value is the proof data.
 
 The shape is static. A plain check pushes one value when it passes and
-when it fails. A pass stops the run. Thus the stack shape of each command
+when it fails. A pass stops the run. Thus the stack shape of each instruction
 does not depend on the data.
 
 ## Bounded Evaluation and Guaranteed Termination
@@ -98,12 +99,12 @@ The transcript language is not Turing complete.
 - It has no jump, no loop, no call, and no recursion.
 - The only data-dependent control flow is the early stop after a passed
   plain check.
-- A transcript holds at most 256 commands. Each command runs at most one
+- A transcript holds at most 256 instructions. Each instruction runs at most one
   time. Thus every run halts.
 - The static analysis of the stack shape is exact.
 
 Halting is not the same as low cost. The worst-case cost of a run has a
-bound, but that bound can be high. Some commands are expensive. For
+bound, but that bound can be high. Some instructions are expensive. For
 example, `check_mpcith` runs the MPC-in-the-head verifier, and `hash` can
 read a public value of 1 MiB. A Context implementation must budget for the
 worst-case cost of a transcript that it accepts.
@@ -186,14 +187,14 @@ The check count orders competing results. In `provenance-log`, a lower
 check count wins. Thus the first check of a verifier transcript has the
 highest rank.
 
-A command error or a stack violation is an evaluation error. A failure
+An instruction error or a stack violation is an evaluation error. A failure
 never changes into a pass.
 
-## Unknown Commands Fail Closed
+## Unknown Instructions Fail Closed
 
-`Command` is `#[non_exhaustive]`. An unknown command tag rejects at
+`Instruction` is `#[non_exhaustive]`. An unknown instruction tag rejects at
 decode. The interpreter has a wildcard arm. That arm fails closed. Thus a
-new command that an old interpreter does not know cannot pass.
+new instruction that an old interpreter does not know cannot pass.
 
 ## Topics That Move to provenance-log
 

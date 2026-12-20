@@ -20,7 +20,7 @@
 //! context whether the check passed. The
 //! two generation methods `sign` and `encapsulate` return the byte
 //! string that the run pushes on the stack. The check method names mirror
-//! the check commands of the multi-transcript table 1:1, and the
+//! the check instructions of the multi-transcript table 1:1, and the
 //! `_verify` forms of the transcript call the same provider method and
 //! discard nothing but the stack placement, because the verify form
 //! pushes no result.
@@ -131,7 +131,7 @@ pub trait Verdict {
 /// The input values of [`CryptoProvider::check_mpcith`].
 ///
 /// The container user builds the struct, and the four byte slices are the
-/// operands of the `check_mpcith` command of the transcript: the proof,
+/// operands of the `check_mpcith` instruction of the transcript: the proof,
 /// its Fiat-Shamir seed, the public key, and the steps that describe the
 /// circuit relation the proof checks.
 #[derive(Debug, Clone, Copy)]
@@ -159,7 +159,7 @@ pub trait CryptoProvider {
     /// Hash `data` under the hash codec that `codec` names.
     ///
     /// `codec` is the canonical varuint bytes that name the codec,
-    /// exactly as the `hash` command pops it.
+    /// exactly as the `hash` instruction pops it.
     ///
     /// # Errors
     ///

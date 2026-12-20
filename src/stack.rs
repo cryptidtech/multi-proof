@@ -3,9 +3,9 @@
 //! The bounded value stack of one run.
 //!
 //! [`Stack` holds the byte strings and the check
-//! results that the commands push and pop. The depth cap is
+//! results that the instructions push and pop. The depth cap is
 //! [`MAX_STACK_DEPTH`](multi_transcript::MAX_STACK_DEPTH), the cap of the
-//! multi-transcript crate, and `push` is the only command that grows the
+//! multi-transcript crate, and `push` is the only instruction that grows the
 //! depth. The top of the stack is the right operand, so `swap` exchanges
 //! the top two values and `over` copies the second value to the top.
 //!
@@ -64,7 +64,7 @@ impl StackError {
 ///
 /// A pop on an empty stack rejects with [`StackError::Underflow`], and a
 /// push above [`MAX_STACK_DEPTH`] values rejects with
-/// [`StackError::Overflow`]. Every rejecting command leaves the stack
+/// [`StackError::Overflow`]. Every rejecting instruction leaves the stack
 /// unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stack<V> {
@@ -141,7 +141,7 @@ impl<V> Stack<V> {
     }
 }
 
-/// The copy commands: `dup` and `over` copy values, so the value is
+/// The copy instructions: `dup` and `over` copy values, so the value is
 /// `Clone`.
 impl<V: Clone> Stack<V> {
     /// Copy the top value onto the stack: `v -- v v`.
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(run.dup().unwrap_err().kind(), "Underflow");
     }
 
-    /// over and swap need two values, and a rejecting command keeps the
+    /// over and swap need two values, and a rejecting instruction keeps the
     /// one-value stack unchanged
     #[test]
     fn test_underflow_below_operand_counts() {
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(run.len(), MAX_STACK_DEPTH);
     }
 
-    /// swap, dup, and over put the values of the command table on the
+    /// swap, dup, and over put the values of the instruction table on the
     /// stack, and the top of the stack is the right operand
     #[test]
     fn test_swap_dup_over_semantics() {

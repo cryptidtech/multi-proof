@@ -17,39 +17,55 @@ pub enum Error {
     /// the input ends inside the transcript framing
     #[error("transcript input ends inside the framing")]
     Truncated,
-    /// the command count exceeds the transcript cap
-    #[error("command count {count} exceeds maximum {max}")]
-    TooManyCommands {
-        /// command count of the transcript
+    /// the instruction count exceeds the transcript cap
+    #[error("instruction count {count} exceeds maximum {max}")]
+    TooManyInstructions {
+        /// instruction count of the transcript
         count: usize,
-        /// maximum command count of the cap
+        /// maximum instruction count of the cap
         max: usize,
     },
-    /// the command tag is outside the defined tag set of this version
-    #[error("unknown command tag: {0}")]
-    UnknownCommand(u64),
+    /// the instruction tag is outside the defined tag set of this version
+    #[error("unknown instruction tag: {0}")]
+    UnknownInstruction(u64),
+    /// the instruction is outside the instruction set of the transcript
+    #[error("instruction tag {tag} is not in the instruction set of the transcript")]
+    InstructionNotInSet {
+        /// the rejected instruction tag
+        tag: u64,
+    },
+    /// the threshold operand pair violates the threshold operand rule
+    #[error(
+        "threshold operands {minimum} and {signers} violate the rule 1 <= minimum <= signers <= 32"
+    )]
+    InvalidThreshold {
+        /// the rejected minimum signer count
+        minimum: u64,
+        /// the rejected signer count
+        signers: u64,
+    },
     /// the role varuint names no defined role
     #[error("reserved role id: {0}")]
     ReservedRole(u64),
-    /// the command is outside the command set of the transcript role
-    #[error("command tag {command} is not allowed on the {role} role")]
+    /// the instruction is outside the instruction set of the transcript role
+    #[error("instruction tag {instruction} is not allowed on the {role} role")]
     RoleMismatch {
-        /// the transcript role the command appeared under
+        /// the transcript role the instruction appeared under
         role: crate::role::TranscriptRole,
-        /// the rejected command tag
-        command: u64,
+        /// the rejected instruction tag
+        instruction: u64,
     },
-    /// a prover transcript carries no generation command
-    #[error("a prover transcript carries at least one generation command")]
+    /// a prover transcript carries no generation instruction
+    #[error("a prover transcript carries at least one generation instruction")]
     ProverWithoutGeneration,
-    /// a verifier transcript carries no check command
-    #[error("a verifier transcript carries at least one check command")]
+    /// a verifier transcript carries no check instruction
+    #[error("a verifier transcript carries at least one check instruction")]
     VerifierWithoutCheck,
-    /// a command pops more values than the stack holds
-    #[error("command tag {command} pops from an underflowed stack")]
+    /// an instruction pops more values than the stack holds
+    #[error("instruction tag {instruction} pops from an underflowed stack")]
     StackUnderflow {
-        /// the wire tag of the command whose operands underflowed
-        command: u64,
+        /// the wire tag of the instruction whose operands underflowed
+        instruction: u64,
     },
     /// the stack depth exceeds the stack cap
     #[error("stack depth {depth} exceeds maximum {max}")]
@@ -59,11 +75,14 @@ pub enum Error {
         /// maximum stack depth of the cap
         max: usize,
     },
-    /// a prover transcript ends with a stack depth other than one
-    #[error("a prover transcript ends with {depth} values, not the one proof data value")]
+    /// a prover transcript ends with a stack depth outside the allowed
+    /// range of one to the maximum proof-value count
+    #[error("a prover transcript ends with {depth} values, outside the range 1..={max}")]
     ProverEndDepth {
         /// the final stack depth of the rejected prover transcript
         depth: usize,
+        /// the maximum proof-value count the validation used
+        max: usize,
     },
     /// a `push` value index does not fit the index type
     #[error("push value index {index} does not fit the index type")]
@@ -91,8 +110,10 @@ impl Error {
         match self {
             Self::NonCanonicalVarint => "NonCanonicalVarint",
             Self::Truncated => "Truncated",
-            Self::TooManyCommands { .. } => "TooManyCommands",
-            Self::UnknownCommand(_) => "UnknownCommand",
+            Self::TooManyInstructions { .. } => "TooManyInstructions",
+            Self::UnknownInstruction(_) => "UnknownInstruction",
+            Self::InstructionNotInSet { .. } => "InstructionNotInSet",
+            Self::InvalidThreshold { .. } => "InvalidThreshold",
             Self::ReservedRole(_) => "ReservedRole",
             Self::RoleMismatch { .. } => "RoleMismatch",
             Self::ProverWithoutGeneration => "ProverWithoutGeneration",

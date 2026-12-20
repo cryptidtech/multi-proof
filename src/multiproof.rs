@@ -6,7 +6,7 @@
 //! A prover container generates proof data: its run ends with exactly one
 //! value on the stack, and that value is the proof data. A verifier
 //! container checks proof data: its transcript pushes the proof data and
-//! the public keys through references and runs the check commands. This
+//! the public keys through references and runs the check instructions. This
 //! crate gives no meaning to a purpose, a family, or a reference name; the
 //! container user defines those meanings through its own `Context` and
 //! `CryptoProvider`.
@@ -364,7 +364,7 @@ impl<P: GenericValue, F: GenericValue> Multiproof<P, F> {
         if !rest.is_empty() {
             return Err(Error::TrailingBytes(rest.len()));
         }
-        check_push_indexes(transcript.commands(), public_values.len())?;
+        check_push_indexes(transcript.instructions(), public_values.len())?;
         let consumed = start_len - ptr.len();
         if consumed > MAX_DECODED_SIZE {
             return Err(Error::InputTooLarge {
@@ -417,11 +417,11 @@ impl<P, F> EncodingInfo for Multiproof<P, F> {
 /// Returns [`Error::ValueIndexOutOfRange`] for an index above the value
 /// count.
 pub(crate) fn check_push_indexes(
-    commands: &[multi_transcript::Command],
+    instructions: &[multi_transcript::Instruction],
     count: usize,
 ) -> Result<(), Error> {
-    for command in commands.iter() {
-        if let multi_transcript::Command::Push(index) = *command
+    for instruction in instructions.iter() {
+        if let multi_transcript::Instruction::Push(index) = *instruction
             && u64::from(index.get()) >= usize_as_u64(count)
         {
             return Err(Error::ValueIndexOutOfRange {
@@ -491,27 +491,27 @@ mod tests {
 
     /// a prover transcript that squeezes the challenge over its first two
     /// public values and signs it under the third as the key handle
-    fn prover_commands() -> Vec<multi_transcript::Command> {
+    fn prover_instructions() -> Vec<multi_transcript::Instruction> {
         vec![
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(1)),
-            multi_transcript::Command::Squeeze,
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(2)),
-            multi_transcript::Command::Sign,
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(1)),
+            multi_transcript::Instruction::Squeeze,
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
+            multi_transcript::Instruction::Sign,
         ]
     }
 
     /// the verifier twin: the same absorb and squeeze steps, closed by
     /// check_detached_signature
-    fn verifier_commands() -> Vec<multi_transcript::Command> {
+    fn verifier_instructions() -> Vec<multi_transcript::Instruction> {
         vec![
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(1)),
-            multi_transcript::Command::Squeeze,
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(2)),
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(3)),
-            multi_transcript::Command::Push(multi_transcript::ValueIndex::new(4)),
-            multi_transcript::Command::CheckDetachedSignature,
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(1)),
+            multi_transcript::Instruction::Squeeze,
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(3)),
+            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(4)),
+            multi_transcript::Instruction::CheckDetachedSignature,
         ]
     }
 
@@ -525,7 +525,7 @@ mod tests {
                 PublicValue::Bytes(b"0x40".to_vec()),
                 PublicValue::Bytes(b"handle".to_vec()),
             ])
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap()
     }
@@ -541,7 +541,7 @@ mod tests {
                 PublicValue::Bytes(b"proof".to_vec()),
                 PublicValue::Bytes(b"key".to_vec()),
             ])
-            .transcript(verifier_commands())
+            .transcript(verifier_instructions())
             .try_build()
             .unwrap()
     }
@@ -564,12 +564,12 @@ mod tests {
         out
     }
 
-    /// the transcript wire of a command list
-    fn transcript_wire(commands: &[multi_transcript::Command]) -> Vec<u8> {
-        let mut out = commands.len().encode_into();
-        for command in commands {
-            out.extend(command.tag().encode_into());
-            if let multi_transcript::Command::Push(index) = *command {
+    /// the transcript wire of an instruction list
+    fn transcript_wire(instructions: &[multi_transcript::Instruction]) -> Vec<u8> {
+        let mut out = instructions.len().encode_into();
+        for instruction in instructions {
+            out.extend(instruction.tag().encode_into());
+            if let multi_transcript::Instruction::Push(index) = *instruction {
                 out.extend(index.get().encode_into());
             }
         }
@@ -652,7 +652,7 @@ mod tests {
     fn wire_reserved_role() {
         let bytes = wire(
             2,
-            &transcript_wire(&prover_commands()),
+            &transcript_wire(&prover_instructions()),
             &["sign-message", "0x40", "handle"],
         );
         let err = Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap_err();
@@ -701,7 +701,7 @@ mod tests {
         out.extend(1u64.encode_into());
         out.extend(name.len().encode_into());
         out.extend(&name);
-        // a verifier needs one check command to pass its shape check
+        // a verifier needs one check instruction to pass its shape check
         out.extend(1u64.encode_into());
         out.extend(16u64.encode_into());
         let err = Multiproof::<u8, u8>::try_from(out.as_slice()).unwrap_err();
@@ -714,8 +714,8 @@ mod tests {
     #[test]
     fn wire_push_index_out_of_range() {
         // the builder rejects the index before any transcript validation
-        let mut commands = prover_commands();
-        commands[0] = multi_transcript::Command::Push(multi_transcript::ValueIndex::new(7));
+        let mut instructions = prover_instructions();
+        instructions[0] = multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(7));
         let err = crate::Builder::new(1u8, 0u8)
             .role(Role::Prover)
             .public_values(vec![
@@ -723,7 +723,7 @@ mod tests {
                 PublicValue::Bytes(b"0x40".to_vec()),
                 PublicValue::Bytes(b"handle".to_vec()),
             ])
-            .transcript(commands)
+            .transcript(instructions)
             .try_build()
             .unwrap_err();
         assert!(matches!(
@@ -736,13 +736,13 @@ mod tests {
         // only the index-vs-count check can reject it
         let mut corrupt = wire(
             1,
-            &transcript_wire(&prover_commands()),
+            &transcript_wire(&prover_instructions()),
             &["sign-message", "0x40", "handle"],
         );
         assert!(Multiproof::<u8, u8>::try_from(corrupt.as_slice()).is_ok());
         // rewrite the first push immediate: the transcript wire of a
         // push(0) is `0 0`, and its second octet carries the index
-        let push_at = corrupt.len() - transcript_wire(&prover_commands()).len() + 2;
+        let push_at = corrupt.len() - transcript_wire(&prover_instructions()).len() + 2;
         corrupt[push_at] = 7;
         let err = Multiproof::<u8, u8>::try_from(corrupt.as_slice()).unwrap_err();
         assert!(matches!(
@@ -762,7 +762,7 @@ mod tests {
         let mp = crate::Builder::new(1u8, 0u8)
             .role(Role::Prover)
             .public_values(values)
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap();
         let bytes = mp.encode();
@@ -804,7 +804,7 @@ mod tests {
     fn wire_role_mismatch() {
         let bytes = wire(
             0,
-            &transcript_wire(&prover_commands()),
+            &transcript_wire(&prover_instructions()),
             &["sign-message", "0x40", "handle"],
         );
         let err = Multiproof::<u8, u8>::try_from(bytes.as_slice()).unwrap_err();
@@ -836,7 +836,7 @@ mod tests {
         let err = crate::Builder::new(1u8, 0u8)
             .role(Role::Prover)
             .public_values(values)
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap_err();
         assert!(matches!(err, Error::TooManyPublicValues { count: 257, .. }));
@@ -853,7 +853,7 @@ mod tests {
                 PublicValue::Bytes(b"0x40".to_vec()),
                 PublicValue::Bytes(b"handle".to_vec()),
             ])
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap_err();
         assert!(matches!(err, Error::ValueTooLarge { len: 1_048_577, .. }));
@@ -906,7 +906,7 @@ mod tests {
                 PublicValue::Bytes(b"handle".to_vec()),
                 PublicValue::Reference(at_cap),
             ])
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap();
         let bytes = mp.encode();
@@ -987,7 +987,7 @@ mod tests {
                 PublicValue::Bytes(b"0x40".to_vec()),
                 PublicValue::Bytes(b"handle".to_vec()),
             ])
-            .transcript(prover_commands())
+            .transcript(prover_instructions())
             .try_build()
             .unwrap();
         assert_eq!(mp.purpose().0, Purpose(5).0);

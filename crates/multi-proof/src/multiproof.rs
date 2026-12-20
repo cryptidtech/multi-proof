@@ -335,14 +335,16 @@ impl<P, F, E: Engine> Multiproof<P, F, E> {
     pub fn rebind<E2: Engine>(self) -> Result<Multiproof<P, F, E2>, Error> {
         let verifier = Transcript::<E2::Instructions>::with_proof_values(
             TranscriptRole::Verifier,
-            instruction_list(self.verifier.instructions()),
+            instruction_set_list::<E::Instructions, E2::Instructions>(
+                self.verifier.instructions(),
+            )?,
             E2::MAX_PROOF_VALUES,
         )?;
         let prover = match self.prover {
             None => None,
             Some(prover) => Some(Transcript::<E2::Instructions>::with_proof_values(
                 TranscriptRole::Prover,
-                instruction_list(prover.instructions()),
+                instruction_set_list::<E::Instructions, E2::Instructions>(prover.instructions())?,
                 E2::MAX_PROOF_VALUES,
             )?),
         };
@@ -356,11 +358,20 @@ impl<P, F, E: Engine> Multiproof<P, F, E> {
     }
 }
 
-/// the full-table instruction list of the instructions of one transcript
-fn instruction_list<S: InstructionSet>(instructions: &[S]) -> Vec<Instruction> {
+/// the instruction list of `D` that the instructions of one set convert
+/// into: each member carries the full table through
+/// [`InstructionSet::to_instruction`], and a member outside `D`
+/// rejects
+fn instruction_set_list<S: InstructionSet, D: InstructionSet>(
+    instructions: &[S],
+) -> Result<Vec<D>, multi_transcript::Error> {
     instructions
         .iter()
-        .map(|stored| stored.to_instruction())
+        .map(|stored| {
+            let full = stored.to_instruction();
+            D::from_instruction(full)
+                .ok_or(multi_transcript::Error::InstructionNotInSet { tag: full.tag() })
+        })
         .collect()
 }
 
@@ -765,6 +776,88 @@ mod tests {
         const MAX_PROOF_VALUES: usize = 1;
     }
 
+    /// An instruction set that copies the lock subset of
+    /// `tectonic/architecture.md` section 16: the tags 0 to 20 and the
+    /// threshold pair 26 and 27, with the prover final depth of one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LockSubset(Instruction);
+
+    impl LockSubset {
+        /// whether the tag of one instruction of the full table is
+        /// inside the subset
+        fn inside(tag: u64) -> bool {
+            tag <= 20 || tag == 26 || tag == 27
+        }
+    }
+
+    impl InstructionSet for LockSubset {
+        fn from_instruction(instruction: Instruction) -> Option<Self> {
+            Self::inside(instruction.tag()).then_some(Self(instruction))
+        }
+
+        fn to_instruction(self) -> Instruction {
+            self.0
+        }
+    }
+
+    /// An engine of the lock subset, with the prover final depth of one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LockSubsetEngine;
+
+    impl Engine for LockSubsetEngine {
+        type Instructions = LockSubset;
+
+        type Output = ();
+
+        type Error = core::convert::Infallible;
+
+        const MAX_PROOF_VALUES: usize = 1;
+    }
+
+    /// An instruction set that copies the policy subset of the craton
+    /// plan section 5.1: the tags 0 to 8, the signature and preimage
+    /// verify checks 15 and 17, the comparison, path, and membership
+    /// checks 20 to 25, and the group-threshold and possession checks
+    /// 28 to 30, with the prover final depth of sixteen.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PolicySubset(Instruction);
+
+    impl PolicySubset {
+        /// whether the tag of one instruction of the full table is
+        /// inside the subset
+        fn inside(tag: u64) -> bool {
+            tag <= 8
+                || matches!(tag, 15 | 17)
+                || (20..=25).contains(&tag)
+                || (28..=30).contains(&tag)
+        }
+    }
+
+    impl InstructionSet for PolicySubset {
+        fn from_instruction(instruction: Instruction) -> Option<Self> {
+            Self::inside(instruction.tag()).then_some(Self(instruction))
+        }
+
+        fn to_instruction(self) -> Instruction {
+            self.0
+        }
+    }
+
+    /// An engine of the policy subset, with the prover final depth of
+    /// sixteen.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PolicySubsetEngine;
+
+    impl Engine for PolicySubsetEngine {
+        type Instructions = PolicySubset;
+
+        type Output = ();
+
+        type Error = core::convert::Infallible;
+
+        const MAX_PROOF_VALUES: usize = 16;
+    }
+
     /// the canonical container: purpose `1`, family `0`, the default hash
     /// sigil, three byte values, a verifier transcript of one detached
     /// signature check, and a prover transcript of one generation
@@ -1124,6 +1217,259 @@ mod tests {
         assert!(matches!(
             error,
             Error::Transcript(multi_transcript::Error::ProverEndDepth { depth: 2, max: 1 })
+        ));
+    }
+
+    /// One builder fixture of a restricted engine: the full-table forms
+    /// convert into the instruction set of the engine through
+    /// [`InstructionSet::from_instruction`], so a form outside the set
+    /// rejects in the builder itself.
+    fn restricted_build<E: Engine>(
+        verifier: &[Instruction],
+        prover: &[Instruction],
+    ) -> Result<crate::Multiproof<u8, u8, E>, Error> {
+        let convert = |instructions: &[Instruction]| {
+            instructions
+                .iter()
+                .map(|instruction| E::Instructions::from_instruction(*instruction).unwrap())
+                .collect::<Vec<_>>()
+        };
+        Builder::<u8, u8, E>::engine(1u8, 0u8)
+            .public_values(vec![
+                PublicValue::Bytes(b"m".to_vec()),
+                PublicValue::Bytes(b"s".to_vec()),
+                PublicValue::Bytes(b"k".to_vec()),
+            ])
+            .verifier(convert(verifier))
+            .prover(convert(prover))
+            .try_build()
+    }
+
+    /// the prover fixture: one squeeze, one sign, and four public
+    /// values, so the run generates one proof value
+    const PROVER_FIXTURE: [Instruction; 4] = [
+        Instruction::Push(ValueIndex::new(1)),
+        Instruction::Squeeze,
+        Instruction::Push(ValueIndex::new(3)),
+        Instruction::Sign,
+    ];
+
+    /// Each restricted engine builds, encodes, decodes, and rebinds a
+    /// container through its own instruction type.
+    #[test]
+    fn test_restricted_engines_build_round_trip() {
+        // the lock engine: the equality guard of the tags 0 to 20, and
+        // the one proof value of its maximum
+        let lock = restricted_build::<LockSubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckEqVerify,
+            ],
+            PROVER_FIXTURE.as_slice(),
+        )
+        .unwrap();
+        let decoded =
+            crate::Multiproof::<u8, u8, LockSubsetEngine>::try_from(lock.encode().as_slice())
+                .unwrap();
+        assert_eq!(decoded, lock, "the lock engine round trip");
+        assert_eq!(
+            decoded.rebind::<LockSubsetEngine>().unwrap().encode(),
+            lock.encode(),
+            "the lock engine rebinds to itself"
+        );
+
+        // the policy engine: the detached-signature verify check of tag
+        // 15, and the proof-value maximum of sixteen
+        let policy = restricted_build::<PolicySubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignatureVerify,
+            ],
+            PROVER_FIXTURE.as_slice(),
+        )
+        .unwrap();
+        let decoded =
+            crate::Multiproof::<u8, u8, PolicySubsetEngine>::try_from(policy.encode().as_slice())
+                .unwrap();
+        assert_eq!(decoded, policy, "the policy engine round trip");
+        assert_eq!(
+            decoded.rebind::<PolicySubsetEngine>().unwrap().encode(),
+            policy.encode(),
+            "the policy engine rebinds to itself"
+        );
+    }
+
+    /// Each restricted engine rejects a container that carries an
+    /// instruction outside its set, and each counterpart carries the
+    /// same wire.
+    #[test]
+    fn test_restricted_engines_decode_reject_the_outside_set() {
+        let values = [
+            hash_sigil_entry(SHA2_512),
+            bytes_entry(b"m"),
+            bytes_entry(b"s"),
+            bytes_entry(b"k"),
+        ];
+
+        // the check-ne guard of tag 21 leaves the lock subset
+        let ne_wire = container_wire(
+            1,
+            0,
+            &values,
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckNeVerify,
+            ]),
+            &transcript_wire(&PROVER_FIXTURE),
+        );
+        let error = crate::Multiproof::<u8, u8, LockSubsetEngine>::try_from(ne_wire.as_slice())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::InstructionNotInSet { tag: 21 })
+        ));
+        // the full table carries the guard, and the policy subset
+        // carries the comparison checks
+        assert_eq!(
+            crate::Multiproof::<u8, u8, FullSet>::try_from(ne_wire.as_slice())
+                .unwrap()
+                .encode(),
+            ne_wire
+        );
+        assert!(
+            crate::Multiproof::<u8, u8, PolicySubsetEngine>::try_from(ne_wire.as_slice()).is_ok()
+        );
+
+        // the prover-form signature check of tag 14 leaves the policy
+        // subset, and the lock subset carries the prover form
+        let detached_wire = container_wire(
+            1,
+            0,
+            &values,
+            &transcript_wire(&[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignature,
+            ]),
+            &transcript_wire(&PROVER_FIXTURE),
+        );
+        let error =
+            crate::Multiproof::<u8, u8, PolicySubsetEngine>::try_from(detached_wire.as_slice())
+                .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::InstructionNotInSet { tag: 14 })
+        ));
+        assert!(
+            crate::Multiproof::<u8, u8, LockSubsetEngine>::try_from(detached_wire.as_slice())
+                .is_ok()
+        );
+    }
+
+    /// Each restricted engine rejects the rebind of a container whose
+    /// verifier instruction leaves the target set.
+    #[test]
+    fn test_restricted_engines_rebind_rejections() {
+        // the policy container carries the check-ne guard of tag 21;
+        // the lock subset carries the comparison checks 20 only, over
+        // the tags 0 to 20
+        let policy = restricted_build::<PolicySubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckNeVerify,
+            ],
+            PROVER_FIXTURE.as_slice(),
+        )
+        .unwrap();
+        let error = policy.rebind::<LockSubsetEngine>().unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::InstructionNotInSet { tag: 21 })
+        ));
+
+        // the lock container carries the preimage check of tag 16; the
+        // policy subset carries the verify form of tag 17 only
+        let lock = restricted_build::<LockSubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckPreimage,
+            ],
+            PROVER_FIXTURE.as_slice(),
+        )
+        .unwrap();
+        let error = lock.rebind::<PolicySubsetEngine>().unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::InstructionNotInSet { tag: 16 })
+        ));
+    }
+
+    /// Each restricted engine rejects a prover transcript that ends
+    /// above its proof-value cap, and carries a transcript at the cap.
+    #[test]
+    fn test_restricted_engines_prover_value_cap() {
+        // the lock engine carries one proof value: one dup rejects
+        let mut over = Vec::from(PROVER_FIXTURE);
+        over.push(Instruction::Dup);
+        let error = restricted_build::<LockSubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::CheckEqVerify,
+            ],
+            over.as_slice(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::ProverEndDepth { depth: 2, max: 1 })
+        ));
+
+        // the policy engine carries sixteen: fifteen dups land at the
+        // cap of sixteen, and one more rejects
+        let mut at_cap = Vec::from(PROVER_FIXTURE);
+        for _ in 0..15 {
+            at_cap.push(Instruction::Dup);
+        }
+        let wide = restricted_build::<PolicySubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignatureVerify,
+            ],
+            at_cap.as_slice(),
+        )
+        .unwrap();
+        let decoded =
+            crate::Multiproof::<u8, u8, PolicySubsetEngine>::try_from(wide.encode().as_slice())
+                .unwrap();
+        assert_eq!(decoded, wide, "sixteen proof values fit the cap");
+        at_cap.push(Instruction::Dup);
+        let error = restricted_build::<PolicySubsetEngine>(
+            &[
+                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
+                Instruction::Squeeze,
+                Instruction::Push(ValueIndex::new(3)),
+                Instruction::CheckDetachedSignatureVerify,
+            ],
+            at_cap.as_slice(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Transcript(multi_transcript::Error::ProverEndDepth { depth: 17, max: 16 })
         ));
     }
 

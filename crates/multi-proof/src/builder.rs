@@ -16,7 +16,7 @@ use crate::multiproof::{
 };
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
 use multi_codec::Codec;
-use multi_transcript::{Instruction, Transcript, TranscriptRole};
+use multi_transcript::{Transcript, TranscriptRole};
 
 /// The step-by-step constructor of one Multiproof container.
 ///
@@ -61,8 +61,8 @@ pub struct Builder<P, F, E: Engine = crate::engine::FullSet> {
     family: F,
     hash_sigil: Codec,
     public_values: Vec<PublicValue>,
-    verifier_instructions: Vec<Instruction>,
-    prover_instructions: Vec<Instruction>,
+    verifier_instructions: Vec<E::Instructions>,
+    prover_instructions: Vec<E::Instructions>,
     engine: core::marker::PhantomData<fn() -> E>,
 }
 
@@ -164,8 +164,11 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// Set the instructions of the verifier transcript; the builder
     /// applies the verifier rules and the static stack-shape check at
     /// build time. The set replaces the instructions of an earlier call.
+    ///
+    /// The instructions carry the instruction type of the engine, and
+    /// every member of the type is inside the engine set by construction.
     #[must_use]
-    pub fn verifier(mut self, instructions: Vec<Instruction>) -> Self {
+    pub fn verifier(mut self, instructions: Vec<E::Instructions>) -> Self {
         self.verifier_instructions = instructions;
         self
     }
@@ -174,11 +177,13 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// are empty by default, and the prover transcript of the container
     /// is empty when no instruction arrives or when the set is empty.
     ///
+    /// The instructions carry the instruction type of the engine, and
+    /// every member of the type is inside the engine set by construction.
     /// The builder applies the prover rules, the static stack-shape
     /// check, and the maximum final depth of the engine at build time.
     /// The set replaces the instructions of an earlier call.
     #[must_use]
-    pub fn prover(mut self, instructions: Vec<Instruction>) -> Self {
+    pub fn prover(mut self, instructions: Vec<E::Instructions>) -> Self {
         self.prover_instructions = instructions;
         self
     }

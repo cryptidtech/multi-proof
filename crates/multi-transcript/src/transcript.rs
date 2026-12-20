@@ -62,15 +62,13 @@ impl<S: InstructionSet> Transcript<S> {
     /// Build a transcript and apply the role rules and the stack-shape
     /// check, with the default proof-value limit of one.
     ///
-    /// Each instruction of the full table converts through
-    /// [`InstructionSet::from_instruction`], so an instruction outside the
-    /// set rejects with [`Error::InstructionNotInSet`].
+    /// The instructions carry the set type of the transcript, and the
+    /// validation reads them through [`InstructionSet::to_instruction`].
     ///
     /// # Errors
     ///
-    /// Returns every rejection of [`Transcript::validate`] and
-    /// [`Error::InstructionNotInSet`].
-    pub fn new(role: TranscriptRole, instructions: Vec<Instruction>) -> Result<Self, Error> {
+    /// Returns every rejection of [`Transcript::validate`].
+    pub fn new(role: TranscriptRole, instructions: Vec<S>) -> Result<Self, Error> {
         Self::with_proof_values(role, instructions, 1)
     }
 
@@ -85,24 +83,30 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// Returns every rejection of [`Transcript::validate`] and
     /// [`Error::InstructionNotInSet`].
+    /// Build a transcript with the maximum final depth of a prover run.
+    ///
+    /// The validation runs on the instructions of `S`: each one converts
+    /// to the full table through [`InstructionSet::to_instruction`], and
+    /// the role rules and the stack-shape check read the full table. The
+    /// prover validation accepts a final stack depth inside
+    /// `1..=max_proof_values`. The engine of the run selects the maximum
+    /// through its engine type; [`Transcript::new`]
+    /// uses the limit of one.
+    ///
+    /// # Errors
+    ///
+    /// Returns every rejection of [`Transcript::validate`].
     pub fn with_proof_values(
         role: TranscriptRole,
-        instructions: Vec<Instruction>,
+        instructions: Vec<S>,
         max_proof_values: usize,
     ) -> Result<Self, Error> {
-        Self::validate(role, &instructions, max_proof_values)?;
-        let owned: Vec<S> = instructions
+        let table = instructions
             .iter()
-            .map(|instruction| {
-                S::from_instruction(*instruction).ok_or(Error::InstructionNotInSet {
-                    tag: instruction.tag(),
-                })
-            })
-            .collect::<Result<Vec<S>, Error>>()?;
-        Ok(Self {
-            role,
-            instructions: owned,
-        })
+            .map(|instruction| instruction.to_instruction())
+            .collect::<Vec<Instruction>>();
+        Self::validate(role, &table, max_proof_values)?;
+        Ok(Self { role, instructions })
     }
 
     /// The role of the transcript.
@@ -236,8 +240,22 @@ impl<S: InstructionSet> Transcript<S> {
             instructions.push(instruction);
             rest = after;
         }
-        let transcript = Self::with_proof_values(role, instructions, max_proof_values)?;
-        Ok((transcript, rest))
+        Self::validate(role, &instructions, max_proof_values)?;
+        let owned = instructions
+            .into_iter()
+            .map(|instruction| {
+                S::from_instruction(instruction).ok_or(Error::InstructionNotInSet {
+                    tag: instruction.tag(),
+                })
+            })
+            .collect::<Result<Vec<S>, Error>>()?;
+        Ok((
+            Self {
+                role,
+                instructions: owned,
+            },
+            rest,
+        ))
     }
 
     /// Apply the role rules and the static stack-shape check to one
@@ -441,17 +459,18 @@ mod tests {
         assert!(matches!(err, Error::StackUnderflow { instruction: 27 }));
     }
 
-    /// an instruction outside the instruction set rejects in the
-    /// constructor and in the decoder
+    /// an instruction outside the instruction set rejects in the decoder,
+    /// and a decoder of the full table accepts the same wire
     #[test]
     fn test_instruction_not_in_set() {
-        // dup is outside PlainSet
-        let instructions = vec![
-            Instruction::Push(ValueIndex::new(0)),
-            Instruction::Dup,
-            Instruction::CheckPreimage,
-        ];
-        let err = Transcript::<PlainSet>::new(TranscriptRole::Verifier, instructions).unwrap_err();
+        // a wire of push(0), dup, and check_preimage under the full
+        // table: dup is outside PlainSet
+        let mut bytes = 3u64.encode_into();
+        bytes.extend(0u64.encode_into());
+        bytes.extend(0u64.encode_into());
+        bytes.extend(2u64.encode_into());
+        bytes.extend(16u64.encode_into());
+        let err = Transcript::<PlainSet>::decode(&bytes, TranscriptRole::Verifier).unwrap_err();
         assert!(matches!(err, Error::InstructionNotInSet { tag: 2 }));
         assert_eq!(err.kind(), "InstructionNotInSet");
         // a wire that the full table accepts as a verifier transcript:
@@ -485,7 +504,14 @@ mod tests {
         ];
         let full =
             Transcript::<Instruction>::new(TranscriptRole::Verifier, instructions.clone()).unwrap();
-        let small = Transcript::<PlainSet>::new(TranscriptRole::Verifier, instructions).unwrap();
+        let small = Transcript::<PlainSet>::new(
+            TranscriptRole::Verifier,
+            instructions
+                .iter()
+                .filter_map(|i| PlainSet::from_instruction(*i))
+                .collect(),
+        )
+        .unwrap();
         assert_eq!(full.encode(), small.encode());
     }
 

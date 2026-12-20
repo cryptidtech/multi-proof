@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::Transcript;
 use crate::role::TranscriptRole;
+use crate::{InstructionSet, Transcript};
 use core::fmt;
+use core::marker::PhantomData;
 use multi_trait::TryDecodeFrom;
 use multi_util::EncodedVarbytes;
 use serde::{
@@ -12,7 +13,7 @@ use serde::{
 /// decode one role-prefixed transcript wire payload: the leading role
 /// varuint names the role, and the rest decodes as the transcript under
 /// that role, with no octets after it
-fn from_wire<E>(wire: &[u8]) -> Result<Transcript, E>
+fn from_wire<S: InstructionSet, E>(wire: &[u8]) -> Result<Transcript<S>, E>
 where
     E: Error,
 {
@@ -21,7 +22,7 @@ where
     let role = TranscriptRole::from_id(role_id).map_err(|_| Error::custom("reserved role id"))?;
     wire = rest;
     let (transcript, rest) =
-        Transcript::decode(wire, role).map_err(|e| Error::custom(e.to_string()))?;
+        Transcript::<S>::decode(wire, role).map_err(|e| Error::custom(e.to_string()))?;
     if !rest.is_empty() {
         return Err(Error::custom("trailing octets follow the transcript"));
     }
@@ -30,7 +31,10 @@ where
 
 /// assemble the transcript from the decoded role name and the decoded
 /// transcript wire, and reject octets after the transcript
-fn from_parts<E, N, W>(role_name: Option<N>, transcript_wire: Option<W>) -> Result<Transcript, E>
+fn from_parts<S: InstructionSet, E, N, W>(
+    role_name: Option<N>,
+    transcript_wire: Option<W>,
+) -> Result<Transcript<S>, E>
 where
     E: Error,
     N: AsRef<str>,
@@ -43,7 +47,7 @@ where
         .map_err(|_| Error::custom("unknown role name"))?;
     let wire = transcript_wire.ok_or_else(|| Error::missing_field("transcript"))?;
     let (transcript, rest) =
-        Transcript::decode(wire.as_ref(), role).map_err(|e| Error::custom(e.to_string()))?;
+        Transcript::<S>::decode(wire.as_ref(), role).map_err(|e| Error::custom(e.to_string()))?;
     if !rest.is_empty() {
         return Err(Error::custom("trailing octets follow the transcript"));
     }
@@ -51,7 +55,7 @@ where
 }
 
 /// Deserialize instance of [`crate::Transcript`]
-impl<'de> Deserialize<'de> for Transcript {
+impl<'de, S: InstructionSet> Deserialize<'de> for Transcript<S> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -65,10 +69,10 @@ impl<'de> Deserialize<'de> for Transcript {
             Transcript,
         }
 
-        struct TranscriptVisitor;
+        struct HumanVisitor<S>(PhantomData<fn() -> S>);
 
-        impl<'de> Visitor<'de> for TranscriptVisitor {
-            type Value = Transcript;
+        impl<'de, S: InstructionSet> Visitor<'de> for HumanVisitor<S> {
+            type Value = Transcript<S>;
 
             fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt.write_str("struct transcript")
@@ -120,16 +124,16 @@ impl<'de> Deserialize<'de> for Transcript {
         }
 
         if deserializer.is_human_readable() {
-            deserializer.deserialize_struct("transcript", FIELDS, TranscriptVisitor)
+            deserializer.deserialize_struct("transcript", FIELDS, HumanVisitor(PhantomData))
         } else {
             // `deserialize_byte_buf` with a visitor that accepts borrowed
             // and owned bytes, plus a byte-sequence drain, works with
             // `serde_cbor_2`, reader-based decoders, and the
             // schema-less binary decoders `postcard` and `serde_bare`.
-            struct WireVisitor;
+            struct WireVisitor<S>(PhantomData<fn() -> S>);
 
-            impl<'de> Visitor<'de> for WireVisitor {
-                type Value = Transcript;
+            impl<'de, S: InstructionSet> Visitor<'de> for WireVisitor<S> {
+                type Value = Transcript<S>;
 
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                     f.write_str("role-prefixed transcript wire bytes")
@@ -168,7 +172,7 @@ impl<'de> Deserialize<'de> for Transcript {
                 }
             }
 
-            deserializer.deserialize_byte_buf(WireVisitor)
+            deserializer.deserialize_byte_buf(WireVisitor(PhantomData))
         }
     }
 }

@@ -5,7 +5,7 @@ use crate::multiproof::{GenericValue, Multiproof};
 use crate::public_value::{PublicValue, Reference};
 use core::{fmt, marker::PhantomData};
 use multi_base::{Base, decode};
-use multi_transcript::{Instruction, Transcript, TranscriptRole};
+use multi_transcript::{Transcript, TranscriptRole};
 use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, Visitor},
@@ -94,7 +94,7 @@ where
     let code = crate::multiproof::decode_hash_sigil(&sigil_bytes)
         .map_err(|e| Error::custom(e.to_string()))?;
     let (verifier, rest) =
-        Transcript::<Instruction>::decode(verifier_wire.as_slice(), TranscriptRole::Verifier)
+        Transcript::<E::Instructions>::decode(verifier_wire.as_slice(), TranscriptRole::Verifier)
             .map_err(|e| Error::custom(e.to_string()))?;
     if !rest.is_empty() {
         return Err(Error::custom("trailing octets follow the transcript"));
@@ -107,7 +107,7 @@ where
     let builder = match prover_wire {
         None => builder,
         Some(prover_wire) => {
-            let (prover, rest) = Transcript::<Instruction>::decode_with_proof_values(
+            let (prover, rest) = Transcript::<E::Instructions>::decode_with_proof_values(
                 prover_wire.as_slice(),
                 TranscriptRole::Prover,
                 E::MAX_PROOF_VALUES,

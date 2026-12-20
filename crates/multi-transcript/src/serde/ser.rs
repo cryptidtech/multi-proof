@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::Transcript;
+use crate::{InstructionSet, Transcript};
 use multi_base::Base;
 use multi_trait::EncodeInto;
 use multi_util::Varbytes;
 use serde::ser::{self, SerializeStruct};
 
 /// Serialize instance of [`crate::Transcript`]
-impl ser::Serialize for Transcript {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+impl<S: InstructionSet> ser::Serialize for Transcript<S> {
+    fn serialize<Ser>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error>
     where
-        S: ser::Serializer,
+        Ser: ser::Serializer,
     {
         if serializer.is_human_readable() {
             let transcript = Varbytes::encoded_new(Base::Base58Btc, self.encode());

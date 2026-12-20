@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "multi-base",
  "multi-codec",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "multi-sponge"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake2",
  "digest 0.11.3",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "multi-transcript"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "multi-base",
  "multi-trait",

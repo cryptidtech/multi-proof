@@ -5,6 +5,46 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-19
+
+The digest transcript release. The Keccak-f1600 sponge duplex retires,
+and the crate carries a digest transcript over any digest function
+with a 64-byte output. No compatibility path with the 0.4.0 duplex
+ships: the same absorb history derives different challenges under the
+two constructions.
+
+### Breaking
+
+- **The sponge retires.** `Multisponge`, `SpongeMode`, the mode
+  module, the error module, `MAX_CHALLENGE_BYTES`, and the `fips`
+  feature leave the crate: `append_label` and `challenge_bytes`
+  retire with the duplex, and no public function takes an output
+  length. The state and one challenge are
+  one digest of 64 bytes, and no function returns a part of a digest.
+
+### Changed
+
+- **The digest transcript.** `DigestTranscript<D>` holds one state of
+  64 bytes over a digest function with a 64-byte output, and carries
+  `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. Each
+  operation is one computation of the digest function, the squeeze is
+  two, and each operand rides a one-octet operation tag and its
+  big-endian 64-bit length, so an operand of any length is valid. The
+  default alias is `Sha512Transcript` over `sha2::Sha512`.
+- **The digest selection.** `AnyTranscript::from_sigil` builds the
+  transcript from a multicodec sigil: SHA2-512 always compiles,
+  SHA3-512 compiles behind the `sha3` feature, BLAKE2b-512 compiles
+  behind the `blake2` feature, and every other sigil, including the
+  sigils of functions with an output other than 64 bytes, gives
+  `UnsupportedHash`.
+- **Packaging.** The crate adds `#![no_std]`, and the dependencies
+  become `digest` and `sha2` with no default features, with `sha3`
+  and `blake2` as optional dependencies behind the default features
+  `sha3` and `blake2`; `tiny-keccak` leaves. The known-answer vectors
+  pin a squeeze with no absorb, one absorb, two absorbs, two
+  squeezes, and an empty label, each for SHA2-512, SHA3-512, and
+  BLAKE2b-512.
+
 ## [0.4.0] - 2026-11-29
 
 ### Breaking

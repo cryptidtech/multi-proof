@@ -5,6 +5,63 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-19
+
+The instruction set release. `Command` becomes `Instruction`, the
+tag table grows to 30 with the plain-check zoo, the inline threshold,
+the group threshold, and the possession pair, and an engine picks its
+subset of the table as one `InstructionSet` type. `squeeze` reads no
+length operand and pushes 64 challenge octets. The run semantics
+become a specification with conformance vectors. No compatibility
+path with 0.3.0 ships: a 0.3.0 prover transcript with the old length
+operand of `squeeze` fails the static shape check.
+
+### Breaking
+
+- **The rename to instructions.** `Command` becomes `Instruction`,
+  and the rename changes each public name that holds `Command`.
+  `command.rs` becomes `instruction.rs`, a command list becomes the
+  instruction list of `Transcript`, and the public items and messages
+  name their instructions now. The instruction bytes for the tags 0
+  to 19 do not change, except that `squeeze` reads no length.
+- **`squeeze` reads no length.** The `squeeze` instruction drops the
+  length operand and pushes 64 challenge octets for its label, so the
+  stack effect is `label -- challenge`, and the length cap leaves the
+  crate. A 0.3.0 prover transcript with the length operand fails the
+  static stack-shape check, because it ends with two values.
+
+### Changed
+
+- **The instruction set type.** The `InstructionSet` trait selects
+  the instructions an engine supports: `from_instruction` returns
+  `None` for an instruction outside the set, `to_instruction` returns
+  the instruction of the full table, and `Transcript<S>` is generic
+  over its set with the full table `Instruction` as the default set,
+  so a transcript of one set cannot hold an instruction outside the
+  set.
+- **The instructions 20 to 30 join the table.** The plain-check zoo
+  arrives as verify forms: `CheckEqVerify` (20), `CheckNeVerify` (21),
+  `CheckRangeVerify` (22), `CheckPrefixVerify` (23),
+  `CheckInSetVerify` (24), and `CheckMemberVerify` (25). The inline
+  threshold arrives as `CheckThreshold` (26) with its `Verify` form
+  (27) over the `ThresholdMinimum` and `ThresholdSigners` operand
+  newtypes, with `MAX_THRESHOLD_SIGNERS` of 32 and one validating
+  constructor that requires `1 <= minimum <= signers <= 32`.
+  `CheckGroupThresholdVerify` (28) checks a signed group, and the
+  possession pair `ProvePossession` (29) and `CheckPossessionVerify`
+  (30) joins it. The `TranscriptRole` allow rules cover the new
+  instructions: the verifier rejects the three generation
+  instructions `Sign`, `Encapsulate`, and `ProvePossession`, and the
+  prover rejects the check instructions.
+- **The run-semantics specification and the conformance vectors.**
+  `SEMANTICS.md` states the run semantics of the instruction table
+  one time, and the `conformance` feature adds pure data: each
+  `Vector` names one run case and carries the public values, the
+  bindings, and the scripted check results a harness binds, so every
+  interpreter of the stack instruction set proves the same vectors.
+  The vectors change with `squeeze`, and each vector that uses it
+  carries no length.
+
 ## [0.3.0] - 2026-12-15
 
 The stack command set release. The instruction and program model of

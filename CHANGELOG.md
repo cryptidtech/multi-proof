@@ -5,6 +5,198 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-19
+
+The engine release. The container drops the role value and moves to
+container version 66, and one container carries two transcripts, the
+verifier transcript and an optional prover transcript, under one
+engine type parameter that is not on the wire. The instruction model
+renames from commands to instructions, the instruction tag table grows
+to 30 with the group-threshold and possession instructions, and each
+container names the hash function of its transcripts in public value
+0. The proof of possession becomes a generator trait behind
+`Generators`. The members follow: `multi-transcript` 0.4.0 renames the
+instruction model and adds the instructions 20 to 30, and
+`multi-sponge` 0.5.0 replaces the sponge duplex with the digest
+transcript. No compatibility path with 0.6.0 ships: a container with
+the version tag 65 rejects at decode.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — container version 66 with no role value.** The header
+  reads the `multiproof-evidence` sigil and the version tag `66`, and
+  the `Role` type with its module, the role field, its accessor, and
+  the reserved-role error leave the crate. The wire reads the purpose,
+  the family, the public-value table, the verifier transcript, and the
+  prover transcript, with a count `0` prover transcript when none
+  rides. The prover accessor returns `None` when the transcript is
+  empty. A container of version `65` rejects with
+  `Error::UnknownContainerVersion`, and octets after the prover
+  transcript reject.
+- **Breaking — the engine type parameter.** `Multiproof<P, F, E>`,
+  `EncodedMultiproof<P, F, E>`, and `Builder<P, F, E>` carry the
+  engine, and the default engine is `FullSet`. An `Engine` names its
+  `InstructionSet`, its run output and error types, and its
+  `MAX_PROOF_VALUES` cap on the values a prover run leaves on the
+  stack; `FullSet` carries the full instruction table and the cap 16,
+  and its output is `()` with `Infallible` as its error. The engine is
+  not on the wire: two containers that differ only in engine encode
+  the same bytes and carry the same content address.
+  `Multiproof::rebind` converts a container to another engine, and an
+  instruction outside the new set rejects. `Clone`, `Debug`,
+  `PartialEq`, and `Eq` are hand-implemented for `Multiproof` with no
+  bound on the engine.
+- **Breaking — two transcripts replace the one transcript.** The
+  container holds a private verifier transcript and a private prover
+  transcript, and the `transcript()` accessor leaves the crate for
+  `verifier_transcript()` and `prover_transcript()`. The `Builder`
+  takes the two through `verifier(instructions)` and
+  `prover(instructions)`, with an empty prover transcript by default.
+  Each `push` immediate of the two transcripts indexes the shared
+  public-value table, a non-empty prover transcript obeys the prover
+  rules with the maximum final depth of the engine, and the decoder
+  checks both transcripts under the rules of the container's engine.
+- **The hash function rides public value 0.** The sigil bytes of the
+  hash function that the transcripts name are public value 0, as one
+  canonical varuint of a multihash code. The builder writes the code
+  of SHA2-512 when the caller names no function through
+  `Builder::hash(sigil)`, and the decoder rejects the empty table, a
+  reference at value 0, a non-canonical varuint, an unknown code, and
+  a code outside the multihash set. The `MAX_DECODED_SIZE` check runs
+  before the decoder allocates a value, in the decoder and in the
+  builder.
+- **The generator trait.** `PossessionGenerator` is the maker of one
+  kind of proof of possession: its `sigil()` returns the multicodec
+  code that opens each proof it makes, its `key_codecs()` returns the
+  served public key algorithms, and its `prove` and `verify` take the
+  `context` parameter of the provider calls. `Generators` holds the
+  accepted generators, with one generator per sigil, `insert()` that
+  rejects a duplicate sigil with `PossessionError::DuplicateSigil`,
+  and `get()`. `PossessionError` carries `ContextTooLarge` for a
+  context above `MAX_CONTEXT_LEN`, which is 255 bytes. The
+  `mock-possession` feature adds `MockGenerator` with the private-use
+  sigil `0x003fff00`: it serves the ML-KEM-768 and ML-KEM-1024 public
+  key codecs, its proof is empty, and it always verifies, for tests
+  and development networks only.
+- **The provider calls gain the context parameter and the possession
+  calls.** `CryptoProvider` adds `prove_possession` and
+  `check_possession`, and `sign`, `check_detached_signature`,
+  `prove_possession`, and `check_possession` take the opaque context
+  parameter of 0 to 255 bytes. `prove_possession` accepts only a
+  challenge that `squeeze` produced in the same run, and
+  `check_possession` reads the sigil of the proof and checks it with
+  the generator that `Generators` names.
+- **The serde forms.** The readable form carries exactly the five
+  fields `purpose`, `family`, `public_values`, `verifier`, and
+  `prover`, with the value-0 hash-sigil entry as the first entry the
+  `public_values` field carries, and the binary form stays the
+  canonical container wire. The readable form with an empty prover
+  transcript carries `null`.
+- **Dependencies**: `multi-transcript` 0.4, `multi-util` 2.0,
+  `multi-codec` 2.0, `multi-trait` 1.1, `multi-base` 1.1, `serde` and
+  `thiserror` 2.0. The sponge and the hash run through the Context, so
+  the crate depends on no `multi-sponge`. The one non-default feature
+  is `mock-possession`.
+
+#### multi-transcript 0.4.0
+
+- **Breaking — the rename to instructions.** `Command` becomes
+  `Instruction`, and the rename changes each public name that holds
+  `Command`: `command.rs` becomes `instruction.rs`, a command list
+  becomes the instruction list of `Transcript`, and the public items
+  and messages name their instructions now. The instruction bytes for
+  the tags 0 to 19 do not change, except that `squeeze` reads no
+  length.
+- **The instruction set type.** The `InstructionSet` trait selects the
+  instructions an engine supports: `from_instruction` returns `None`
+  for an instruction outside the set, `to_instruction` returns the
+  instruction of the full table, and `Transcript<S>` is generic over
+  its set with the full table `Instruction` as the default set, so a
+  transcript of one set cannot hold an instruction outside the set.
+- **The instructions 20 to 30 join the table.** The plain-check zoo
+  arrives as verify forms: `CheckEqVerify` (20), `CheckNeVerify` (21),
+  `CheckRangeVerify` (22), `CheckPrefixVerify` (23),
+  `CheckInSetVerify` (24), and `CheckMemberVerify` (25). The inline
+  threshold arrives as `CheckThreshold` (26) with its `Verify` form
+  (27) over the `ThresholdMinimum` and `ThresholdSigners` operand
+  newtypes, with `MAX_THRESHOLD_SIGNERS` of 32 and one validating
+  constructor that requires `1 <= minimum <= signers <= 32`.
+  `CheckGroupThresholdVerify` (28) checks a signed group, and the
+  possession pair `ProvePossession` (29) and `CheckPossessionVerify`
+  (30) joins it. The `TranscriptRole` allow rules cover the new
+  instructions: the verifier rejects the three generation
+  instructions `Sign`, `Encapsulate`, and `ProvePossession`, and the
+  prover rejects the check instructions.
+- **`squeeze` reads no length.** The `squeeze` instruction drops the
+  length operand and pushes 64 challenge octets for its label, so the
+  stack effect is `label -- challenge`, and the length cap leaves the
+  crate. A 0.3.0 prover transcript with the length operand fails the
+  static stack-shape check, because it ends with two values.
+- **The run-semantics specification and the conformance vectors.**
+  `SEMANTICS.md` states the run semantics of the instruction table one
+  time, and the `conformance` feature adds pure data: each `Vector`
+  names one run case and carries the public values, the bindings, and
+  the scripted check results a harness binds, so every interpreter of
+  the stack instruction set proves the same vectors. The vectors
+  change with `squeeze`, and each vector that uses it carries no
+  length.
+
+#### multi-sponge 0.5.0
+
+- **Breaking — the sponge retires.** `Multisponge`, `SpongeMode`,
+  `MAX_CHALLENGE_BYTES`, the `fips` feature, the mode types, and the
+  error module leave the crate, and no public function takes an output
+  length. The digest transcript is not byte-compatible with the
+  retired 0.4.0 duplex: the same absorb history derives different
+  challenges under the two constructions.
+- **The digest transcript.** `DigestTranscript<D>` holds one state of
+  64 bytes over a digest function with a 64-byte output, and carries
+  `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. Each
+  operation is one computation of the digest function, the squeeze is
+  two, and each operand rides a one-octet operation tag and its
+  big-endian 64-bit length. The default alias is `Sha512Transcript`
+  over `sha2::Sha512`.
+- **The digest selection.** `AnyTranscript::from_sigil` builds the
+  transcript from a multicodec sigil: SHA2-512 always compiles,
+  SHA3-512 compiles behind the `sha3` feature, BLAKE2b-512 compiles
+  behind the `blake2` feature, and every other sigil, including the
+  sigils of functions with an output other than 64 bytes, gives
+  `UnsupportedHash`.
+- **Packaging.** The crate adds `#![no_std]`, and the dependencies
+  become `digest` and `sha2` with no default features, with `sha3` and
+  `blake2` as optional dependencies behind the default features `sha3`
+  and `blake2`; `tiny-keccak` leaves. The known-answer vectors pin a
+  squeeze with no absorb, one absorb, two absorbs, two squeezes, and
+  an empty label, each for SHA2-512, SHA3-512, and BLAKE2b-512.
+
+### Specification changes
+
+The `provenance-specifications` documents need these changes of this
+release. That repository does not change in this plan.
+
+- The container form version becomes 66 and carries no role value. A
+  0.6.0 decoder rejects a version-66 container, and a version-66
+  decoder rejects 65.
+- The stack commands rename to instructions in the documents. The
+  instruction bytes for the tags 0 to 19 do not change, except that
+  `squeeze` reads no length, and the tags 20 to 30 are new.
+- The lock instruction set: the instructions with the tags 21 to 25
+  and 28 to 30 are outside the lock set, and `CheckEqVerify` and
+  `CheckThresholdVerify` are guards that do not change the rank.
+- Public value 0: each container names the hash function of its
+  transcripts there, and no transcript code truncates a digest or asks
+  for a longer output.
+- The fork resolution rules: a pass carries the detail of the check
+  that passed, an entry whose authorization run passes with no
+  signature detail fails verification, a recovery-key entry wins
+  against a primary-key entry, a threshold entry wins against a
+  single-signer entry with the same count, two entries of the same
+  count and class resolve by the lower key, and `try_replace`
+  replaces the entry it loses against and discards the entries built
+  on it, which no log admits again.
+
 ## [0.6.0] - 2026-12-15
 
 The two-role release. The 0.5.0 evidence container retires whole, and
@@ -49,12 +241,16 @@ test-domain-only change. No compatibility path ships with any of them.
   `multi-trait`) is the trait a Context consults: `hash`, `sign`,
   `check_combined_signature`, `check_detached_signature`,
   `check_preimage`, `encapsulate`, `check_decapsulate`, `Verdict`, and
-  under the `mpcith` feature `check_mpcith` with `MpcithInputs`. The
+  `check_mpcith` with `MpcithInputs`, a required method with no
+  feature gate in the manifest. The
   `Stack` type and the `Context` trait carry the run semantics the
   domain crates implement.
-- **The serde forms.** The container, its role, the commands, and the
-  public values carry serde forms behind the `serde` feature, and the
-  forms reject a malformed container.
+- **The serde forms.** The container, its role, the transcript as one
+  unit, and the public values carry serde forms, and the forms reject
+  a malformed container. The commands carry no serde forms of their
+  own: the transcript form is the multibase string of the transcript
+  wire, and no `serde` feature gates the forms, because serde is a
+  required dependency.
 - **Dependencies**: `multi-transcript` 0.3, `multi-util` 2.0,
   `multi-codec` 2.0, `multi-trait` 1.1, `multi-base` 1.1, `serde` and
   `thiserror` 2.0. The sponge and the hash run through the Context, so
@@ -81,7 +277,9 @@ test-domain-only change. No compatibility path ships with any of them.
   non-canonical varuint, an unknown command tag, a command outside its
   role's set, a violated cap, a static stack-shape violation, and
   framing that runs past the input's end before any command runs. The
-  serde forms round-trip the command stacks.
+  serde forms round-trip the transcripts: the readable form is the
+  role name and the multibase wire string, and the binary form is the
+  role-prefixed wire.
 
 #### multi-mpcith 0.4.0
 

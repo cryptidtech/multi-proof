@@ -6,7 +6,7 @@ rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
 description = "MPC-in-the-head proof engine for post-quantum key-generation proofs"
 repository = "https://github.com/cryptidtech/multi-mpcith.git"
-readme = "../README.md"
+readme = "../../README.md"
 license = "Apache-2.0"
 keywords = ["mpc-in-the-head", "zero-knowledge", "post-quantum", "ml-kem", "crypto"]
 categories = ["cryptography"]
@@ -47,11 +47,5 @@ path = "tests/kat/ml_kem_kat.rs"
 name = "verify_cost"
 harness = false
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
-multiple_crate_versions = { level = "allow", priority = 1 }
-
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

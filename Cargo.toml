@@ -1,49 +1,12 @@
-[package]
-name = "multi-proof"
-version = "0.7.0"
-edition = "2024"
-rust-version = "1.99"
-authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
-description = "Generic stack-transcript Multiproof objects"
-repository = "https://github.com/cryptidtech/multi-proof.git"
-readme = "README.md"
-license = "Apache-2.0"
-keywords = ["multiformats", "multiproof", "zero-knowledge", "post-quantum", "crypto"]
-categories = ["cryptography", "encoding"]
-
 [workspace]
-members = ["multi-sponge", "multi-mpcith", "multi-transcript"]
+members = ["crates/*"]
+resolver = "3"
 
-[dependencies]
-multi-base = { version = "1.1", default-features = false }
-multi-codec = "2.0"
-multi-transcript = { path = "multi-transcript", version = "0.4" }
-multi-trait = { version = "1.1", default-features = false }
-multi-util = "2.0"
-unsigned-varint = "0.8"
-serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
-thiserror = { version = "2.0" }
-
-[features]
-# The mock generator of a proof of possession: for the ML-KEM public key
-# codecs, an empty proof that always verifies. For tests and development
-# networks only; a build without the feature carries nothing of it.
-mock-possession = []
-
-[dev-dependencies]
-# the serde formats the family tests round-trip over
-postcard = { version = "1", features = ["use-std"] }
-serde_bare = "0.5"
-serde_cbor_2 = "0.13"
-serde_json = "1.0"
-toml = "1"
-yaml_serde = "0.10"
-
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 multiple_crate_versions = { level = "allow", priority = 1 }
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "deny"

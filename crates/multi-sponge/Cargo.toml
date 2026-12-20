@@ -6,7 +6,7 @@ rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
 description = "Digest absorb-challenge proof transcript data"
 repository = "https://github.com/cryptidtech/multi-sponge.git"
-readme = "../README.md"
+readme = "../../README.md"
 license = "Apache-2.0"
 keywords = ["multiformats", "transcript", "zero-knowledge", "post-quantum", "crypto"]
 categories = ["cryptography", "encoding"]
@@ -27,11 +27,5 @@ hex = "0.4"
 # a second SHA2-512 reference for the digest-bound compile_fail doctest
 sha2 = { version = "0.11", default-features = false }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
-multiple_crate_versions = { level = "allow", priority = 1 }
-
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

@@ -12,6 +12,9 @@ keywords = ["multiformats", "transcript", "zero-knowledge", "post-quantum", "cry
 categories = ["cryptography", "encoding"]
 
 [features]
+# The conformance vectors of the run semantics: pure data that every
+# interpreter of the stack command set proves with the same vectors.
+conformance = []
 default = []
 # Serde forms for the transcript: a human-readable serializer gets a struct
 # of named fields with the multibase string form, and a binary serializer

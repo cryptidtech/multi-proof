@@ -111,6 +111,10 @@
 )]
 
 pub use command::{Command, ValueIndex};
+#[cfg(feature = "conformance")]
+pub use conformance::{
+    Binding, ErrorKind, ExpectedOutcome, ScriptedCheck, Vector, VectorValue, vectors,
+};
 pub use error::Error;
 pub use role::TranscriptRole;
 pub use transcript::{
@@ -118,6 +122,9 @@ pub use transcript::{
 };
 
 mod command;
+
+#[cfg(feature = "conformance")]
+mod conformance;
 
 mod error;
 

@@ -6,15 +6,17 @@
 //! SHA3-512, and BLAKE2b-512, over the framing of the construction. The
 //! test recomputes each case through the crate and compares.
 
+use multi_codec::Codec;
 use multi_sponge::{
     AnyTranscript, BLAKE2B_512_SIGIL, SHA2_512_SIGIL, SHA3_512_SIGIL, UnsupportedHash,
 };
 
-/// The sigils and the reference names of the three supported functions
+/// The names of the three supported functions
 /// The name explains the row that a failure message prints.
 const NAMES: [&str; 3] = ["sha2-512", "sha3-512", "blake2b-512"];
 
-const SIGILS: [u64; 3] = [SHA2_512_SIGIL, SHA3_512_SIGIL, BLAKE2B_512_SIGIL];
+/// The codecs of the three supported functions, one per `NAMES` row
+const CODECS: [Codec; 3] = [SHA2_512_SIGIL, SHA3_512_SIGIL, BLAKE2B_512_SIGIL];
 
 /// One operation of a vector: an absorb of labeled data, or a squeeze
 /// under one label
@@ -89,8 +91,8 @@ const EXPECTED_EMPTY_LABEL: [&str; 3] = [
 /// Runs one case over one function. Returns `None` for a function the
 /// build does not compile with, so a feature-off build exercises the
 /// functions it has.
-fn run(ops: &[Op], domain: &[u8], sigil: u64) -> Option<Vec<[u8; 64]>> {
-    let mut transcript = AnyTranscript::from_sigil(sigil, domain).ok()?;
+fn run(ops: &[Op], domain: &[u8], codec: Codec) -> Option<Vec<[u8; 64]>> {
+    let mut transcript = AnyTranscript::from_codec(codec, domain).ok()?;
     let mut outputs = Vec::new();
     for op in ops {
         match *op {
@@ -104,14 +106,22 @@ fn run(ops: &[Op], domain: &[u8], sigil: u64) -> Option<Vec<[u8; 64]>> {
 /// every case of the table reproduces its independent values
 #[test]
 fn test_knowledge_cases() {
+    // each name turns into its codec through the multi-codec table
+    for (name, codec) in NAMES.iter().copied().zip(CODECS) {
+        assert!(
+            matches!(Codec::try_from(name), Ok(found) if found == codec),
+            "the codec of {name}"
+        );
+    }
+
     // a squeeze with no absorb
-    for (name, sigil, expected) in NAMES
+    for (name, codec, expected) in NAMES
         .iter()
-        .zip(SIGILS)
+        .zip(CODECS)
         .zip(EXPECTED_NO_ABSORB)
-        .map(|((name, sigil), expected)| (*name, sigil, expected))
+        .map(|((name, codec), expected)| (*name, codec, expected))
     {
-        let Some(outputs) = run(&CASE_NO_ABSORB, DOMAIN, sigil) else {
+        let Some(outputs) = run(&CASE_NO_ABSORB, DOMAIN, codec) else {
             continue;
         };
         assert_eq!(
@@ -122,13 +132,13 @@ fn test_knowledge_cases() {
     }
 
     // one absorb
-    for (name, sigil, expected) in NAMES
+    for (name, codec, expected) in NAMES
         .iter()
-        .zip(SIGILS)
+        .zip(CODECS)
         .zip(EXPECTED_ONE_ABSORB)
-        .map(|((name, sigil), expected)| (*name, sigil, expected))
+        .map(|((name, codec), expected)| (*name, codec, expected))
     {
-        let Some(outputs) = run(&CASE_ONE_ABSORB, DOMAIN, sigil) else {
+        let Some(outputs) = run(&CASE_ONE_ABSORB, DOMAIN, codec) else {
             continue;
         };
         assert_eq!(
@@ -139,13 +149,13 @@ fn test_knowledge_cases() {
     }
 
     // two absorbs
-    for (name, sigil, expected) in NAMES
+    for (name, codec, expected) in NAMES
         .iter()
-        .zip(SIGILS)
+        .zip(CODECS)
         .zip(EXPECTED_TWO_ABSORBS)
-        .map(|((name, sigil), expected)| (*name, sigil, expected))
+        .map(|((name, codec), expected)| (*name, codec, expected))
     {
-        let Some(outputs) = run(&CASE_TWO_ABSORBS, DOMAIN, sigil) else {
+        let Some(outputs) = run(&CASE_TWO_ABSORBS, DOMAIN, codec) else {
             continue;
         };
         assert_eq!(
@@ -156,13 +166,13 @@ fn test_knowledge_cases() {
     }
 
     // two squeezes
-    for (name, sigil, expected) in NAMES
+    for (name, codec, expected) in NAMES
         .iter()
-        .zip(SIGILS)
+        .zip(CODECS)
         .zip(EXPECTED_TWO_SQUEEZES)
-        .map(|((name, sigil), expected)| (*name, sigil, expected))
+        .map(|((name, codec), expected)| (*name, codec, expected))
     {
-        let Some(outputs) = run(&CASE_TWO_SQUEEZES, DOMAIN, sigil) else {
+        let Some(outputs) = run(&CASE_TWO_SQUEEZES, DOMAIN, codec) else {
             continue;
         };
         assert_eq!(
@@ -178,13 +188,13 @@ fn test_knowledge_cases() {
     }
 
     // an empty label
-    for (name, sigil, expected) in NAMES
+    for (name, codec, expected) in NAMES
         .iter()
-        .zip(SIGILS)
+        .zip(CODECS)
         .zip(EXPECTED_EMPTY_LABEL)
-        .map(|((name, sigil), expected)| (*name, sigil, expected))
+        .map(|((name, codec), expected)| (*name, codec, expected))
     {
-        let Some(outputs) = run(&CASE_EMPTY_LABEL, DOMAIN, sigil) else {
+        let Some(outputs) = run(&CASE_EMPTY_LABEL, DOMAIN, codec) else {
             continue;
         };
         assert_eq!(
@@ -205,8 +215,8 @@ fn test_absorb_order_separates() {
         Op::Absorb(b"a", b"bc"),
         Op::Squeeze(b"challenge"),
     ];
-    for (name, sigil) in NAMES.iter().zip(SIGILS) {
-        let (Some(left), Some(right)) = (run(&FIRST, DOMAIN, sigil), run(&SECOND, DOMAIN, sigil))
+    for (name, codec) in NAMES.iter().zip(CODECS) {
+        let (Some(left), Some(right)) = (run(&FIRST, DOMAIN, codec), run(&SECOND, DOMAIN, codec))
         else {
             continue;
         };
@@ -217,10 +227,10 @@ fn test_absorb_order_separates() {
 /// the same inputs over two domains give different challenges
 #[test]
 fn test_domain_separates() {
-    for (name, sigil) in NAMES.iter().zip(SIGILS) {
+    for (name, codec) in NAMES.iter().zip(CODECS) {
         let (Some(left), Some(right)) = (
-            run(&CASE_NO_ABSORB, DOMAIN, sigil),
-            run(&CASE_NO_ABSORB, b"multi-sponge-kat-2", sigil),
+            run(&CASE_NO_ABSORB, DOMAIN, codec),
+            run(&CASE_NO_ABSORB, b"multi-sponge-kat-2", codec),
         ) else {
             continue;
         };
@@ -232,8 +242,8 @@ fn test_domain_separates() {
 /// from the first
 #[test]
 fn test_squeezes_differ() {
-    for (name, sigil) in NAMES.iter().zip(SIGILS) {
-        let Some(outputs) = run(&CASE_TWO_SQUEEZES, DOMAIN, sigil) else {
+    for (name, codec) in NAMES.iter().zip(CODECS) {
+        let Some(outputs) = run(&CASE_TWO_SQUEEZES, DOMAIN, codec) else {
             continue;
         };
         assert_ne!(
@@ -243,48 +253,49 @@ fn test_squeezes_differ() {
     }
 }
 
-/// the sigils of functions with a 32-byte output give the
-/// unsupported-hash error: sha2-256 is 0x12, blake3 is 0x1e
+/// the codecs of functions with a 32-byte output give the
+/// unsupported-hash error: sha2-256 has the code 0x12, blake3 has 0x1e
 #[test]
 fn test_unsupported_output_sigils() {
-    for sigil in [0x12u64, 0x1e] {
+    for codec in [Codec::Sha2256, Codec::Blake3] {
         assert!(
             matches!(
-                AnyTranscript::from_sigil(sigil, DOMAIN),
+                AnyTranscript::from_codec(codec, DOMAIN),
                 Err(UnsupportedHash { .. })
             ),
-            "sigil {sigil:#x} must reject at any feature set"
+            "the codec {codec} must reject at any feature set"
         );
     }
 }
 
-/// a sigil that names no function gives the unsupported-hash error
+/// a codec that names no digest function gives the unsupported-hash
+/// error: ed25519-pub is a public-key codec, not a hash
 #[test]
-fn test_unsupported_unknown_sigil() {
+fn test_unsupported_non_digest_codec() {
     assert!(matches!(
-        AnyTranscript::from_sigil(0x0bad, DOMAIN),
+        AnyTranscript::from_codec(Codec::Ed25519Pub, DOMAIN),
         Err(UnsupportedHash { .. })
     ));
 }
 
-/// the sigil of SHA3-512 gives the unsupported-hash error on a build
+/// the codec of SHA3-512 gives the unsupported-hash error on a build
 /// without the `sha3` feature
 #[cfg(not(feature = "sha3"))]
 #[test]
 fn test_unsupported_sha3_sigil_without_feature() {
     assert!(matches!(
-        AnyTranscript::from_sigil(0x14, DOMAIN),
+        AnyTranscript::from_codec(SHA3_512_SIGIL, DOMAIN),
         Err(UnsupportedHash { .. })
     ));
 }
 
-/// the sigil of BLAKE2b-512 gives the unsupported-hash error on a build
+/// the codec of BLAKE2b-512 gives the unsupported-hash error on a build
 /// without the `blake2` feature
 #[cfg(not(feature = "blake2"))]
 #[test]
 fn test_unsupported_blake2_sigil_without_feature() {
     assert!(matches!(
-        AnyTranscript::from_sigil(0xb240, DOMAIN),
+        AnyTranscript::from_codec(BLAKE2B_512_SIGIL, DOMAIN),
         Err(UnsupportedHash { .. })
     ));
 }

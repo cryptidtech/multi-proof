@@ -81,7 +81,7 @@ where
         ));
     }
     // the first entry of the full table is the hash sigil of the
-    // container: one canonical varuint of a multihash function code
+    // container: one canonical varuint of a multihash codec
     let first = public_values.remove(0);
     let sigil_bytes = match first {
         PublicValue::Bytes(bytes) => bytes,
@@ -91,13 +91,8 @@ where
             ));
         }
     };
-    let (code, rest) = crate::multiproof::decode_hash_sigil(&sigil_bytes)
+    let code = crate::multiproof::decode_hash_sigil(&sigil_bytes)
         .map_err(|e| Error::custom(e.to_string()))?;
-    if !rest.is_empty() {
-        return Err(Error::custom(
-            "public value 0 is not a multihash function sigil",
-        ));
-    }
     let (verifier, rest) =
         Transcript::<Instruction>::decode(verifier_wire.as_slice(), TranscriptRole::Verifier)
             .map_err(|e| Error::custom(e.to_string()))?;

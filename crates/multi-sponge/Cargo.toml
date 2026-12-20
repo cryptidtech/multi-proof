@@ -18,6 +18,8 @@ blake2 = ["dep:blake2"]
 
 [dependencies]
 digest = { version = "0.11", default-features = false }
+# the multicodec codec type selects the digest function of a transcript
+multi-codec = "4.0"
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.12", optional = true, default-features = false }
 blake2 = { version = "0.11", optional = true, default-features = false }

@@ -9,13 +9,14 @@
 //! [`Generators`] holds the generators a provider accepts.
 //!
 //! A proof of possession carries the sigil of its generator as its
-//! leading canonical varuint, and the bytes behind the sigil are the
-//! proof of the generator: a proof of a signature generator is one
-//! Multisig of the new key over the message, and the sigil of that
-//! Multisig is the generator sigil, so the proof carries no second
-//! prefix. [`PossessionGenerator::prove`] returns the bytes behind the
-//! sigil, and [`PossessionGenerator::verify`] receives them the same
-//! way; the provider of the run writes and reads the sigil.
+//! leading canonical varuint — the varuint of the code of the sigil, as
+//! [`u64::from`] of the [`Codec`] gives it — and the bytes behind the
+//! varuint are the proof of the generator: a proof of a signature
+//! generator is one Multisig of the new key over the message, and the
+//! sigil of that Multisig is the generator sigil, so the proof carries
+//! no second prefix. [`PossessionGenerator::prove`] returns the bytes
+//! behind the sigil, and [`PossessionGenerator::verify`] receives them
+//! the same way; the provider of the run writes and reads the sigil.
 //!
 //! The two calls of the trait carry the `context` parameter of the
 //! provider, an opaque byte string of 0 to [`MAX_CONTEXT_LEN`] octets
@@ -23,6 +24,8 @@
 //! that it makes and each one that it checks.
 
 use std::collections::BTreeMap;
+
+use multi_codec::Codec;
 
 /// The maximum length of the `context` parameter of a provider call: 255
 /// octets, per the provider rules of the run semantics.
@@ -45,14 +48,14 @@ pub enum PossessionError {
         len: usize,
     },
     /// the proof names a generator that the provider does not accept
-    #[error("generator {0:#x} is not an accepted generator")]
-    UnacceptedGenerator(u64),
+    #[error("generator {0} is not an accepted generator")]
+    UnacceptedGenerator(Codec),
     /// a generator with the same sigil is already in the provider
-    #[error("generator {0:#x} is already a generator of the provider")]
-    DuplicateSigil(u64),
+    #[error("generator {0} is already a generator of the provider")]
+    DuplicateSigil(Codec),
     /// no generator of the provider serves the algorithm of the key
-    #[error("no generator serves the key codec {0:#x}")]
-    UnsupportedKey(u64),
+    #[error("no generator serves the key codec {0}")]
+    UnsupportedKey(Codec),
     /// the failure of the generator behind a call to `prove` or `verify`
     ///
     /// The message is free form, and a generator keeps every secret out
@@ -77,32 +80,32 @@ impl PossessionError {
 
 /// The maker of one kind of proof of possession.
 ///
-/// The sigil of the generator is its multicodec code, as the raw value
-/// the proof carries in its leading varuint. The code of the mock
-/// generator of the `mock-possession` feature, for example, is the
-/// private-use code `0x003f_ff00`, which is no codec of the multi-codec
-/// table, so the sigil is the raw code and not a `multi_codec::Codec`
-/// value.
+/// The sigil of the generator is the multi-codec codec of its proof
+/// algorithm, as the codec the leading varuint of each proof carries,
+/// and every sigil is a codec of the multi-codec table. The generator
+/// of the `mock-possession` feature, for example, names the
+/// `mock-kem-pop` codec.
 ///
-/// `key_codecs` carries the multicodec codes of the public key
-/// algorithms that the generator serves: a provider selects its
-/// generator for a proof from the algorithm of the key, and a caller of
-/// `check_possession` reads the sigil from the proof.
+/// `key_codecs` carries the codecs of the public key algorithms that
+/// the generator serves: a provider selects its generator for a proof
+/// from the algorithm of the key, and a caller of `check_possession`
+/// reads the sigil from the proof.
 ///
 /// # Examples
 ///
 /// ```
+/// use multi_codec::Codec;
 /// use multi_proof::possession::{Generators, PossessionGenerator, PossessionError};
 ///
 /// /// a generator of the example: its proofs are empty and always verify
 /// struct Empty;
 ///
 /// impl PossessionGenerator for Empty {
-///     fn sigil(&self) -> u64 {
-///         0x3fff42
+///     fn sigil(&self) -> Codec {
+///         Codec::MlDsa87Pop
 ///     }
 ///
-///     fn key_codecs(&self) -> &[u64] {
+///     fn key_codecs(&self) -> &[Codec] {
 ///         &[]
 ///     }
 ///
@@ -129,17 +132,17 @@ impl PossessionError {
 /// let mut generators = Generators::new();
 /// generators.insert(Empty).unwrap();
 /// let duplicate = generators.insert(Empty).unwrap_err();
-/// assert!(matches!(duplicate, PossessionError::DuplicateSigil(0x3fff42)));
-/// assert!(generators.get(0x3fff42).is_some());
+/// assert_eq!(duplicate, PossessionError::DuplicateSigil(Codec::MlDsa87Pop));
+/// assert!(generators.get(Codec::MlDsa87Pop).is_some());
 /// ```
 pub trait PossessionGenerator {
-    /// The multicodec code of the generator, as the leading varuint of
-    /// each proof it makes.
-    fn sigil(&self) -> u64;
+    /// The multi-codec codec of the generator, as the sigil the leading
+    /// varuint of each proof it makes carries.
+    fn sigil(&self) -> Codec;
 
-    /// The multicodec codes of the public key algorithms this generator
-    /// serves.
-    fn key_codecs(&self) -> &[u64];
+    /// The multi-codec codecs of the public key algorithms this
+    /// generator serves.
+    fn key_codecs(&self) -> &[Codec];
 
     /// Make the proof of possession of the key that `key_handle` names.
     ///
@@ -185,14 +188,15 @@ pub trait PossessionGenerator {
 /// with a sigil in the map rejects.
 #[derive(Default)]
 pub struct Generators {
-    /// the accepted generators in sigil order
-    generators: BTreeMap<u64, Box<dyn PossessionGenerator>>,
+    /// the accepted generators in the codec order of the multi-codec
+    /// table, the order the `Ord` of the `Codec` type gives
+    generators: BTreeMap<Codec, Box<dyn PossessionGenerator>>,
 }
 
 impl core::fmt::Debug for Generators {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("Generators")
-            .field(&self.sigils().collect::<Vec<u64>>())
+            .field(&self.sigils().collect::<Vec<Codec>>())
             .finish()
     }
 }
@@ -225,7 +229,7 @@ impl Generators {
     /// The generator of a sigil, or `None` when the provider does not
     /// accept it.
     #[must_use]
-    pub fn get(&self, sigil: u64) -> Option<&dyn PossessionGenerator> {
+    pub fn get(&self, sigil: Codec) -> Option<&dyn PossessionGenerator> {
         self.generators.get(&sigil).map(AsRef::as_ref)
     }
 
@@ -241,14 +245,15 @@ impl Generators {
         self.generators.is_empty()
     }
 
-    /// The sigils of the accepted generators, in ascending code order.
-    pub fn sigils(&self) -> impl Iterator<Item = u64> + '_ {
+    /// The sigils of the accepted generators, in the codec order of the
+    /// multi-codec table.
+    pub fn sigils(&self) -> impl Iterator<Item = Codec> + '_ {
         self.generators.keys().copied()
     }
 }
 
 #[cfg(feature = "mock-possession")]
-pub use self::mock::{MLKEM768_PUB, MLKEM1024_PUB, MOCK_POSSESSION_SIGIL, MockGenerator};
+pub use self::mock::MockGenerator;
 
 /// The mock generator of a proof of possession, behind the
 /// `mock-possession` feature.
@@ -261,32 +266,20 @@ pub use self::mock::{MLKEM768_PUB, MLKEM1024_PUB, MOCK_POSSESSION_SIGIL, MockGen
 /// production entry carries no proof of the generator.
 #[cfg(feature = "mock-possession")]
 mod mock {
-    use super::{MAX_CONTEXT_LEN, PossessionError, PossessionGenerator};
-
-    /// The multicodec code of the [`MockGenerator`]: the private-use code
-    /// of the `multi-codec` table that the plan pins in assumption A17.
-    pub const MOCK_POSSESSION_SIGIL: u64 = 0x003f_ff00;
-
-    /// The multicodec code of the ML-KEM-768 public key, the first key
-    /// codec of the [`MockGenerator`].
-    pub const MLKEM768_PUB: u64 = 0x120c;
-
-    /// The multicodec code of the ML-KEM-1024 public key, the second key
-    /// codec of the [`MockGenerator`].
-    pub const MLKEM1024_PUB: u64 = 0x120d;
+    use super::{Codec, MAX_CONTEXT_LEN, PossessionError, PossessionGenerator};
 
     /// The mock generator of a proof of possession.
     #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
     pub struct MockGenerator;
 
     impl PossessionGenerator for MockGenerator {
-        fn sigil(&self) -> u64 {
-            MOCK_POSSESSION_SIGIL
+        fn sigil(&self) -> Codec {
+            Codec::MockKemPop
         }
 
-        fn key_codecs(&self) -> &[u64] {
-            const ML_KEM_KEY_CODES: [u64; 2] = [MLKEM768_PUB, MLKEM1024_PUB];
-            &ML_KEM_KEY_CODES
+        fn key_codecs(&self) -> &[Codec] {
+            const ML_KEM_KEY_CODECS: [Codec; 2] = [Codec::Mlkem768Pub, Codec::Mlkem1024Pub];
+            &ML_KEM_KEY_CODECS
         }
 
         fn prove(
@@ -320,10 +313,7 @@ mod mock {
 
     #[cfg(test)]
     mod tests {
-        use super::{
-            MAX_CONTEXT_LEN, MLKEM768_PUB, MLKEM1024_PUB, MOCK_POSSESSION_SIGIL, MockGenerator,
-            PossessionError, PossessionGenerator,
-        };
+        use super::{Codec, MAX_CONTEXT_LEN, MockGenerator, PossessionError, PossessionGenerator};
 
         /// the mock proof is empty, and it always verifies with its sigil
         #[test]
@@ -333,9 +323,10 @@ mod mock {
             assert!(proof.is_empty(), "empty proof");
             let verify = mock.verify(b"", &proof, b"message", b"public-key");
             assert!(verify.unwrap(), "always verifies");
-            assert_eq!(mock.sigil(), MOCK_POSSESSION_SIGIL);
-            let codes = mock.key_codecs();
-            assert_eq!(codes, &[MLKEM768_PUB, MLKEM1024_PUB]);
+            assert_eq!(mock.sigil(), Codec::MockKemPop);
+            assert_eq!(u64::from(mock.sigil()), 0xd0_4018, "mock-kem-pop code");
+            let codecs = mock.key_codecs();
+            assert_eq!(codecs, &[Codec::Mlkem768Pub, Codec::Mlkem1024Pub]);
         }
 
         /// a context above 255 octets rejects with the typed error
@@ -361,19 +352,27 @@ mod mock {
 
 #[cfg(test)]
 mod tests {
-    use super::{Generators, MAX_CONTEXT_LEN, PossessionError, PossessionGenerator};
+    use super::{Codec, Generators, MAX_CONTEXT_LEN, PossessionError, PossessionGenerator};
+
+    /// the sigils of the test generators, in codec order
+    const TEST_SIGIL_A: Codec = Codec::MlDsa87Pop;
+    /// the sigil of the second test generator
+    const TEST_SIGIL_B: Codec = Codec::MockKemPop;
+    /// the sigil no test generator carries
+    const TEST_SIGIL_OTHER: Codec = Codec::Ed25519Pub;
 
     /// a test generator of one sigil, with empty proofs that always
-    /// verify, and one served key codec
-    struct TestGenerator(u64);
+    /// verify, and the ML-DSA-87 public key codec it serves
+    struct TestGenerator(Codec);
 
     impl PossessionGenerator for TestGenerator {
-        fn sigil(&self) -> u64 {
+        fn sigil(&self) -> Codec {
             self.0
         }
 
-        fn key_codecs(&self) -> &[u64] {
-            &[0x1300]
+        fn key_codecs(&self) -> &[Codec] {
+            const KEY_CODECS: [Codec; 1] = [Codec::MlDsa87Pub];
+            &KEY_CODECS
         }
 
         fn prove(
@@ -405,25 +404,25 @@ mod tests {
         Ok(())
     }
 
-    /// the set holds one generator per sigil, in code order, and a
+    /// the set holds one generator per sigil, in codec order, and a
     /// second generator with a sigil in the map rejects
     #[test]
     fn test_generators_hold_one_generator_per_sigil() {
         let mut generators = Generators::new();
         assert!(generators.is_empty());
-        generators.insert(TestGenerator(0x2f_ff00)).unwrap();
-        generators.insert(TestGenerator(0x2f_ff01)).unwrap();
+        generators.insert(TestGenerator(TEST_SIGIL_A)).unwrap();
+        generators.insert(TestGenerator(TEST_SIGIL_B)).unwrap();
         assert_eq!(generators.len(), 2);
         assert!(!generators.is_empty());
-        let sigils = generators.sigils().collect::<Vec<u64>>();
-        assert_eq!(sigils, vec![0x2f_ff00, 0x2f_ff01]);
-        assert!(generators.get(0x2f_ff00).is_some());
-        assert!(generators.get(0x2f_ff01).is_some());
-        assert!(generators.get(0x2f_ff02).is_none());
-        let error = generators.insert(TestGenerator(0x2f_ff00)).unwrap_err();
+        let sigils = generators.sigils().collect::<Vec<Codec>>();
+        assert_eq!(sigils, vec![TEST_SIGIL_A, TEST_SIGIL_B]);
+        assert!(generators.get(TEST_SIGIL_A).is_some());
+        assert!(generators.get(TEST_SIGIL_B).is_some());
+        assert!(generators.get(TEST_SIGIL_OTHER).is_none());
+        let error = generators.insert(TestGenerator(TEST_SIGIL_A)).unwrap_err();
         assert_eq!(
             error,
-            PossessionError::DuplicateSigil(0x2f_ff00),
+            PossessionError::DuplicateSigil(TEST_SIGIL_A),
             "duplicate sigil"
         );
         assert_eq!(error.kind(), "DuplicateSigil");
@@ -434,8 +433,8 @@ mod tests {
     #[test]
     fn test_generators_carry_the_context_rule() {
         let mut generators = Generators::new();
-        generators.insert(TestGenerator(0x2f_ff00)).unwrap();
-        let generator = generators.get(0x2f_ff00).unwrap();
+        generators.insert(TestGenerator(TEST_SIGIL_A)).unwrap();
+        let generator = generators.get(TEST_SIGIL_A).unwrap();
         let long = vec![0u8; MAX_CONTEXT_LEN + 1];
         let prove = generator.prove(&long, b"message", b"handle");
         assert!(matches!(

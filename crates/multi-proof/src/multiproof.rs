@@ -21,7 +21,7 @@ use crate::engine::Engine;
 use crate::error::Error;
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue, Reference};
 use multi_base::Base;
-use multi_codec::Codec;
+use multi_codec::{Codec, Tag};
 use multi_trait::{EncodeInto, TryDecodeFrom};
 use multi_transcript::{Instruction, InstructionSet, Transcript, TranscriptRole};
 use multi_util::{BaseEncoded, CodecInfo, EncodingInfo, Varbytes, Varuint};
@@ -75,38 +75,25 @@ pub const MAX_PUBLIC_VALUE_LEN: usize = 1_048_576;
 /// produces.
 pub const MAX_DECODED_SIZE: usize = 16 * 1024 * 1024;
 
-/// the raw varuint code of SHA2-512, the default hash sigil
+/// the codec of SHA2-512, the default hash codec of public value 0
 ///
-/// The builder writes the code as public value 0, as the canonical
-/// varuint, when the caller names no function through [`Builder::hash`]
-/// ([crate::Builder::hash]).
-pub(crate) const DEFAULT_HASH_SIGIL: u64 = 0x13;
+/// The builder writes public value 0 as one canonical varuint of the
+/// code of the codec — the code `0x13` of SHA2-512 — when the caller
+/// names no function through [`Builder::hash`](crate::Builder::hash).
+pub(crate) const DEFAULT_HASH_SIGIL: Codec = Codec::Sha2512;
 
-/// the multihash function codes of the multicodec table
+/// whether the codec of the multi-codec table names a multihash function
 ///
-/// Public value 0 carries the sigil of a hash function, and the table
-/// of the multi-codec crate carries no grouping for the multihash rows,
-/// so the set is the frozen list of the multihash codes of the 2.0.0
-/// table: the identity hash, the sha1, sha2, sha3, shake, and keccak
-/// families, blake3, the blake3 hashseq code, the double sha2-256 code,
-/// the md4 and md5 codes, the sha2 truncations, the x11 hash,
-/// kangarootwelve, sm3, and the blake2 families.
-fn is_multihash_code(code: u64) -> bool {
-    matches!(
-        code,
-        0x00
-            | 0x11..=0x1e
-            | 0x20
-            | 0x56
-            | 0x80
-            | 0xd4
-            | 0xd5
-            | 0x1012..=0x1015
-            | 0x1100
-            | 0x1d01
-            | 0x534d
-            | 0xb201..=0xb260
-    )
+/// Public value 0 carries the sigil of a hash function, and the tag
+/// column of the multi-codec table marks the multihash rows, so the
+/// check reads the tag of the codec. The frozen list of the 2.0.0 table
+/// that the check replaces accepted 123 codes; the tag keeps 122 of
+/// them, rejects the code `0x80` of blake3-hashseq — the tag column of
+/// both the 2.0.0 and the 4.0.0 table names it `ipld` — and adds the
+/// 236 multihash rows of the table that the list omitted, among them
+/// the ripemd and skein families.
+fn is_multihash_codec(codec: Codec) -> bool {
+    codec.tag() == Tag::Multihash
 }
 
 /// A base encoded Multiproof structure
@@ -206,40 +193,38 @@ fn decode_sigil(bytes: &[u8]) -> Result<&[u8], Error> {
 
 /// decode the hash sigil bytes of public value 0
 ///
-/// The content is one canonical varuint, and its code is a multihash
-/// function code of the multicodec table. The builder validates the code
-/// the caller names through the same rule.
+/// The content is one canonical varuint, and its code names a codec of
+/// the multihash tag of the multi-codec table. The builder validates the
+/// codec the caller names through the same rule.
 ///
 /// # Errors
 ///
 /// Returns [`Error::InvalidValue0`] when the content carries extra
-/// octets, names an unknown code, or names a code outside the multihash
-/// set.
-pub(crate) fn decode_hash_sigil(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
+/// octets, names an unknown code, or names a codec outside the
+/// multihash tag.
+pub(crate) fn decode_hash_sigil(bytes: &[u8]) -> Result<Codec, Error> {
     let (code, rest) = decode_varu64(bytes)?;
     if !rest.is_empty() {
         return Err(Error::InvalidValue0);
     }
-    if Codec::try_from(code).is_ok() && is_multihash_code(code) {
-        Ok((code, rest))
-    } else {
-        Err(Error::InvalidValue0)
+    match Codec::try_from(code) {
+        Ok(codec) if is_multihash_codec(codec) => Ok(codec),
+        _ => Err(Error::InvalidValue0),
     }
 }
 
-/// the public-value bytes of a hash-sigil code: the validation of the
-/// code of [`Builder::hash`] and its canonical
-/// varuint wire form
+/// the public-value bytes of a hash-sigil codec: the validation of the
+/// codec of [`Builder::hash`] and its canonical varuint wire form
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidValue0`] when the code names no codec of the
-/// multicodec table, or names one outside the multihash set.
-pub(crate) fn hash_sigil_bytes(code: u64) -> Result<Vec<u8>, Error> {
-    if Codec::try_from(code).is_err() || !is_multihash_code(code) {
+/// Returns [`Error::InvalidValue0`] when the codec names no multihash
+/// function of the multi-codec table.
+pub(crate) fn hash_sigil_bytes(codec: Codec) -> Result<Vec<u8>, Error> {
+    if !is_multihash_codec(codec) {
         return Err(Error::InvalidValue0);
     }
-    Ok(code.encode_into())
+    Ok(u64::from(codec).encode_into())
 }
 
 /// The self-describing proof object of a container user.
@@ -609,12 +594,23 @@ impl<P: GenericValue, F: GenericValue, E: Engine> From<Multiproof<P, F, E>> for 
     }
 }
 
+/// the transition codec of the container, for the `CodecInfo` trait of
+/// `multi-util` 2
+///
+/// [`SIGIL`] is a codec of multi-codec 4, and `multi-util` 2 still
+/// names the codes of multi-codec 2 inside the trait, so the impl
+/// carries the codec of the 2.x table. The conversion goes through the
+/// raw code: the 2.0.0 table and the 4.0.0 table carry
+/// `multiproof-evidence` at the same code `0xd04001`, and the 2.x codec
+/// of that code is [`multi_codec_2::Codec::MultiproofEvidence`]. A test
+/// pins the code equality, and the transition ends when multi-util
+/// moves to multi-codec 4, in the later family plan.
 impl<P, F, E: Engine> CodecInfo for Multiproof<P, F, E> {
-    fn preferred_codec() -> Codec {
-        SIGIL
+    fn preferred_codec() -> multi_codec_2::Codec {
+        multi_codec_2::Codec::MultiproofEvidence
     }
 
-    fn codec(&self) -> Codec {
+    fn codec(&self) -> multi_codec_2::Codec {
         // the container carries its sigil as the only codec of the type
         Self::preferred_codec()
     }
@@ -690,8 +686,8 @@ const fn usize_as_u64(len: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
-        decode_varu64, is_multihash_code,
+        CONTAINER_VERSION, Codec, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
+        decode_varu64, is_multihash_codec,
     };
     use crate::builder::Builder;
     use crate::engine::{Engine, FullSet};
@@ -700,14 +696,15 @@ mod tests {
     use multi_trait::EncodeInto;
     use multi_transcript::{Instruction, InstructionSet, TranscriptRole, ValueIndex};
 
-    /// the SHA2-256 code, the second multihash sigil a container accepts
-    const SHA2_256: u64 = 0x12;
-    /// the SHA2-512 code, the default hash sigil
-    const SHA2_512: u64 = 0x13;
-    /// a codec that exists in the multi-codec table and names no
-    /// multihash function
-    const NOT_A_HASH: u64 = 0x40;
-    /// a code outside the multi-codec table
+    /// the codec of SHA2-256, the second multihash codec a container
+    /// accepts
+    const SHA2_256: Codec = Codec::Sha2256;
+    /// the codec of SHA2-512, the default hash codec
+    const SHA2_512: Codec = Codec::Sha2512;
+    /// a codec of the multi-codec table that names no multihash
+    /// function
+    const NOT_A_HASH: Codec = Codec::Ed25519Pub;
+    /// a raw code outside the multi-codec table
     const NOT_A_CODEC: u64 = 0x7f;
 
     /// An engine with the full table and a prover final depth of one.
@@ -880,9 +877,9 @@ mod tests {
         out
     }
 
-    /// the default hash sigil bytes, the value-0 entry of every fixture
-    fn hash_sigil_entry(code: u64) -> Vec<u8> {
-        bytes_entry(&varuint(code))
+    /// the default hash codec bytes, the value-0 entry of every fixture
+    fn hash_sigil_entry(codec: Codec) -> Vec<u8> {
+        bytes_entry(&varuint(u64::from(codec)))
     }
 
     /// One test pins the bytes of a small container of version 66.
@@ -898,7 +895,7 @@ mod tests {
             &sigil[..],
             &[0x42],
             &[0x01, 0x00, 0x04],
-            &bytes_entry(&[SHA2_512 as u8])[..],
+            &bytes_entry(&varuint(u64::from(SHA2_512)))[..],
             &bytes_entry(b"m"),
             &bytes_entry(b"s"),
             &bytes_entry(b"k"),
@@ -1194,7 +1191,7 @@ mod tests {
         let wire = container_wire(
             1,
             0,
-            &[hash_sigil_entry(NOT_A_CODEC)],
+            &[bytes_entry(&varuint(NOT_A_CODEC))],
             &transcript_wire(&[]),
             &transcript_wire(&[]),
         );
@@ -1346,17 +1343,88 @@ mod tests {
         assert!(matches!(error, Error::UnknownValueTag(2)));
     }
 
-    /// the multihash code set of the table stays inside its frozen rows
+    /// the multihash tag of the multi-codec table against the frozen
+    /// list of the 2.0.0 table: every code of the list that the tag does
+    /// not reject still names a multihash codec, one code of the list
+    /// rejects, and the tag adds the multihash rows the list omitted
     #[test]
-    fn test_is_multihash_code() {
-        for code in [
-            0x00, 0x11, 0x12, SHA2_512, 0x1e, 0x20, 0x56, 0x80, 0xd4, 0x1d01, 0x534d,
-        ] {
-            assert!(is_multihash_code(code), "code {code:#x} is a multihash");
+    fn test_multihash_tag_against_the_frozen_list() {
+        // the frozen members outside the three ranges, minus the code
+        // 0x80 that the tag rejects below
+        for code in [0x00u64, 0x20, 0x56, 0xd4, 0xd5, 0x1100, 0x1d01, 0x534d] {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(
+                is_multihash_codec(codec),
+                "{code:#x} is {codec}, and the frozen list accepted it"
+            );
         }
-        for code in [0x0f, 0x1f, 0x21, 0x1101, 0x120c, NOT_A_HASH, NOT_A_CODEC] {
-            assert!(!is_multihash_code(code), "code {code:#x} is no multihash");
+        // the sha1 to keccak family: 0x11 to 0x1e
+        for code in 0x11u64..=0x1e {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(is_multihash_codec(codec), "{code:#x} is {codec}");
         }
+        // the md4 and md5 codes: 0x1012 to 0x1015
+        for code in 0x1012u64..=0x1015 {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(is_multihash_codec(codec), "{code:#x} is {codec}");
+        }
+        // the blake2 families: 0xb201 to 0xb260
+        for code in 0xb201u64..=0xb260 {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(is_multihash_codec(codec), "{code:#x} is {codec}");
+        }
+        // the one code of the frozen list the tag rejects: the tag
+        // column of both the 2.0.0 and the 4.0.0 table names
+        // blake3-hashseq `ipld`, so the tag check narrows the frozen
+        // list by that code, and the changelog records the widening
+        let hashseq = Codec::try_from(0x80).unwrap();
+        assert_eq!(hashseq, Codec::Blake3Hashseq, "the code 0x80");
+        assert!(
+            !is_multihash_codec(hashseq),
+            "blake3-hashseq is no multihash codec under the tag column"
+        );
+        // codes the frozen list rejected stay outside the tag: the
+        // codes 0x0f, 0x1f, and 0x1101 sit outside the table, and the
+        // table rows 0x21 and 0x120c carry other tags
+        for code in [0x0fu64, 0x1f, 0x1101] {
+            assert!(
+                Codec::try_from(code).is_err(),
+                "no table row carries the code {code:#x}"
+            );
+        }
+        for code in [0x21u64, 0x120c] {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(
+                !is_multihash_codec(codec),
+                "{code:#x} is {codec}, and the frozen list rejected it"
+            );
+        }
+        // the tag adds the multihash rows the frozen list omitted; two
+        // examples pin the superset
+        for code in [0x1053u64, 0xb301] {
+            let codec = Codec::try_from(code).unwrap();
+            assert!(
+                is_multihash_codec(codec),
+                "{code:#x} is {codec}, a multihash row outside the frozen list"
+            );
+        }
+    }
+
+    /// the transition codec of the `CodecInfo` impl carries the code of
+    /// the sigil: the 2.0.0 table and the 4.0.0 table name
+    /// `multiproof-evidence` at `0xd04001`
+    #[test]
+    fn test_transition_codec_carries_the_sigil_code() {
+        use multi_util::CodecInfo;
+
+        let multiproof = canonical();
+        let codec = CodecInfo::codec(&multiproof);
+        assert_eq!(u64::from(codec), u64::from(SIGIL), "the raw code");
+        assert_eq!(
+            codec,
+            <crate::Multiproof<u8, u8> as CodecInfo>::preferred_codec(),
+            "the only codec"
+        );
     }
 
     /// the varuint helper of the container wire rejects and accepts as

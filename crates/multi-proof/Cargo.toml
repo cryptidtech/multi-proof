@@ -13,7 +13,10 @@ categories = ["cryptography", "encoding"]
 
 [dependencies]
 multi-base = { version = "1.1", default-features = false }
-multi-codec = "2.0"
+multi-codec = "4.0"
+# the transition dependency of the `CodecInfo` impl, until multi-util
+# moves to multi-codec 4
+multi-codec-2 = { package = "multi-codec", version = "2.0" }
 multi-transcript = { path = "../multi-transcript", version = "0.4" }
 multi-trait = { version = "1.1", default-features = false }
 multi-util = "2.0"

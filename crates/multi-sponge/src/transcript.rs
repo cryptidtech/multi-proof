@@ -21,27 +21,21 @@ use core::marker::PhantomData;
 
 use crate::UnsupportedHash;
 use digest::{Digest, Output, typenum};
+use multi_codec::Codec;
 use typenum::Same;
 use typenum::consts::U64;
 
-/// The sigil of SHA2-512 in the multicodec table.
-pub const SHA2_512_SIGIL: u64 = 0x13;
+/// The codec for SHA2-512 in the multicodec table: the row `sha2-512`
+/// with the code `0x13`.
+pub const SHA2_512_SIGIL: Codec = Codec::Sha2512;
 
-/// The sigil of SHA3-512 in the multicodec table.
-#[cfg(feature = "sha3")]
-pub const SHA3_512_SIGIL: u64 = 0x14;
+/// The codec for SHA3-512 in the multicodec table: the row `sha3-512`
+/// with the code `0x14`.
+pub const SHA3_512_SIGIL: Codec = Codec::Sha3512;
 
-/// The sigil of BLAKE2b-512 in the multicodec table.
-#[cfg(feature = "blake2")]
-pub const BLAKE2B_512_SIGIL: u64 = 0xb240;
-
-/// The sigil of SHA3-512, for a build without the `sha3` feature.
-#[cfg(not(feature = "sha3"))]
-pub const SHA3_512_SIGIL: u64 = 0x14;
-
-/// The sigil of BLAKE2b-512, for a build without the `blake2` feature.
-#[cfg(not(feature = "blake2"))]
-pub const BLAKE2B_512_SIGIL: u64 = 0xb240;
+/// The codec for BLAKE2b-512 in the multicodec table: the row
+/// `blake2b-512` with the code `0xb240`.
+pub const BLAKE2B_512_SIGIL: Codec = Codec::Blake2B512;
 
 /// the big-endian 64-bit framing of a byte length
 ///
@@ -67,7 +61,7 @@ fn be64(len: usize) -> [u8; 8] {
 /// ```
 /// use multi_sponge::{AnyTranscript, SHA2_512_SIGIL};
 ///
-/// let mut transcript = AnyTranscript::from_sigil(
+/// let mut transcript = AnyTranscript::from_codec(
 ///     SHA2_512_SIGIL,
 ///     b"multiproof-example",
 /// )
@@ -157,28 +151,29 @@ where
 /// The default digest transcript: a [`DigestTranscript`] of SHA2-512.
 pub type Sha512Transcript = DigestTranscript<sha2::Sha512>;
 
-/// A [`DigestTranscript`] of one hash function that a sigil selects.
+/// A [`DigestTranscript`] of one hash function that a codec selects.
 ///
-/// The sigil is the multicodec code of the function: [`SHA2_512_SIGIL`]
-/// names SHA2-512, [`SHA3_512_SIGIL`] names SHA3-512 behind the `sha3`
+/// The codec is [`multi_codec::Codec`]: [`SHA2_512_SIGIL`] names
+/// SHA2-512, [`SHA3_512_SIGIL`] names SHA3-512 behind the `sha3`
 /// feature, and [`BLAKE2B_512_SIGIL`] names BLAKE2b-512 behind the
-/// `blake2` feature. Each other sigil gives [`UnsupportedHash`]; the
-/// sigil stays a plain integer, so a build without a feature names its
-/// sigil and still rejects it.
+/// `blake2` feature. Each other codec gives [`UnsupportedHash`]; a
+/// build without a feature receives the same codec and still rejects
+/// it.
 ///
 /// # Examples
 ///
 /// ```
+/// use multi_codec::Codec;
 /// use multi_sponge::{AnyTranscript, UnsupportedHash};
 ///
 /// // SHA2-256 has a 32-byte output and cannot hold a transcript state.
 /// assert!(matches!(
-///     AnyTranscript::from_sigil(0x12, b"domain"),
+///     AnyTranscript::from_codec(Codec::Sha2256, b"domain"),
 ///     Err(UnsupportedHash { .. })
 /// ));
 /// // BLAKE3 has a 32-byte output as well.
 /// assert!(matches!(
-///     AnyTranscript::from_sigil(0x1e, b"domain"),
+///     AnyTranscript::from_codec(Codec::Blake3, b"domain"),
 ///     Err(UnsupportedHash { .. })
 /// ));
 /// ```
@@ -196,15 +191,15 @@ pub enum AnyTranscript {
 }
 
 impl AnyTranscript {
-    /// A transcript over the hash function the sigil names.
+    /// A transcript over the hash function the codec names.
     ///
     /// # Errors
     ///
-    /// Returns [`UnsupportedHash`] for a sigil that names a function
-    /// with an output other than 64 bytes, or a function this build does
-    /// not compile with.
-    pub fn from_sigil(sigil: u64, domain: &[u8]) -> Result<Self, UnsupportedHash> {
-        match sigil {
+    /// Returns [`UnsupportedHash`] for a codec that names a function
+    /// with an output other than 64 bytes, or a function this build
+    /// does not compile with.
+    pub fn from_codec(codec: Codec, domain: &[u8]) -> Result<Self, UnsupportedHash> {
+        match codec {
             SHA2_512_SIGIL => Ok(Self::Sha512(DigestTranscript::new(domain))),
             #[cfg(feature = "sha3")]
             SHA3_512_SIGIL => Ok(Self::Sha3_512(DigestTranscript::new(domain))),
@@ -239,21 +234,42 @@ impl AnyTranscript {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnyTranscript, SHA2_512_SIGIL, SHA3_512_SIGIL, UnsupportedHash};
+    use super::{
+        AnyTranscript, BLAKE2B_512_SIGIL, SHA2_512_SIGIL, SHA3_512_SIGIL, UnsupportedHash,
+    };
+    use multi_codec::Codec;
 
-    /// the sigil table: the three supported values and two values that
+    /// the codec table: the three supported values and two values that
     /// name functions with a 32-byte output
     #[test]
     fn test_sigil_constants() {
-        assert_eq!(SHA2_512_SIGIL, 0x13);
-        assert_eq!(SHA3_512_SIGIL, 0x14);
+        assert_eq!(u64::from(SHA2_512_SIGIL), 0x13);
+        assert_eq!(u64::from(SHA3_512_SIGIL), 0x14);
+        assert_eq!(u64::from(BLAKE2B_512_SIGIL), 0xb240);
+        for (name, codec) in [
+            ("sha2-512", SHA2_512_SIGIL),
+            ("sha3-512", SHA3_512_SIGIL),
+            ("blake2b-512", BLAKE2B_512_SIGIL),
+        ] {
+            assert!(
+                matches!(Codec::try_from(name), Ok(found) if found == codec),
+                "the codec of {name}"
+            );
+        }
         assert!(matches!(
-            AnyTranscript::from_sigil(0x12, b"domain"),
+            AnyTranscript::from_codec(Codec::Sha2256, b"domain"),
             Err(UnsupportedHash { .. })
         ));
         assert!(matches!(
-            AnyTranscript::from_sigil(0x1e, b"domain"),
+            AnyTranscript::from_codec(Codec::Blake3, b"domain"),
             Err(UnsupportedHash { .. })
+        ));
+        // a code outside the table names nothing and gives the
+        // structured multi-codec error, so only table codes reach the
+        // codec selection
+        assert!(matches!(
+            Codec::try_from(0x0bad_u64),
+            Err(multi_codec::Error::InvalidValue { code: 0x0bad })
         ));
     }
 }

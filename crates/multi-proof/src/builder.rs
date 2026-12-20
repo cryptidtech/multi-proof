@@ -15,6 +15,7 @@ use crate::multiproof::{
     check_push_indexes,
 };
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
+use multi_codec::Codec;
 use multi_transcript::{Instruction, Transcript, TranscriptRole};
 
 /// The step-by-step constructor of one Multiproof container.
@@ -58,7 +59,7 @@ use multi_transcript::{Instruction, Transcript, TranscriptRole};
 pub struct Builder<P, F, E: Engine = crate::engine::FullSet> {
     purpose: P,
     family: F,
-    hash_sigil: u64,
+    hash_sigil: Codec,
     public_values: Vec<PublicValue>,
     verifier_instructions: Vec<Instruction>,
     prover_instructions: Vec<Instruction>,
@@ -149,13 +150,13 @@ impl<P, F, E: Engine> Builder<P, F, E> {
         self
     }
 
-    /// Set the sigil of the hash function at public value 0.
+    /// Set the codec of the hash function at public value 0.
     ///
-    /// The default is SHA2-512, `0x13`. The rule of public value 0
-    /// validates the code at build time: it must be a multicodec code of
+    /// The default is SHA2-512, [`Codec::Sha2512`]. The rule of public
+    /// value 0 validates the codec at build time: it must be a codec of
     /// a multihash function, and no other value 0 exists.
     #[must_use]
-    pub fn hash(mut self, sigil: u64) -> Self {
+    pub fn hash(mut self, sigil: Codec) -> Self {
         self.hash_sigil = sigil;
         self
     }
@@ -187,8 +188,7 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// # Errors
     ///
     /// Returns [`Error::InvalidValue0`] when the hash sigil of
-    /// [`Builder::hash`] is not a multihash function code of the
-    /// multicodec table, [`Error::TooManyPublicValues`] for a value
+    /// [`Builder::hash`] is not a codec of a multihash function, [`Error::TooManyPublicValues`] for a value
     /// count above the cap, [`Error::ValueTooLarge`] for a value above
     /// the value cap, [`Error::ReferenceTooLarge`] for a reference above
     /// the reference cap, every transcript rejection of the role rules,

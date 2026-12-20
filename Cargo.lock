@@ -1404,6 +1404,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "multi-codec"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3cc5deaf291cf7e15b617a0fb2d2c607a4b8c7602a87d7659a96c949b2a5b37"
+dependencies = [
+ "convert_case",
+ "csv",
+ "multi-trait",
+ "serde",
+ "serde_derive",
+ "thiserror",
+]
+
+[[package]]
 name = "multi-hash"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1415,7 +1429,7 @@ dependencies = [
  "hex",
  "md-5",
  "multi-base",
- "multi-codec",
+ "multi-codec 2.0.0",
  "multi-trait",
  "multi-util",
  "ripemd",
@@ -1458,7 +1472,7 @@ dependencies = [
  "ml-dsa",
  "ml-kem",
  "multi-base",
- "multi-codec",
+ "multi-codec 2.0.0",
  "multi-hash",
  "multi-sig",
  "multi-trait",
@@ -1500,7 +1514,7 @@ version = "0.4.0"
 dependencies = [
  "criterion",
  "ml-kem",
- "multi-codec",
+ "multi-codec 2.0.0",
  "multi-hash",
  "multi-key",
  "sha3 0.12.0",
@@ -1514,7 +1528,8 @@ name = "multi-proof"
 version = "0.7.0"
 dependencies = [
  "multi-base",
- "multi-codec",
+ "multi-codec 2.0.0",
+ "multi-codec 4.0.0",
  "multi-trait",
  "multi-transcript",
  "multi-util",
@@ -1542,7 +1557,7 @@ dependencies = [
  "getrandom 0.4.3",
  "lamport_signature_plus",
  "multi-base",
- "multi-codec",
+ "multi-codec 2.0.0",
  "multi-trait",
  "multi-util",
  "serde",
@@ -1564,6 +1579,7 @@ dependencies = [
  "blake2",
  "digest 0.11.3",
  "hex",
+ "multi-codec 4.0.0",
  "sha2 0.11.1",
  "sha3 0.12.0",
 ]
@@ -1603,7 +1619,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a38c80b7709cb52da9457dbd77ab891b5608a5827c55c44ac4cd3bd43854ff2a"
 dependencies = [
  "multi-base",
- "multi-codec",
+ "multi-codec 2.0.0",
  "multi-trait",
  "serde",
  "thiserror",

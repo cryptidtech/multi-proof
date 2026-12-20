@@ -22,14 +22,14 @@
 //! version 0.4.0: the same absorb history derives different challenges
 //! under the two constructions.
 //!
-//! ## Hash functions and sigils
+//! ## Hash functions and codecs
 //!
-//! [`AnyTranscript`] selects a [`DigestTranscript`] from a multicodec
-//! sigil. The default function is SHA2-512, the type behind the
-//! [`Sha512Transcript`] alias. A build compiles SHA3-512 behind the
-//! `sha3` feature and BLAKE2b-512 behind the `blake2` feature; both are
-//! default features. Each other sigil, including the sigils of
-//! functions with an output other than 64 bytes, gives
+//! [`AnyTranscript`] selects a [`DigestTranscript`] from a
+//! [`multi_codec::Codec`]. The default function is SHA2-512, the type
+//! behind the [`Sha512Transcript`] alias. A build compiles SHA3-512
+//! behind the `sha3` feature and BLAKE2b-512 behind the `blake2`
+//! feature; both are default features. Each other codec, including the
+//! codecs of functions with an output other than 64 bytes, gives
 //! [`UnsupportedHash`].
 //!
 //! ## Caps
@@ -46,18 +46,18 @@ pub use transcript::{
     Sha512Transcript,
 };
 
-/// The hash function sigil names a function this build does not
-/// compile with, or a function whose output is not 64 bytes.
+/// The codec names a hash function that this build does not compile
+/// with, or that has an output other than 64 bytes.
 ///
-/// The error of [`AnyTranscript::from_sigil`]. It carries no data: the
-/// caller knows the sigil it passed.
+/// The error of [`AnyTranscript::from_codec`]. It carries no data: the
+/// caller knows the codec it passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnsupportedHash;
 
 impl core::fmt::Display for UnsupportedHash {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "the hash function sigil names an unsupported function")
+        write!(f, "the codec names an unsupported hash function")
     }
 }
 

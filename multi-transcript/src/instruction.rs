@@ -134,11 +134,11 @@ pub enum Instruction {
     Over,
     /// `swap`: exchange the top two values. `a b -- b a`
     Swap,
-    /// `absorb`: absorb `data` under `label` into the sponge of the run.
+    /// `absorb`: absorb `data` under `label` into the transcript state of the run.
     /// `label data --`
     Absorb,
-    /// `squeeze`: squeeze `len` octets under `label` as a challenge value.
-    /// `label len -- challenge`
+    /// `squeeze`: squeeze 64 challenge octets under `label`. The stack
+    /// effect is `label -- challenge`
     Squeeze,
     /// `hash`: multihash `data` with the hash codec of `codec`.
     /// `data codec -- digest`
@@ -325,9 +325,8 @@ impl Instruction {
             Self::Over => (2, 3),
             Self::Swap => (2, 2),
             Self::Absorb => (2, 0),
-            Self::Squeeze | Self::Hash | Self::Sign | Self::Encapsulate | Self::CheckPreimage => {
-                (2, 1)
-            }
+            Self::Squeeze => (1, 1),
+            Self::Hash | Self::Sign | Self::Encapsulate | Self::CheckPreimage => (2, 1),
             Self::CheckDecapsulate
             | Self::CheckCombinedSignature
             | Self::CheckDetachedSignature => (3, 1),
@@ -492,7 +491,7 @@ mod tests {
             (Instruction::Over, (2, 3)),
             (Instruction::Swap, (2, 2)),
             (Instruction::Absorb, (2, 0)),
-            (Instruction::Squeeze, (2, 1)),
+            (Instruction::Squeeze, (1, 1)),
             (Instruction::Hash, (2, 1)),
             (Instruction::Sign, (2, 1)),
             (Instruction::Encapsulate, (2, 1)),

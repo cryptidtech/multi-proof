@@ -33,8 +33,8 @@
 //! ## Caps
 //!
 //! One transcript carries at most [`MAX_INSTRUCTIONS`] instructions, a run
-//! stack holds at most [`MAX_STACK_DEPTH`] values, one squeeze returns at
-//! most [`MAX_SQUEEZE_LEN`] octets, and one stack value holds at most
+//! stack holds at most [`MAX_STACK_DEPTH`] values, one squeeze returns 64
+//! octets, one digest, and one stack value holds at most
 //! [`MAX_VALUE_LEN`] octets. Each instruction pushes at most one value, so
 //! the instruction cap implies the stack cap at decode time, and the depth
 //! guard of [`Transcript::validate`] protects the run-time stack.
@@ -57,7 +57,7 @@
 //! | `over` | `a b -- a b a` | both |
 //! | `swap` | `a b -- b a` | both |
 //! | `absorb` | `label data --` | both |
-//! | `squeeze` | `label len -- challenge` | both |
+//! | `squeeze` | `label -- challenge` | both |
 //! | `hash` | `data codec -- digest` | both |
 //! | `sign` | `challenge key-handle -- signature` | prover |
 //! | `encapsulate` | `plaintext public-key -- sealed` | prover |
@@ -147,7 +147,7 @@ pub use instruction::{
 };
 pub use role::TranscriptRole;
 pub use transcript::{
-    MAX_INSTRUCTIONS, MAX_SQUEEZE_LEN, MAX_STACK_DEPTH, MAX_VALUE_LEN, Transcript, check_value_len,
+    MAX_INSTRUCTIONS, MAX_STACK_DEPTH, MAX_VALUE_LEN, Transcript, check_value_len,
 };
 
 #[cfg(feature = "conformance")]

@@ -489,24 +489,22 @@ mod tests {
     /// the wire id of the removed two-stage prover container
     const REMOVED_PROVER_SIGIL: u64 = 0xd0_4000;
 
-    /// a prover transcript that squeezes the challenge over its first two
-    /// public values and signs it under the third as the key handle
+    /// a prover transcript that squeezes the challenge over its first
+    /// public value and signs it under the third as the key handle
     fn prover_instructions() -> Vec<multi_transcript::Instruction> {
         vec![
             multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(1)),
             multi_transcript::Instruction::Squeeze,
             multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
             multi_transcript::Instruction::Sign,
         ]
     }
 
-    /// the verifier twin: the same absorb and squeeze steps, closed by
+    /// the verifier twin: the same squeeze steps, closed by
     /// check_detached_signature
     fn verifier_instructions() -> Vec<multi_transcript::Instruction> {
         vec![
             multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(0)),
-            multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(1)),
             multi_transcript::Instruction::Squeeze,
             multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(2)),
             multi_transcript::Instruction::Push(multi_transcript::ValueIndex::new(3)),
@@ -515,8 +513,8 @@ mod tests {
         ]
     }
 
-    /// a three-value prover: the squeeze label, the length, and the key
-    /// handle
+    /// a three-value prover: the squeeze label, a plain public value, and
+    /// the key handle
     fn prover() -> Multiproof<u8, u8> {
         crate::Builder::new(1u8, 0u8)
             .role(Role::Prover)

@@ -5,7 +5,7 @@
 use multi_trait::EncodeInto;
 use multi_transcript::Error;
 use multi_transcript::{
-    Instruction, InstructionSet, MAX_INSTRUCTIONS, MAX_SQUEEZE_LEN, MAX_STACK_DEPTH, MAX_VALUE_LEN,
+    Instruction, InstructionSet, MAX_INSTRUCTIONS, MAX_STACK_DEPTH, MAX_VALUE_LEN,
     ThresholdMinimum, ThresholdSigners, Transcript, TranscriptRole, ValueIndex, check_value_len,
 };
 
@@ -73,7 +73,8 @@ fn effect_of(tag: u64, threshold: (ThresholdMinimum, ThresholdSigners)) -> (usiz
         3 => (2, 3),
         4 => (2, 2),
         5 | 17 | 20 | 21 | 23 | 24 | 25 => (2, 0),
-        6..=9 | 16 | 29 => (2, 1),
+        6 => (1, 1),
+        7..=9 | 16 | 29 => (2, 1),
         10 | 12 | 14 => (3, 1),
         11 | 13 | 15 | 22 | 30 => (3, 0),
         18 => (4, 1),
@@ -297,7 +298,6 @@ fn wire_count_cap() {
 fn wire_caps() {
     assert_eq!(MAX_INSTRUCTIONS, 256);
     assert_eq!(MAX_STACK_DEPTH, 256);
-    assert_eq!(MAX_SQUEEZE_LEN, 1024);
     assert_eq!(MAX_VALUE_LEN, 1024 * 1024);
 }
 

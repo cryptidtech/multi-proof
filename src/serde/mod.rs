@@ -28,7 +28,7 @@ mod tests {
     use multi_transcript::{Instruction, ValueIndex};
 
     /// a prover container with three byte values that squeezes the
-    /// challenge over two of them and signs it under the third
+    /// challenge under the first as the label and signs under the third
     fn prover() -> Multiproof<u8, u8> {
         Builder::new(1u8, 0u8)
             .role(Role::Prover)
@@ -39,7 +39,6 @@ mod tests {
             ])
             .transcript(vec![
                 Instruction::Push(ValueIndex::new(0)),
-                Instruction::Push(ValueIndex::new(1)),
                 Instruction::Squeeze,
                 Instruction::Push(ValueIndex::new(2)),
                 Instruction::Sign,
@@ -49,8 +48,8 @@ mod tests {
     }
 
     /// a verifier container with four byte values and one reference of
-    /// five values that squeezes the challenge over two of them and
-    /// checks the detached signature over the rest
+    /// five values that squeezes the challenge under the first as the
+    /// label and checks the detached signature over the last three
     fn verifier() -> Multiproof<u8, u8> {
         Builder::new(1u8, 0u8)
             .role(Role::Verifier)
@@ -63,7 +62,6 @@ mod tests {
             ])
             .transcript(vec![
                 Instruction::Push(ValueIndex::new(0)),
-                Instruction::Push(ValueIndex::new(1)),
                 Instruction::Squeeze,
                 Instruction::Push(ValueIndex::new(2)),
                 Instruction::Push(ValueIndex::new(3)),
@@ -88,7 +86,7 @@ mod tests {
     #[test]
     fn test_readable_fields() {
         let message = encode(Base::Base58Btc, b"sign-message");
-        let length = encode(Base::Base58Btc, b"0x40");
+        let plain = encode(Base::Base58Btc, b"0x40");
         let proof = encode(Base::Base58Btc, b"proof");
         let key = encode(Base::Base58Btc, b"key");
         let handle = encode(Base::Base58Btc, b"handle");
@@ -96,7 +94,7 @@ mod tests {
         let expected = format!(
             "{{\"role\":\"prover\",\"purpose\":1,\
              \"family\":0,\"public_values\":[{{\"bytes\":\"{message}\"}},\
-             {{\"bytes\":\"{length}\"}},{{\"bytes\":\"{handle}\"}}],\
+             {{\"bytes\":\"{plain}\"}},{{\"bytes\":\"{handle}\"}}],\
              \"transcript\":\"{prover_wire}\"}}"
         );
         let json = serde_json::to_string(&prover()).unwrap();
@@ -110,7 +108,7 @@ mod tests {
         let expected = format!(
             "{{\"role\":\"verifier\",\"purpose\":1,\
              \"family\":0,\"public_values\":[{{\"bytes\":\"{message}\"}},\
-             {{\"bytes\":\"{length}\"}},{{\"bytes\":\"{proof}\"}},\
+             {{\"bytes\":\"{plain}\"}},{{\"bytes\":\"{proof}\"}},\
              {{\"bytes\":\"{key}\"}},{{\"reference\":\"handle\"}}],\
              \"transcript\":\"{verifier_wire}\"}}"
         );

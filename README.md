@@ -145,7 +145,7 @@ The instruction set is defined in `multi-transcript`. An instruction takes its o
 | `over` | `a b -- a b a` | both |
 | `swap` | `a b -- b a` | both |
 | `absorb` | `label data --` | both |
-| `squeeze` | `label len -- challenge` | both |
+| `squeeze` | `label -- challenge` | both |
 | `hash` | `data codec -- digest` | both |
 | `sign` | `challenge key-handle -- signature` | prover |
 | `encapsulate` | `plaintext public-key -- sealed` | prover |
@@ -168,8 +168,8 @@ The instruction set is defined in `multi-transcript`. An instruction takes its o
 
 Notes on the instructions:
 
-1. `absorb` and `squeeze` drive one `multi-sponge` sponge for each run. The `Context` sets the sponge domain.
-2. `len` and `codec` are canonical varuint bytes. `len` is capped at 1024.
+1. `absorb` and `squeeze` drive one `multi-sponge` digest transcript for each run. The `Context` sets the transcript domain.
+2. `codec` is canonical varuint bytes.
 3. `sign` and `prove_possession` accept only a value that `squeeze` produced in the same run. A prover transcript therefore cannot make the producer sign arbitrary bytes.
 4. `sign` and `check_decapsulate` name a key through a key handle. No secret enters the stack.
 5. Each check of tags 10 to 19 has a plain form and a verify form. `check_threshold(k, n)` of tag 26 is the one plain form below tag 20, and its verify form is `check_threshold_verify(k, n)`. The equality, difference, range, prefix, set, membership, and possession checks exist as verify forms only. The [Check Results](#check-results) section gives the semantics of the plain and verify forms.
@@ -201,7 +201,6 @@ The caps:
 | bytes in one value | 1 MiB |
 | bytes in one reference | 256 |
 | stack depth | 256 |
-| `squeeze` length | 1024 |
 
 The `Instruction` enum is `#[non_exhaustive]`. An unknown tag rejects at decode, and an interpreter fails closed on an instruction it does not know.
 
@@ -261,10 +260,10 @@ The workspace covers four crates:
 |-------|----------------|
 | `multi-proof` | the generic `Multiproof` container, its wire and serde forms, the `Stack`, and the `Context`, `CryptoProvider`, and `Verdict` traits. |
 | `multi-transcript` | the `Instruction` set, the `Transcript` type, the `ValueIndex`, the role rules, the static stack-shape check, the wire, and serde. No evaluation. |
-| `multi-sponge` | the `Multisponge` absorb-challenge sponge and the `SpongeMode` sponge modes. No framing and no policy. |
+| `multi-sponge` | the `DigestTranscript` digest transcript and the `AnyTranscript` digest-function selection. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
 
-The sponge crate exposes `Multisponge::new(domain: &[u8])`, `append_label(&mut self, label, data)`, and `challenge_bytes(&mut self, label, &mut out)`. `SpongeMode::Keccak` is the mode id 0 and `SpongeMode::Shake256` the mode id 1. `SpongeMode::ACTIVE` names the mode of the running build: Keccak-f1600 by default, SHAKE256 under `fips`.
+The sponge crate exposes `DigestTranscript<D>`: `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. One squeeze returns one digest of 64 bytes. `AnyTranscript::from_sigil(sigil, domain)` selects the digest function from a multicodec sigil: SHA2-512 by default, and SHA3-512 or BLAKE2b-512 when the build compiles them.
 
 The engine crate binds every proof to the caller-supplied `fs_seed` and `statement_digest` inputs. Its engine caps limit the installed circuits, `CAP_GATES` = 1,048,576 among them.
 
@@ -275,7 +274,8 @@ The `multi-proof` crate has no protocol features. The `fips`, `compat`, and `mpc
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
 | `multi-transcript` | `serde` | no | serde serialization of `Instruction` and `Transcript`. |
-| `multi-sponge` | `fips` | no | the SHAKE256 duplex replaces the Keccak-f1600 default. Challenge values differ between modes, so a proof verifies only in the mode it was built in. |
+| `multi-sponge` | `sha3` | yes | the SHA3-512 function of `AnyTranscript`. |
+| `multi-sponge` | `blake2` | yes | the BLAKE2b-512 function of `AnyTranscript`. |
 | `multi-mpcith` | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 
 ## Links

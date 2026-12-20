@@ -23,9 +23,8 @@ mod tests {
             Instruction::Push(ValueIndex::new(1)),
             Instruction::Absorb,
             Instruction::Push(ValueIndex::new(2)),
-            Instruction::Push(ValueIndex::new(3)),
             Instruction::Squeeze,
-            Instruction::Push(ValueIndex::new(4)),
+            Instruction::Push(ValueIndex::new(3)),
             Instruction::Sign,
         ];
         Transcript::new(TranscriptRole::Prover, instructions).unwrap()

@@ -23,7 +23,7 @@ public values, and exactly one transcript. The crate also gives the
 
 The `multi-transcript` crate gives the stack instruction set, the role instruction
 sets, the static stack-shape check, and the transcript wire. The
-`multi-sponge` crate gives the absorb-squeeze sponge. The `multi-mpcith`
+`multi-sponge` crate gives the digest transcript. The `multi-mpcith`
 crate gives the MPC-in-the-head proof engine.
 
 The crate `multi-proof` does not interpret a purpose, a family, or a
@@ -42,7 +42,6 @@ CWE-400 (Uncontrolled Resource Consumption).
 - One public value holds at most 1 MiB.
 - The stack depth is at most 256 values.
 - A reference holds at most 256 bytes of UTF-8.
-- The `len` operand of a squeeze is at most 1024.
 - `MAX_DECODED_SIZE` stays the bound on the total decoded size.
 
 The decoder checks each count and each length claim before it allocates
@@ -203,8 +202,6 @@ new instruction that an old interpreter does not know cannot pass.
 `provenance-log` owns the gate-pending suites.
 
 `provenance-log` owns the one-time state of stateful keys.
-
-`provenance-log` owns the `fips` sponge mode. It selects the mode through the `fips` feature of `multi-sponge`.
 
 ## No Liveness Claim
 

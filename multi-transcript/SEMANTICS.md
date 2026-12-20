@@ -28,7 +28,7 @@ puts the top of the stack on the right.
 | 3 | `over` | `a b -- a b a` | both |
 | 4 | `swap` | `a b -- b a` | both |
 | 5 | `absorb` | `label data --` | both |
-| 6 | `squeeze` | `label len -- challenge` | both |
+| 6 | `squeeze` | `label -- challenge` | both |
 | 7 | `hash` | `data codec -- digest` | both |
 | 8 | `sign` | `challenge key-handle -- signature` | prover |
 | 9 | `encapsulate` | `plaintext public-key -- sealed` | prover |
@@ -101,7 +101,7 @@ reverse order of the stack notation: the rightmost named operand comes
 off the stack first.
 
 - `absorb` pops the data, then the label.
-- `squeeze` pops the length, then the label.
+- `squeeze` pops the label.
 - `hash` pops the codec, then the data.
 - `sign` pops the key handle, then the challenge.
 - `encapsulate` pops the public key, then the plaintext.
@@ -166,16 +166,11 @@ transcript state under the label. The instruction pushes nothing.
 
 ### 5.4 `squeeze`
 
-`squeeze` pops the length, then the label, and pushes a challenge
-value. The rules:
+`squeeze` pops the label and pushes a challenge value. The rules:
 
-- The length operand is a byte string that must decode as one
-  canonical minimal-length unsigned varuint. A different form is the
-  invalid-squeeze-length error.
-- 0 is a valid length and gives an empty challenge.
-- A length above the squeeze cap of 1024 octets is the
-  squeeze-too-large error.
-- The challenge is exactly the requested number of octets.
+- The challenge is exactly 64 octets: one digest of the transcript
+  state under the label. The challenge is derived by the verifying
+  party: the API accepts no prover-supplied challenge input.
 - The run consumes and advances the transcript state at each `squeeze`,
   so two `squeeze` instructions of one run give two different
   challenges.
@@ -401,13 +396,12 @@ the run, and it never changes the rank.
 | Instructions in one transcript | 256 |
 | Depth of the run stack | 256 |
 | Octets of one stack value | 1048576 |
-| Octets of one squeeze | 1024 |
 | Check count of one run | 256 |
 
-The run enforces the squeeze cap and the check-count cap. The wire
-layer enforces the instruction cap, the static shape check, the value
-cap on each public value and each reference name before a run, and,
-for a prover transcript, an end depth of exactly one value.
+The run enforces the check-count cap. The wire layer enforces the
+instruction cap, the static shape check, the value cap on each public
+value and each reference name before a run, and, for a prover
+transcript, an end depth of exactly one value.
 
 ## 8. Run outcomes
 
@@ -440,8 +434,6 @@ states its own result for both rules.
 | `operand-not-challenge` | the challenge operand of `sign` holds another value kind |
 | `verify-failed` | a verify form fails |
 | `unresolved-reference` | a `push` reference has no binding. Each engine states its own result for the stop; the conformance harness resolves the vectors on the unresolved-reference error |
-| `invalid-squeeze-length` | the length operand of `squeeze` does not decode as one canonical varuint |
-| `squeeze-too-large` | the length operand of `squeeze` exceeds 1024 octets |
 | `invalid-codec` | the codec operand of `hash` does not decode as one canonical varuint |
 | `invalid-operand` | an operand the run reads in a canonical form is not in that form: a canonical varuint, a canonical list, an ascending set, a canonical pair list inside its cap, or a canonical sigil |
 | `duplicate-key` | two slots of one threshold check carry the same key |

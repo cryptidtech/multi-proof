@@ -166,11 +166,6 @@ pub enum ErrorKind {
     OperandNotBytes,
     /// The `sign` challenge operand is not a challenge value.
     OperandNotChallenge,
-    /// The length operand of `squeeze` does not decode as one canonical
-    /// varuint.
-    InvalidSqueezeLength,
-    /// The length operand of `squeeze` exceeds the squeeze cap.
-    SqueezeTooLarge,
     /// The codec operand of `hash` does not decode as one canonical
     /// varuint.
     InvalidCodec,
@@ -520,24 +515,17 @@ pub fn vectors() -> Vec<Vector> {
             },
         },
         // The preimage sits under the digest: the second squeeze produces
-        // the digest the check pops off the top.
+        // the digest the check pops off the top. Each squeeze pushes one
+        // challenge of 64 bytes.
         Vector {
             name: "two-squeezes",
             role: TranscriptRole::Verifier,
-            values: vec![
-                single(0x01),
-                single(0x40),
-                single(0x02),
-                single(0x40),
-                single(0xa0),
-            ],
+            values: vec![single(0x01), single(0x02), single(0xa0)],
             instructions: vec![
                 Instruction::Push(ValueIndex::new(0)),
-                Instruction::Push(ValueIndex::new(1)),
                 Instruction::Squeeze,
-                Instruction::Push(ValueIndex::new(4)),
                 Instruction::Push(ValueIndex::new(2)),
-                Instruction::Push(ValueIndex::new(3)),
+                Instruction::Push(ValueIndex::new(1)),
                 Instruction::Squeeze,
                 Instruction::CheckPreimage,
             ],
@@ -572,21 +560,14 @@ pub fn vectors() -> Vec<Vector> {
         Vector {
             name: "prover-signs-challenge",
             role: TranscriptRole::Prover,
-            values: vec![
-                single(0x71),
-                single(0x40),
-                single(0x72),
-                single(0x40),
-                single(0x73),
-            ],
+            values: vec![single(0x71), single(0x40), single(0x72), single(0x73)],
             instructions: vec![
                 Instruction::Push(ValueIndex::new(0)),
                 Instruction::Push(ValueIndex::new(1)),
                 Instruction::Absorb,
                 Instruction::Push(ValueIndex::new(2)),
-                Instruction::Push(ValueIndex::new(3)),
                 Instruction::Squeeze,
-                Instruction::Push(ValueIndex::new(4)),
+                Instruction::Push(ValueIndex::new(3)),
                 Instruction::Sign,
             ],
             bindings: Vec::new(),
@@ -1507,12 +1488,11 @@ pub fn vectors() -> Vec<Vector> {
         Vector {
             name: "prover-proves-possession",
             role: TranscriptRole::Prover,
-            values: vec![single(0x99), single(0x01), single(0x9b)],
+            values: vec![single(0x99), single(0x9b)],
             instructions: vec![
                 Instruction::Push(ValueIndex::new(0)),
-                Instruction::Push(ValueIndex::new(1)),
                 Instruction::Squeeze,
-                Instruction::Push(ValueIndex::new(2)),
+                Instruction::Push(ValueIndex::new(1)),
                 Instruction::ProvePossession,
             ],
             bindings: Vec::new(),

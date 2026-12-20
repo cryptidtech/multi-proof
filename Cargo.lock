@@ -1503,7 +1503,6 @@ dependencies = [
  "multi-codec",
  "multi-hash",
  "multi-key",
- "multi-sponge",
  "sha3 0.12.0",
  "shake",
  "thiserror",
@@ -1562,11 +1561,11 @@ dependencies = [
 name = "multi-sponge"
 version = "0.4.0"
 dependencies = [
+ "blake2",
+ "digest 0.11.3",
  "hex",
+ "sha2 0.11.1",
  "sha3 0.12.0",
- "shake",
- "thiserror",
- "tiny-keccak",
 ]
 
 [[package]]
@@ -2455,15 +2454,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "tiny-keccak"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
-dependencies = [
- "crunchy",
 ]
 
 [[package]]

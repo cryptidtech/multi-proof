@@ -54,8 +54,9 @@ pub struct InstanceRun {
 /// mandatory constructor inputs, so a proof verifies only when it was
 /// generated over the same binding inputs; there is no default that
 /// could silently weaken the binding. The FS seed is expected to come
-/// from the proof suite's transcript, for example
-/// `Multisponge::challenge_bytes(b"mpcith-seed", 32)`.
+/// from the proof suite's transcript, for example the challenge of
+/// `multi_sponge`'s `AnyTranscript::squeeze(b"mpcith-seed")`, one
+/// digest of 64 bytes.
 pub struct Kkw18 {
     params: KkwParams,
     dims: Dims,

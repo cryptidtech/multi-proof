@@ -25,9 +25,6 @@ pub const MAX_INSTRUCTIONS: usize = 256;
 /// The maximum depth of the run stack.
 pub const MAX_STACK_DEPTH: usize = 256;
 
-/// The maximum out-length of one challenge squeeze.
-pub const MAX_SQUEEZE_LEN: usize = 1024;
-
 /// The maximum length of a value an instruction pushes or pops: one
 /// mebibyte.
 ///
@@ -319,13 +316,13 @@ mod tests {
     /// wire and through both constructors
     #[test]
     fn test_prover_verifier_round_trip() {
-        // push(0) push(1) absorb, push(2) push(3) squeeze, push(4) sign
+        // push(0) push(1) absorb, push(2) squeeze, push(3) sign
         let mut prover = Vec::new();
         push(&mut prover, &[0, 1]);
         prover.push(Instruction::Absorb);
-        push(&mut prover, &[2, 3]);
+        push(&mut prover, &[2]);
         prover.push(Instruction::Squeeze);
-        push(&mut prover, &[4]);
+        push(&mut prover, &[3]);
         prover.push(Instruction::Sign);
         let prover = Transcript::<Instruction>::new(TranscriptRole::Prover, prover).unwrap();
         let bytes = prover.encode();
@@ -334,15 +331,15 @@ mod tests {
         assert_eq!(decoded, prover);
         assert_eq!(rest.len(), 0);
 
-        // push(0), push(1) push(2) absorb, push(3) push(4) squeeze,
-        // push(5) check_detached_signature
+        // push(0), push(1) push(2) absorb, push(3) squeeze,
+        // push(4) check_detached_signature
         let mut verifier = Vec::new();
         push(&mut verifier, &[0]);
         push(&mut verifier, &[1, 2]);
         verifier.push(Instruction::Absorb);
-        push(&mut verifier, &[3, 4]);
+        push(&mut verifier, &[3]);
         verifier.push(Instruction::Squeeze);
-        push(&mut verifier, &[5]);
+        push(&mut verifier, &[4]);
         verifier.push(Instruction::CheckDetachedSignature);
         let verifier = Transcript::<Instruction>::new(TranscriptRole::Verifier, verifier).unwrap();
         let bytes = verifier.encode();

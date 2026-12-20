@@ -25,14 +25,12 @@ use multi_trait::EncodeInto;
 ///     .role(Role::Prover)
 ///     .public_values(vec![
 ///         PublicValue::Bytes(b"sign-message".to_vec()),
-///         PublicValue::Bytes(b"0x40".to_vec()),
 ///         PublicValue::Bytes(b"handle".to_vec()),
 ///     ])
 ///     .transcript(vec![
 ///         Instruction::Push(ValueIndex::new(0)),
-///         Instruction::Push(ValueIndex::new(1)),
 ///         Instruction::Squeeze,
-///         Instruction::Push(ValueIndex::new(2)),
+///         Instruction::Push(ValueIndex::new(1)),
 ///         Instruction::Sign,
 ///     ])
 ///     .try_build()

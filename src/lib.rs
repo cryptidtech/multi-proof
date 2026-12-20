@@ -40,10 +40,9 @@
 //!
 //! One container carries at most 256 public values, one public value
 //! carries at most 1 MiB, one reference at most 256 octets. The
-//! transcript caps — 256 instructions, a stack depth of 256, a squeeze length
-//! of 1024 — are those of the multi-transcript crate. The decoder also
-//! caps the total decoded size of a container at
-//! [`MAX_DECODED_SIZE`].
+//! transcript caps — 256 instructions and a stack depth of 256 — are
+//! those of the multi-transcript crate. The decoder also caps the total
+//! decoded size of a container at [`MAX_DECODED_SIZE`].
 //!
 //! ## The evaluation model
 //!
@@ -62,14 +61,12 @@
 //!     .role(Role::Prover)
 //!     .public_values(vec![
 //!         PublicValue::Bytes(b"sign-message".to_vec()),
-//!         PublicValue::Bytes(b"0x40".to_vec()),
 //!         PublicValue::Bytes(b"handle".to_vec()),
 //!     ])
 //!     .transcript(vec![
 //!         Instruction::Push(ValueIndex::new(0)),
-//!         Instruction::Push(ValueIndex::new(1)),
 //!         Instruction::Squeeze,
-//!         Instruction::Push(ValueIndex::new(2)),
+//!         Instruction::Push(ValueIndex::new(1)),
 //!         Instruction::Sign,
 //!     ])
 //!     .try_build()

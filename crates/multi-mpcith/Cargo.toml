@@ -40,10 +40,13 @@ criterion = "0.8"
 default = ["std"]
 std = ["multi-codec/std", "multi-hash/std"]
 # The crate has no serialized types and no form module: the features
-# forward the wire forms of the family to the graph.
-serde = ["multi-codec/serde"]
-multiformats = ["multi-codec/multiformats"]
-vbare = ["std", "multi-codec/vbare"]
+# forward the wire forms of the family — to multi-codec and to
+# multi-hash — so the unification of the graph selects one wire form
+# for every family crate, and each form feature of multi-hash forwards
+# the same form of multi-codec and of multi-util.
+serde = ["multi-codec/serde", "multi-hash/serde"]
+multiformats = ["multi-codec/multiformats", "multi-hash/multiformats"]
+vbare = ["std", "multi-codec/vbare", "multi-hash/vbare"]
 slow-tests = []
 deprecated = []
 legacy_chacha20_fallback = []

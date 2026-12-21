@@ -809,6 +809,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a75da640088afeb093114429e7c7b3f97f7c288efc997e517135ab7ffb3ef08"
 dependencies = [
+ "anyhow",
  "blake3",
  "hex",
  "multi-base",
@@ -819,6 +820,8 @@ dependencies = [
  "subtle",
  "thiserror",
  "unsigned-varint",
+ "vbare",
+ "vbare-compiler",
 ]
 
 [[package]]

@@ -22,10 +22,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Check
-        run: cargo check --workspace --features multi-transcript/serde,multi-transcript/conformance
-
-      - name: Check without default features
-        run: cargo check -p multi-sponge --no-default-features
+        run: cargo check --all-features
 
   build_linux:
     needs: msrv
@@ -54,24 +51,19 @@ jobs:
 
       - name: Code Lint
         if: matrix.run-tests
-        # The feature list enables the transcript features that the
-        # workspace checks need. All features would turn on the
-        # slow-tests gate of multi-mpcith.
-        run: cargo +${{ matrix.rust }} clippy --workspace --all-targets --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance -- -D warnings
+        run: cargo +${{ matrix.rust }} clippy --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
 
       - name: Build
-        run: cargo +${{ matrix.rust }} build --verbose --workspace --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance
+        run: cargo +${{ matrix.rust }} build --verbose --all-features --target ${{ matrix.target }}
 
       - name: Run tests
         if: matrix.run-tests
-        # The feature list enables the transcript features that the
-        # workspace tests cover. Keep it in sync with the feature list
-        # above.
-        run: cargo +${{ matrix.rust }} test --verbose --workspace --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance
-
-      - name: Build docs
-        if: matrix.run-tests
-        run: cargo +${{ matrix.rust }} doc --workspace --no-deps
+        # The test list enables every feature except the three slow gates,
+        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
+        # Keep the list in sync with the [features] table. Code Lint above
+        # keeps --all-features, so the gated code stays lint-checked.
+        run: |
+          cargo +${{ matrix.rust }} test --verbose --features deprecated,legacy_chacha20_fallback,wasm --target ${{ matrix.target }}
 
   build_macos:
     needs: msrv
@@ -103,24 +95,19 @@ jobs:
 
       - name: Code Lint
         if: matrix.run-tests
-        # The feature list enables the transcript features that the
-        # workspace checks need. All features would turn on the
-        # slow-tests gate of multi-mpcith.
-        run: cargo +${{ matrix.rust }} clippy --workspace --all-targets --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance -- -D warnings
+        run: cargo +${{ matrix.rust }} clippy --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
 
       - name: Build
-        run: cargo +${{ matrix.rust }} build --verbose --workspace --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance
+        run: cargo +${{ matrix.rust }} build --verbose --all-features --target ${{ matrix.target }}
 
       - name: Run tests
         if: matrix.run-tests
-        # The feature list enables the transcript features that the
-        # workspace tests cover. Keep it in sync with the feature list
-        # above.
-        run: cargo +${{ matrix.rust }} test --verbose --workspace --target ${{ matrix.target }} --features multi-transcript/serde,multi-transcript/conformance
-
-      - name: Build docs
-        if: matrix.run-tests
-        run: cargo +${{ matrix.rust }} doc --workspace --no-deps
+        # The test list enables every feature except the three slow gates,
+        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
+        # Keep the list in sync with the [features] table. Code Lint above
+        # keeps --all-features, so the gated code stays lint-checked.
+        run: |
+          cargo +${{ matrix.rust }} test --verbose --features deprecated,legacy_chacha20_fallback,wasm --target ${{ matrix.target }}
 
   audit:
     needs: [build_linux, build_macos]

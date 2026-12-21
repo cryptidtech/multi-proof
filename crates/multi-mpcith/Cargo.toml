@@ -13,7 +13,11 @@ categories = ["cryptography"]
 
 [dependencies]
 multi-codec = "2.0"
-multi-hash = { version = "4.0", default-features = false }
+# The FS digests are blake3 multihash digests. The named feature keeps
+# the codec inside this build: the `multi-key` 3.2 dependency raises no
+# default feature of `multi-hash` over the unification of the graph any
+# longer.
+multi-hash = { version = "4.0", default-features = false, features = ["blake3"] }
 thiserror = { version = "2.0" }
 zeroize = "1"
 

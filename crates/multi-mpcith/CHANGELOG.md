@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+
+- **The form features forward to multi-hash.** The `serde`,
+  `multiformats`, and `vbare` features of the crate forward to the
+  same features of every family dependency — multi-codec AND
+  multi-hash, whose form features carry forward to multi-codec and to
+  multi-util — so a build that selects a form through the crate
+  selects one wire form for the whole family graph. The forwarding of
+  the sealed form pulls the `vbare` runtime and its compiler through
+  multi-hash.
+
 ## [0.5.0] - 2026-12-21
 
 ### Changed

@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-21
+
+### Changed
+
+- **The forward-only family features.** `multi-codec` rises to 4.1
+  and `multi-hash` to 5.0, each with `default-features = false` and
+  the `blake3` named feature of the digest, and the dev dependency
+  `multi-key` rises to 4 without default features, because the
+  fixtures supply their own views through
+  `ViewBuilder::with_local_codec`. The `std`, `serde`, `multiformats`,
+  and `vbare` features of the crate are forward-only: each one
+  forwards the same features of multi-codec and multi-hash, so the
+  unification of the container selects one wire form for the whole
+  graph. The crate carries no serialized types and no form module of
+  its own, so no feature of the crate compiles wire code.
+
+- **The alias features.** The empty alias features
+  `deprecated`, `legacy_chacha20_fallback`, and `wasm` join as the
+  slots behind the CI of the workspace.
+
 ## [0.4.1] - 2026-12-20
 
 ### Fixed

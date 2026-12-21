@@ -22,9 +22,19 @@ use crate::error::Error;
 #[cfg(feature = "multiformats")]
 use crate::public_value::Reference;
 use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
+#[cfg(feature = "vbare")]
+use crate::vbare::{
+    VbareValue, table_public_value, table_transcript, wire_public_value, wire_transcript,
+};
+#[cfg(feature = "vbare")]
+use ::vbare::Wire;
 #[cfg(feature = "multiformats")]
 use multi_base::Base;
 use multi_codec::{Codec, Tag};
+#[cfg(feature = "vbare")]
+use multi_proof_wire::multiproof_v1;
+#[cfg(feature = "vbare")]
+use multi_proof_wire::{MultiproofVersioned, Versioned as _, WireError};
 #[cfg(feature = "multiformats")]
 use multi_trait::{EncodeInto, TryDecodeFrom};
 use multi_transcript::{Instruction, InstructionSet, Transcript, TranscriptRole};
@@ -643,6 +653,114 @@ impl<P: MultiformatsValue, F: MultiformatsValue, E: Engine> Multiproof<P, F, E> 
     }
 }
 
+/// The sealed VBARE form of the container: the versioned BARE schema of
+/// the `multiproof_v1` module, sealed through the envelope of
+/// [`MultiproofVersioned`].
+///
+/// The purpose and the family open and seal through the
+/// [`VbareValue`](crate::VbareValue) impls of the consumer's own types.
+/// The open checks the decoded-size cap before it allocates, and calls
+/// the shared container validation of the multiformats decoder.
+#[cfg(feature = "vbare")]
+impl<P: VbareValue, F: VbareValue, E: Engine> Multiproof<P, F, E> {
+    /// The sealed VBARE bytes of the container.
+    ///
+    /// The bytes are the schema version as a little-endian `u16` of two
+    /// bytes, and then the BARE body. The purpose and the family are
+    /// their sealed bytes from [`VbareValue::seal`], a missing prover
+    /// transcript is the empty instruction list, and a reference is the
+    /// UTF-8 name of itself, so
+    /// [`Multiproof::open`](crate::Multiproof::open) of the sealed bytes
+    /// of one container reads the same value table and the same
+    /// transcripts in both forms, with each form carrying its own bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InstructionNotInSchema`] when a transcript
+    /// carries an instruction that the newest schema version of the
+    /// sealed form carries no union member of.
+    pub fn seal(&self) -> Result<Vec<u8>, Error> {
+        let wire_value = multiproof_v1::Multiproof {
+            purpose: self.purpose.seal().into(),
+            family: self.family.seal().into(),
+            public_values: self.public_values.iter().map(wire_public_value).collect(),
+            verifier: wire_transcript(&self.verifier)?,
+            prover: match &self.prover {
+                Some(transcript) => wire_transcript(transcript)?,
+                None => multiproof_v1::Transcript {
+                    instructions: Vec::new(),
+                },
+            },
+        };
+        let mut sealed = Vec::with_capacity(MultiproofVersioned::sealed_len(&wire_value));
+        sealed.extend_from_slice(&MultiproofVersioned::LATEST.to_le_bytes());
+        // The message encoding writes into the growing sink of the
+        // runtime, and the newest schema version needs no conversion, so
+        // the only seal rejection is the schema union of a transcript.
+        <multiproof_v1::MultiproofWire as Wire>::encode(&wire_value, &mut sealed);
+        Ok(sealed)
+    }
+
+    /// Opens the sealed VBARE bytes of a container.
+    ///
+    /// The bytes carry no container sigil frame and no container
+    /// version: the seal of [`Multiproof::seal`](crate::Multiproof::seal)
+    /// is the schema version and the BARE body. The open checks the
+    /// decoded-size cap before it allocates, opens the purpose and the
+    /// family through [`VbareValue::open`], converts each transcript
+    /// under its role: the verifier with a proof-value limit of one, and
+    /// the prover with the maximum of the engine, and calls
+    /// `validate_container_parts`, the shared validation of the
+    /// multiformats decoder: the caps of the value table, the length
+    /// caps, the rule of public value 0, and the push indexes of the two
+    /// transcripts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InputTooLarge`] when the input carries more
+    /// octets than the cap, [`Error::Wire`] when the sealed framing, the
+    /// purpose, or the family rejects, [`Error::Transcript`] when a
+    /// transcript rejects its rules or its operand rules, and the
+    /// container rejections of the shared validation: the caps of the
+    /// value table, the length caps, the rule of public value 0, and the
+    /// push indexes.
+    pub fn open(wire: &[u8]) -> Result<Self, Error> {
+        if wire.len() > MAX_DECODED_SIZE {
+            return Err(Error::InputTooLarge {
+                claimed: wire.len(),
+                max: MAX_DECODED_SIZE,
+            });
+        }
+        let body = MultiproofVersioned::decode(multiproof_v1::Bytes::copy_from_slice(wire))
+            .map_err(|error| Error::Wire(WireError::from(error)))?;
+        let purpose = P::open(&body.purpose).map_err(Error::Wire)?;
+        let family = F::open(&body.family).map_err(Error::Wire)?;
+        let public_values = body
+            .public_values
+            .iter()
+            .map(table_public_value)
+            .collect::<Result<Vec<PublicValue>, Error>>()?;
+        let verifier = table_transcript(&body.verifier, TranscriptRole::Verifier, 1)?;
+        let prover = if body.prover.instructions.is_empty() {
+            None
+        } else {
+            Some(table_transcript(
+                &body.prover,
+                TranscriptRole::Prover,
+                E::MAX_PROOF_VALUES,
+            )?)
+        };
+        validate_container_parts::<E>(&public_values, &verifier, prover.as_ref())?;
+        Ok(Self::from_parts(
+            purpose,
+            family,
+            public_values,
+            verifier,
+            prover,
+        ))
+    }
+}
+
 impl<P: Clone, F: Clone, E: Engine> Clone for Multiproof<P, F, E> {
     fn clone(&self) -> Self {
         Self {
@@ -1197,7 +1315,7 @@ mod tests {
         assert_eq!(wire[Vec::<u8>::from(SIGIL).len()], CONTAINER_VERSION as u8);
         wire[Vec::<u8>::from(SIGIL).len()] = 65;
         let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
-        assert_eq!(error, Error::UnknownContainerVersion(65));
+        assert!(matches!(error, Error::UnknownContainerVersion(65)));
         assert_eq!(error.kind(), "UnknownContainerVersion");
     }
 

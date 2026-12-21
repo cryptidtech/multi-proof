@@ -13,13 +13,24 @@ categories = ["cryptography", "encoding"]
 
 [dependencies]
 multi-base = { version = "1.1", default-features = false, optional = true }
-multi-codec = "4.0"
+# The registry of the evidence sigil and the container tags. No default
+# features: the defaults of multi-codec carry its `serde` feature, and
+# the one-form rule of multi-codec rejects a build whose graph carries
+# that feature with both wire forms.
+multi-codec = { version = "4.0", default-features = false, features = ["std"] }
 # the transition dependency of the `CodecInfo` impl, until multi-util
 # moves to multi-codec 4
 multi-codec-2 = { package = "multi-codec", version = "2.0", optional = true }
 multi-transcript = { path = "../multi-transcript", version = "0.4", default-features = false }
 multi-trait = { version = "1.1", default-features = false, optional = true }
+# The versioned BARE schema of the container: the `multiproof` folder of
+# the wire crate, which also carries the transcript schema the
+# transcripts convert against.
+multi-proof-wire = { path = "../multi-proof-wire", version = "0.1.0", optional = true }
 multi-util = { version = "2.0", optional = true }
+# The sealed framing of a VBARE message: the version header, and the
+# shortest-form and trailing rules.
+vbare = { version = "0.2", optional = true }
 unsigned-varint = { version = "0.8", optional = true }
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
@@ -40,12 +51,20 @@ multiformats = [
     "dep:multi-codec-2",
     "dep:unsigned-varint",
     "dep:serde",
+    # the multiformats impls of the codec registry: `try_decode_from`
+    # and the encoded-length forms
+    "multi-codec/multiformats",
     "multi-transcript/multiformats",
 ]
 default = ["multiformats"]
 # The VBARE form of the container: the versioned BARE schema. The
-# feature is reserved for the sealed schema of the wire crate.
-vbare = []
+# purpose and the family are sealed values of the consumer's own schema.
+vbare = [
+    "dep:multi-proof-wire",
+    "dep:vbare",
+    "multi-transcript/vbare",
+    "multi-codec/vbare",
+]
 deprecated = []
 legacy_chacha20_fallback = []
 wasm = []

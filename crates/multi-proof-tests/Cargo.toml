@@ -1,0 +1,55 @@
+[package]
+name = "multi-proof-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
+description = "Cross-form integration tests of multi-proof: the multiformats form and the sealed VBARE form in one build"
+repository = "https://github.com/cryptidtech/multi-proof.git"
+readme = "../../README.md"
+license = "Apache-2.0"
+keywords = ["multiformats", "multiproof", "vbare"]
+categories = ["development-tools::testing"]
+
+# Feature names required by the shared family CI workflow test step. No code
+# in this crate gates on these.
+[features]
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
+
+[dev-dependencies]
+# No default features: the defaults of multi-codec carry its `serde`
+# feature, and the one-form rule of multi-codec rejects a build whose
+# graph carries that feature with both wire forms. The `vbare` form
+# joins the graph through the features of `multi-proof` below.
+multi-codec = { version = "4.0", default-features = false, features = ["std", "vbare"] }
+# One build carries both forms: the multiformats form of the container
+# through the `multiformats` feature, and the sealed VBARE form through
+# the `vbare` feature. The feature unification of the workspace test step
+# gives `multi-proof` and its transcripts the same feature set, so CI
+# builds and tests the `vbare` code without a flag.
+multi-proof = { path = "../multi-proof", default-features = false, features = [
+    "multiformats",
+    "vbare",
+    "mock-possession",
+] }
+multi-transcript = { path = "../multi-transcript", default-features = false, features = [
+    "conformance",
+    "serde",
+    "vbare",
+] }
+# The generated schemas and the versioned envelopes the two forms
+# convert against.
+multi-proof-wire = { path = "../multi-proof-wire", version = "0.1.0" }
+# the varint value rules of the purpose impl of the multiformats form
+multi-trait = "1.1"
+# the derive macros of the purpose value of the multiformats form
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+# the sealed envelope of the transcript and the error kinds the envelope
+# carries
+vbare = "0.2"
+
+[lints]
+workspace = true

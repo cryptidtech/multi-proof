@@ -22,7 +22,12 @@ wasm = []
 [dependencies]
 digest = { version = "0.11", default-features = false }
 # the multicodec codec type selects the digest function of a transcript
-multi-codec = "4.0"
+# The registry of the default function sigil and the code errors. No
+# default features: the defaults of multi-codec carry its `serde`
+# feature, and the one-form rule of multi-codec rejects a build whose
+# graph carries that feature with both wire forms. This crate uses no
+# form API of multi-codec.
+multi-codec = { version = "4.0", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.12", optional = true, default-features = false }
 blake2 = { version = "0.11", optional = true, default-features = false }

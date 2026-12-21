@@ -6,10 +6,13 @@
 //! returns an error consumed nothing, so a rejected Multiproof enters no
 //! run and no execution surface. The error type follows the repository
 //! error conventions: `#[non_exhaustive]` variants, structured payloads,
-//! `thiserror` displays, and a stable `kind()` selector.
+//! `thiserror` displays, and a stable `kind()` selector. The `Wire`
+//! variant carries the boxed runtime error of the sealed VBARE form,
+//! whose source is untyped, so the error type derives no `Clone`,
+//! `PartialEq`, or `Eq`.
 
 #[must_use]
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// the input ends inside the container framing
@@ -80,9 +83,21 @@ pub enum Error {
         /// maximum decoded size of the cap
         max: usize,
     },
+    /// an instruction of the full table is inside no union member of the
+    /// newest schema version of the sealed VBARE form
+    #[cfg(feature = "vbare")]
+    #[error("instruction tag {tag} is inside no union member of the newest sealed schema")]
+    InstructionNotInSchema {
+        /// the tag of the instruction of the full table
+        tag: u64,
+    },
     /// a transcript rejection of the multi-transcript crate
     #[error(transparent)]
     Transcript(#[from] multi_transcript::Error),
+    /// an error of the sealed VBARE form of the container
+    #[cfg(feature = "vbare")]
+    #[error(transparent)]
+    Wire(#[from] multi_proof_wire::WireError),
 }
 
 impl Error {
@@ -104,7 +119,11 @@ impl Error {
             Self::ReferenceTooLarge { .. } => "ReferenceTooLarge",
             Self::TrailingBytes(_) => "TrailingBytes",
             Self::InputTooLarge { .. } => "InputTooLarge",
+            #[cfg(feature = "vbare")]
+            Self::InstructionNotInSchema { .. } => "InstructionNotInSchema",
             Self::Transcript(_) => "Transcript",
+            #[cfg(feature = "vbare")]
+            Self::Wire(_) => "Wire",
         }
     }
 }

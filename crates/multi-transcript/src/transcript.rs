@@ -248,6 +248,37 @@ impl<S: InstructionSet> Transcript<S> {
             instructions.push(instruction);
             rest = after;
         }
+        let transcript = Self::from_table(role, instructions, max_proof_values)?;
+        Ok((transcript, rest))
+    }
+
+    /// Build a transcript from the instruction list of the full table:
+    /// the stack-shape check of the role, and then each instruction
+    /// through [`InstructionSet::from_instruction`].
+    ///
+    /// The constructor the decoders share: the multiformats decoder and
+    /// the VBARE conversion build their instruction lists into the full
+    /// table first, and this constructor applies the remaining rules, so
+    /// both read one body of rules. The check of
+    /// [`MAX_INSTRUCTIONS`] runs first, so an instruction list above the
+    /// cap rejects before any operand rule reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TooManyInstructions`], every rejection of
+    /// [`Transcript::validate`], and [`Error::InstructionNotInSet`] for
+    /// the first instruction outside the instruction set.
+    pub fn from_table(
+        role: TranscriptRole,
+        instructions: Vec<Instruction>,
+        max_proof_values: usize,
+    ) -> Result<Self, Error> {
+        if instructions.len() > MAX_INSTRUCTIONS {
+            return Err(Error::TooManyInstructions {
+                count: instructions.len(),
+                max: MAX_INSTRUCTIONS,
+            });
+        }
         Self::validate(role, &instructions, max_proof_values)?;
         let owned = instructions
             .into_iter()
@@ -257,13 +288,10 @@ impl<S: InstructionSet> Transcript<S> {
                 })
             })
             .collect::<Result<Vec<S>, Error>>()?;
-        Ok((
-            Self {
-                role,
-                instructions: owned,
-            },
-            rest,
-        ))
+        Ok(Self {
+            role,
+            instructions: owned,
+        })
     }
 
     /// Apply the role rules and the static stack-shape check to one

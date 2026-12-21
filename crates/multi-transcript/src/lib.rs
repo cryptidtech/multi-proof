@@ -169,3 +169,8 @@ mod wire;
 
 #[cfg(feature = "serde")]
 pub mod serde;
+
+/// the VBARE form of the transcript: the versioned BARE schema of the
+/// shared instruction table, one union member per instruction
+#[cfg(feature = "vbare")]
+pub mod vbare;

@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "ciborium",

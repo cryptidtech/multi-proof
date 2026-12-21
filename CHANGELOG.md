@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-21
+
+### Fixed
+
+- **The error module of the sealed form.** The `serde::vbare` module
+  carries the family file trio to the end: the new `error` module
+  re-exports the `Error` of the crate, whose `Wire` variant carries
+  the `WireError` of multi-util and whose variants the open
+  validation returns for the container rules, and documents the
+  rejection surfaces. No existing name moves; the public surface
+  grows `serde::vbare::error` and the `serde::vbare::Error` alias.
+- **The version-zero rejection has its name.** The container open
+  rejects the two-byte header of schema version 0, and the
+  known-answer container body under a version-zero header, each
+  through the `UnsupportedVersion` wire kind: the new
+  `test_open_rejects_version_zero` pins the rejection in the vbare
+  tests, and the new `open_rejects_version_zero` pins the
+  cross-form surface beside `open_rejects_unknown_version`.
+
 ## [0.9.0] - 2026-12-21
 
 The fold. The BARE wire crate and its unpublished test crate are gone:

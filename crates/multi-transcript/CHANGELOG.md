@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-21
+
+The fold. The wire forms of the transcript live with the crate, and the
+schema sits under `schemas/vbare` of its owner.
+
+### Changed
+
+- **The `serde` feature takes exactly one wire form.** The feature
+  no longer implies `multiformats`: a build of the transcript carries
+  the multiformats form, the sealed VBARE form, or neither serde form
+  at all, never both. The manifest forwards the `std`, `serde`,
+  `multiformats`, and `vbare` features through multi-util with weak
+  dependencies, so the unification of the graph selects one form.
+- **The wire modules move in.** The multiformats wire of the
+  instructions and the transcripts lives in
+  `multi_transcript::serde::multiformats`, and the sealed framing with
+  the generated schema of `schemas/vbare/transcript` and the
+  `TranscriptVersioned` envelope lives in
+  `multi_transcript::serde::vbare`. The `Transcript::seal()` layout,
+  the conversions, and every pinned byte stay. The cross-form
+  integration test of the two forms lives with the owners.
+
 ## [0.5.0] - 2026-12-20
 
 The wire-feature release. The typed instruction lists of the

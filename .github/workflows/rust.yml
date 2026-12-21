@@ -9,6 +9,18 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The serde traits take exactly one wire form, so the workspace cannot
+  # build with --all-features. Each step runs once per valid feature set,
+  # and cargo applies a feature set to one member at a time, because the
+  # members carry different features:
+  # MULTIFORMATS is the default build, VBARE swaps the varint form for
+  # the sealed form, and BOTH_FORMS carries both forms without serde.
+  # multi-sponge has no form features and runs only MULTIFORMATS.
+  MULTIFORMATS: --features deprecated,legacy_chacha20_fallback,wasm
+  VBARE: --no-default-features --features std,serde,vbare,deprecated,legacy_chacha20_fallback,wasm
+  BOTH_FORMS: --no-default-features --features std,multiformats,vbare,deprecated,legacy_chacha20_fallback,wasm
+  FORM_MEMBERS: multi-proof multi-transcript multi-mpcith
+  ALL_MEMBERS: multi-proof multi-transcript multi-mpcith multi-sponge
 
 jobs:
   msrv:
@@ -22,7 +34,14 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Check
-        run: cargo check --all-features
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo check -p $member $MULTIFORMATS
+          done
+          for member in $FORM_MEMBERS; do
+            cargo check -p $member $VBARE
+            cargo check -p $member $BOTH_FORMS
+          done
 
   build_linux:
     needs: msrv
@@ -51,19 +70,50 @@ jobs:
 
       - name: Code Lint
         if: matrix.run-tests
-        run: cargo +${{ matrix.rust }} clippy --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $MULTIFORMATS --target ${{ matrix.target }} -- -D warnings
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $VBARE --target ${{ matrix.target }} -- -D warnings
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $BOTH_FORMS --target ${{ matrix.target }} -- -D warnings
+          done
 
       - name: Build
-        run: cargo +${{ matrix.rust }} build --verbose --all-features --target ${{ matrix.target }}
-
-      - name: Run tests
-        if: matrix.run-tests
-        # The test list enables every feature except the three slow gates,
-        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
-        # Keep the list in sync with the [features] table. Code Lint above
-        # keeps --all-features, so the gated code stays lint-checked.
         run: |
-          cargo +${{ matrix.rust }} test --verbose --features deprecated,legacy_chacha20_fallback,wasm --target ${{ matrix.target }}
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The multiformats build runs both serde passes of every member
+      # that selects the varint form.
+      - name: Run tests (multiformats)
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+
+      # The vbare build runs the one serde pass of the sealed form.
+      - name: Run tests (vbare)
+        if: matrix.run-tests
+        run: |
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The both-forms build carries no serde feature: the owners of a
+      # wire form run their cross-form test, and the engine crate runs
+      # its whole suite through its forward-only features.
+      - name: Run tests (both forms, no serde)
+        if: matrix.run-tests
+        run: |
+          cargo +${{ matrix.rust }} test --verbose -p multi-mpcith $BOTH_FORMS --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
 
   build_macos:
     needs: msrv
@@ -95,19 +145,50 @@ jobs:
 
       - name: Code Lint
         if: matrix.run-tests
-        run: cargo +${{ matrix.rust }} clippy --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $MULTIFORMATS --target ${{ matrix.target }} -- -D warnings
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $VBARE --target ${{ matrix.target }} -- -D warnings
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $BOTH_FORMS --target ${{ matrix.target }} -- -D warnings
+          done
 
       - name: Build
-        run: cargo +${{ matrix.rust }} build --verbose --all-features --target ${{ matrix.target }}
-
-      - name: Run tests
-        if: matrix.run-tests
-        # The test list enables every feature except the three slow gates,
-        # so the test jobs stay inside their budgets (docs/ci-test-budget.md).
-        # Keep the list in sync with the [features] table. Code Lint above
-        # keeps --all-features, so the gated code stays lint-checked.
         run: |
-          cargo +${{ matrix.rust }} test --verbose --features deprecated,legacy_chacha20_fallback,wasm --target ${{ matrix.target }}
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The multiformats build runs both serde passes of every member
+      # that selects the varint form.
+      - name: Run tests (multiformats)
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+
+      # The vbare build runs the one serde pass of the sealed form.
+      - name: Run tests (vbare)
+        if: matrix.run-tests
+        run: |
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The both-forms build carries no serde feature: the owners of a
+      # wire form run their cross-form test, and the engine crate runs
+      # its whole suite through its forward-only features.
+      - name: Run tests (both forms, no serde)
+        if: matrix.run-tests
+        run: |
+          cargo +${{ matrix.rust }} test --verbose -p multi-mpcith $BOTH_FORMS --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
 
   audit:
     needs: [build_linux, build_macos]

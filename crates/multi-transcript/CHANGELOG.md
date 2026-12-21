@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-21
+
+### Fixed
+
+- **The error module of the sealed form.** The `serde::vbare` module
+  carries the family file trio to the end: the new `error` module
+  re-exports the `Error` of the crate that the conversions of the
+  sealed body return, and documents the two rejection surfaces — the
+  envelope rejections of the `vbare` runtime ride the
+  `DecodeError` of the runtime, and the role rules and the
+  instruction-set rules of the conversions ride the crate `Error`,
+  from `ValueIndexTooLarge` to `InvalidThreshold`. No existing name
+  moves; the public surface grows `serde::vbare::error` and the
+  `serde::vbare::Error` alias.
+- **The version-zero rejection has its name.** The sealed open
+  rejects the two-byte header of schema version 0, and the
+  known-answer body under a version-zero header, each through the
+  `UnsupportedVersion` kind: the new
+  `test_open_rejects_version_zero` pins the rejection by name beside
+  the unknown-version test, whose version-zero case it now shares.
+
 ## [0.6.0] - 2026-12-21
 
 The fold. The wire forms of the transcript live with the crate, and the

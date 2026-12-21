@@ -243,6 +243,19 @@ fn test_open_rejects_an_unknown_version() {
 }
 
 #[test]
+fn test_open_rejects_version_zero() {
+    // the two-byte header of a schema version zero never sealed
+    let error = Multiproof::<Id, Id>::open(&[0x00, 0x00]).unwrap_err();
+    assert_wire_kind(&error, DecodeErrorKind::UnsupportedVersion);
+
+    // the body of the known-answer container under a version-zero header
+    let mut zero = KAT_CONTAINER_1.to_vec();
+    zero[0] = 0x00;
+    let error = Multiproof::<Id, Id>::open(&zero).unwrap_err();
+    assert_wire_kind(&error, DecodeErrorKind::UnsupportedVersion);
+}
+
+#[test]
 fn test_open_rejects_a_foreign_union_tag() {
     // the verifier list of three instructions, whose third part
     // carries the union tag 127 of no schema member

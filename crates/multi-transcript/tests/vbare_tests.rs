@@ -13,7 +13,7 @@
 //! decoder applies, through [`crate::Transcript::from_table`]. This
 //! target needs the `vbare` feature.
 
-use ::vbare::Bytes;
+use ::vbare::{Bytes, DecodeErrorKind};
 use multi_transcript::serde::vbare::{
     SCHEMA_VERSION, TranscriptVersioned, Versioned, transcript_v1,
 };
@@ -176,6 +176,19 @@ fn test_the_prover_limit_bounds_the_final_depth() {
 #[test]
 fn test_open_rejects_a_truncated_header() {
     assert!(TranscriptVersioned::decode(Bytes::copy_from_slice(&[0x01])).is_err());
+}
+
+#[test]
+fn test_open_rejects_version_zero() {
+    // the two-byte header of a schema version zero never sealed
+    let error = TranscriptVersioned::decode(Bytes::copy_from_slice(&[0x00, 0x00])).unwrap_err();
+    assert_eq!(error.kind(), DecodeErrorKind::UnsupportedVersion);
+
+    // the known-answer body of the verifier under a version-zero header
+    let mut zero = verifier().seal();
+    zero[0] = 0x00;
+    let error = TranscriptVersioned::decode(Bytes::copy_from_slice(&zero)).unwrap_err();
+    assert_eq!(error.kind(), DecodeErrorKind::UnsupportedVersion);
 }
 
 #[test]

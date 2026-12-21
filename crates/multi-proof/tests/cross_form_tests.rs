@@ -454,6 +454,27 @@ fn open_rejects_unknown_version() {
     assert_eq!(error_kind, DecodeErrorKind::UnsupportedVersion);
 }
 
+#[test]
+fn open_rejects_version_zero() {
+    // the two-byte header of a schema version zero never sealed
+    let error = Multiproof::<Id, Id>::open(&[0x00, 0x00]).unwrap_err();
+    let error_kind = match error {
+        multi_proof::Error::Wire(WireError::Decode(error)) => error.kind(),
+        error => panic!("expected a wire rejection, got {error}"),
+    };
+    assert_eq!(error_kind, DecodeErrorKind::UnsupportedVersion);
+
+    // the body of the known-answer container under a version-zero header
+    let mut sealed = KAT_CONTAINER_1.to_vec();
+    sealed[0] = 0x00;
+    let error = Multiproof::<Id, Id>::open(&sealed).unwrap_err();
+    let error_kind = match error {
+        multi_proof::Error::Wire(WireError::Decode(error)) => error.kind(),
+        error => panic!("expected a wire rejection, got {error}"),
+    };
+    assert_eq!(error_kind, DecodeErrorKind::UnsupportedVersion);
+}
+
 /// An instruction union tag above the newest schema members rejects its
 /// framing.
 #[test]

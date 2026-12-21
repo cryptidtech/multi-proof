@@ -78,5 +78,12 @@ serde_json = "1.0"
 toml = "1"
 yaml_serde = "0.10"
 
+[build-dependencies]
+# The BARE schema compiler of the crate's `schemas/vbare` directory. The
+# unconditional build dependency keeps the optional-build-dependency
+# feature rules out of the manifest; the script itself exits before the
+# compiler runs on every build without the `vbare` feature.
+vbare-compiler = "0.2"
+
 [lints]
 workspace = true

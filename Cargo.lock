@@ -1475,6 +1475,7 @@ dependencies = [
  "toml",
  "unsigned-varint",
  "vbare",
+ "vbare-compiler",
  "yaml_serde",
 ]
 
@@ -1568,6 +1569,7 @@ dependencies = [
  "toml",
  "unsigned-varint",
  "vbare",
+ "vbare-compiler",
  "yaml_serde",
 ]
 

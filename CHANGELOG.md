@@ -5,6 +5,710 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-21
+
+The fold. The BARE wire crate and its unpublished test crate are gone:
+each schema and every wire form lives with its owner
+crate, and the crate carries its own cross-form tests. The graph takes
+exactly one wire form per serde feature.
+
+### Breaking
+
+#### multi-proof
+
+- **The `serde` feature takes one wire form.** The feature separates
+  from the form features: a build of the container carries the
+  multiformats form, the sealed VBARE form, or neither serde form at
+  all, never both. The manifest forwards the form features through
+  multi-util with weak dependencies, so the unification of the graph
+  selects one form. A serde build with neither form, or with both,
+  rejects with the one-form message of multi-codec.
+- **The wire modules move in.** The multiformats code of the container
+  lives in `multi_proof::serde::multiformats`, and the sealed framing
+  with the generated schema of `schemas/vbare/multiproof` and the
+  `MultiproofVersioned` envelope lives in `multi_proof::serde::vbare`.
+  The `VbareValue` trait of a purpose or family value is the multi-util
+  3 trait, re-exported. The readable form and the binary form carry the
+  same five fields in both wire forms: the transcripts ride the sealed
+  bytes of their own form.
+- **The cross-form test moves in.** `tests/cross_form_tests.rs` carries
+  the known-answer bytes of one transcript and two containers, the
+  round trips of both forms, the content invariance, and the rejections
+  of the sealed framing, behind the required features of both forms.
+
+#### multi-transcript
+
+- The sealed framing of the transcript moves into
+  `multi_transcript::serde::vbare` with the generated schema of
+  `schemas/vbare/transcript`, and the multiformats wire moves into
+  `multi_transcript::serde::multiformats`. The `serde` feature no
+  longer implies `multiformats` and takes exactly one wire form.
+
+#### the workspace
+
+- **Six members become four.** The crates are multi-proof,
+  multi-transcript, multi-sponge, and multi-mpcith.
+- **The `multi-codec-2` transition dependency drops.** multi-mpcith
+  moves to multi-codec 4.1, multi-hash 5, and the dev dependency
+  multi-key 4, each without default features, and its `std`, `serde`,
+  `multiformats`, and `vbare` features are forward-only. The lock file
+  carries multi-codec 4.1 only.
+- **The CI runs the three feature sets per member** through the
+  `-p` runs of the shared workflow, and multi-sponge runs only the
+  multiformats set.
+
+## [0.8.0] - 2026-12-20
+
+The wire-form release. The workspace moves its members under
+`crates/`, names every algorithm sigil through the multi-codec 4
+codec table, and gives the container and the transcripts two
+selectable wire forms: the multiformats form behind the default
+`multiformats` feature, and a new sealed VBARE form behind the
+`vbare` feature, whose versioned BARE schemas live in the new
+`multi-proof-wire` crate. The 0.7.0 container above is the design
+baseline: the container design stays, and the one wire change this
+release carries is the mock generator's proof sigil.
+
+### Changed
+
+#### multi-proof
+
+- **The workspace layout.** The member crates `multi-transcript`,
+  `multi-sponge`, and `multi-mpcith` move under `crates/`, and the
+  workspace adds `multi-proof-wire` and the unpublished test crate
+  `multi-proof-tests`. The workspace `[lints]` table governs every
+  member, and the publish metadata of every member matches the root
+  package. The lockfile stays one file for the workspace.
+- **The multi-codec 4 sigils.** Every algorithm sigil of the
+  workspace is a `Codec` value of the multi-codec 4 table. `SIGIL`
+  stays the multiproof-evidence value, and the validation of public
+  value 0 checks the multihash rows through the tag column of the
+  table instead of its frozen code list: it keeps 122 of the 123
+  codes of the list and adds the 236 multihash rows the list omitted.
+  `Builder::hash(codec)` names the hash function of the transcripts
+  over one `Codec`, with SHA2-512 as its default, and the possession
+  sigils, the served key codecs, the generator map, and the
+  possession error payloads are codec values. The mock generator
+  names mock-kem-pop `0xd04018` instead of the private-use code
+  `0x3fff00`, so the leading varuint of each mock proof changes.
+- **The transition dependency `multi-codec-2`.** multi-util 2 still
+  names its codec inside its `CodecInfo` impl, so the crate carries
+  the multi-codec 2 dependency under the renamed crate name
+  `multi-codec-2`, documents the multiproof-evidence code conversion
+  between the two tables, and pins the equality of the two codes
+  with a test. The dependency leaves when multi-util moves to
+  multi-codec 4.
+- **The typed instructions of the builder.** `Builder::verifier()`
+  and `Builder::prover()` take the member type of the engine's
+  instruction set instead of the instruction of the full table, and
+  the serde decoder reads the two transcripts under the set of the
+  engine. `Multiproof::rebind` converts the stored members through
+  the target set with one conversion helper, and an instruction
+  outside the target set rejects. Two subset engines in the tests
+  pin the behavior: a lock engine over the tags 0 to 20, 26, and 27
+  with one proof value, and a policy engine over the tags 0 to 8,
+  15, 17, 20 to 25, and 28 to 30 with sixteen proof values.
+- **The two wire-form features.** The `multiformats` feature (the
+  default) selects the multiformats wire of the container: the sigil
+  frame, the container version, the canonical varuint value table,
+  and the multibase string form. The six dependencies of the form
+  (multi-base, multi-trait, the transition codec, multi-util,
+  unsigned-varint, and serde) are optional behind it, so the crate
+  compiles with no wire form, with one, or with both. The `serde`
+  forms require the multiformats form. The features `deprecated`,
+  `legacy_chacha20_fallback`, and `wasm` join as empty alias slots
+  for the feature-driven CI.
+- **The sealed VBARE form.** The `vbare` feature carries the
+  versioned BARE form of the container. `Multiproof::seal()` writes
+  the schema version `1` as a little-endian `u16` and then the BARE
+  body of the container schema, and `Multiproof::open()` decodes the
+  frame and runs the shared validation of the container parts. The
+  purpose and the family are values of the consumer's own schema
+  through the `VbareValue` trait, and public value 0 is the varuint
+  bytes of the hash codec. The conversion to the generated wire
+  instruction is fallible, because the BARE union of schema version
+  1 is closed: an instruction that the newest schema carries no
+  union member of rejects with
+  `Error::InstructionNotInSchema { tag }`, so `seal` returns
+  `Result`. The `Wire` variant of `Error` wraps the framing error of
+  the wire crate.
+- **The cross-form test crate.** `multi-proof-tests` carries the
+  integration tests of the two forms in the workspace: the
+  known-answer bytes of one transcript and of two containers, the
+  round trips of each form, the content invariance across the forms,
+  and the rejection battery of the sealed framing (truncated,
+  trailing, non-shortest and above-64-bit varints, unknown version,
+  unknown union tag, an instruction outside the engine set, a value
+  0 that is not a multihash code, and a purpose that does not open).
+  The crate publishes nothing, and its `multi-codec` dependency
+  carries no default features, so the serde-and-two-forms rule of
+  multi-codec 4 stays out of its graph.
+- **Feature-name note.** The tectonic plans name the BARE feature of
+  the form `bare`; this workspace selected the name `vbare`. The
+  tectonic plans must change their name or add an alias.
+
+#### multi-transcript 0.5.0
+
+- **The typed instruction lists.** `Transcript::new` and
+  `Transcript::with_proof_values` take the member type of the
+  instruction set, the serde forms are generic over the set, and the
+  decoder reads the tags under the set, so a transcript of one set
+  cannot carry an instruction outside the set.
+- **The multiformats feature.** The feature is the default feature
+  of the crate, the `serde` feature requires it, and its wire
+  dependencies (multi-trait and unsigned-varint) are optional, so a
+  build compiles the instruction set with no wire form.
+- **The vbare feature.** The `From` and the two `TryFrom`
+  conversions carry the generated schema type of the wire crate, and
+  each conversion applies the decode rules of the container through
+  `Transcript::from_table`.
+
+#### multi-sponge 0.6.0
+
+- **The multi-codec 4 sigils.** `AnyTranscript::from_sigil` retires,
+  and `AnyTranscript::from_codec` builds the transcript from one
+  `Codec`; the digest sigil aliases carry `Codec::Sha2512`,
+  `Codec::Sha3512`, and `Codec::Blake2B512`, and an unsupported
+  codec rejects with the structured `UnsupportedHash` error.
+- **The dependency rule.** `multi-codec` rides with no default
+  features, per the one-form rule of multi-codec 4.
+
+#### multi-mpcith 0.4.1
+
+- **The `blake3` feature of `multi-hash` in the crate's own
+  manifest.** The re-resolved `multi-key` 3.2 dev-dependency stops
+  unifying the default features of `multi-hash` into the graph, and
+  the Fiat-Shamir digests of the engine are blake3 multihash
+  digests, so the crate names the feature itself. No code change
+  rides.
+
+#### multi-proof-wire 0.1.0
+
+- **The new crate.** The versioned BARE wire of the Multiproof
+  project: the schemas `schemas/transcript/v1.bare` and
+  `schemas/multiproof/v1.bare`, whose `Instruction` union carries
+  one member per table tag, the generated modules `transcript_v1`
+  and `multiproof_v1` from the build script, the
+  `TranscriptVersioned` and `MultiproofVersioned` envelopes with
+  `LATEST = 1`, and the `WireError` framing error.
+
+### CI
+
+- The workflow and the dependabot file are byte-identical copies of
+  the `multi-key` files, and each member of the workspace carries
+  the three alias features. Every command of the workflow passes
+  locally: the format check, the clippy of all targets and all
+  features with `-D warnings`, the build with the target triple, the
+  test step whose 18 suites match the counts of the tests above, and
+  `cargo doc`, which the copied workflow carries no step of.
+- The audit of the copied workflow was red on the tracked lockfile,
+  and the re-resolution moved the multi-key subtree (`multi-key`
+  3.2.0 with `sad-rsa` 0.10.7 and `blsful` 4.2.1 behind it),
+  `curve25519-dalek` 5.1.0, `p521` 0.14.1, and `serde_json` 1.0.157
+  into the lock. Every patched version sits inside the range of its
+  manifest request, and the audit is clean.
+
+### Dependencies
+
+- The `multi-codec` dependencies of `multi-proof`, `multi-sponge`,
+  and the test crate carry `default-features = false, features =
+  ["std"]`. The one-form rule of multi-codec 4 rejects a graph whose
+  `serde` feature carries both wire forms, and the `serde` features
+  of this workspace need only the multiformats form.
+- The container dependency of `multi-proof` raises to
+  `multi-transcript` 0.5 and `multi-proof-wire` 0.1.
+
+## [0.7.0] - 2026-12-19
+
+The engine release. The container drops the role value and moves to
+container version 66, and one container carries two transcripts, the
+verifier transcript and an optional prover transcript, under one
+engine type parameter that is not on the wire. The instruction model
+renames from commands to instructions, the instruction tag table grows
+to 30 with the group-threshold and possession instructions, and each
+container names the hash function of its transcripts in public value
+0. The proof of possession becomes a generator trait behind
+`Generators`. The members follow: `multi-transcript` 0.4.0 renames the
+instruction model and adds the instructions 20 to 30, and
+`multi-sponge` 0.5.0 replaces the sponge duplex with the digest
+transcript. No compatibility path with 0.6.0 ships: a container with
+the version tag 65 rejects at decode.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — container version 66 with no role value.** The header
+  reads the `multiproof-evidence` sigil and the version tag `66`, and
+  the `Role` type with its module, the role field, its accessor, and
+  the reserved-role error leave the crate. The wire reads the purpose,
+  the family, the public-value table, the verifier transcript, and the
+  prover transcript, with a count `0` prover transcript when none
+  rides. The prover accessor returns `None` when the transcript is
+  empty. A container of version `65` rejects with
+  `Error::UnknownContainerVersion`, and octets after the prover
+  transcript reject.
+- **Breaking — the engine type parameter.** `Multiproof<P, F, E>`,
+  `EncodedMultiproof<P, F, E>`, and `Builder<P, F, E>` carry the
+  engine, and the default engine is `FullSet`. An `Engine` names its
+  `InstructionSet`, its run output and error types, and its
+  `MAX_PROOF_VALUES` cap on the values a prover run leaves on the
+  stack; `FullSet` carries the full instruction table and the cap 16,
+  and its output is `()` with `Infallible` as its error. The engine is
+  not on the wire: two containers that differ only in engine encode
+  the same bytes and carry the same content address.
+  `Multiproof::rebind` converts a container to another engine, and an
+  instruction outside the new set rejects. `Clone`, `Debug`,
+  `PartialEq`, and `Eq` are hand-implemented for `Multiproof` with no
+  bound on the engine.
+- **Breaking — two transcripts replace the one transcript.** The
+  container holds a private verifier transcript and a private prover
+  transcript, and the `transcript()` accessor leaves the crate for
+  `verifier_transcript()` and `prover_transcript()`. The `Builder`
+  takes the two through `verifier(instructions)` and
+  `prover(instructions)`, with an empty prover transcript by default.
+  Each `push` immediate of the two transcripts indexes the shared
+  public-value table, a non-empty prover transcript obeys the prover
+  rules with the maximum final depth of the engine, and the decoder
+  checks both transcripts under the rules of the container's engine.
+- **The hash function rides public value 0.** The sigil bytes of the
+  hash function that the transcripts name are public value 0, as one
+  canonical varuint of a multihash code. The builder writes the code
+  of SHA2-512 when the caller names no function through
+  `Builder::hash(sigil)`, and the decoder rejects the empty table, a
+  reference at value 0, a non-canonical varuint, an unknown code, and
+  a code outside the multihash set. The `MAX_DECODED_SIZE` check runs
+  before the decoder allocates a value, in the decoder and in the
+  builder.
+- **The generator trait.** `PossessionGenerator` is the maker of one
+  kind of proof of possession: its `sigil()` returns the multicodec
+  code that opens each proof it makes, its `key_codecs()` returns the
+  served public key algorithms, and its `prove` and `verify` take the
+  `context` parameter of the provider calls. `Generators` holds the
+  accepted generators, with one generator per sigil, `insert()` that
+  rejects a duplicate sigil with `PossessionError::DuplicateSigil`,
+  and `get()`. `PossessionError` carries `ContextTooLarge` for a
+  context above `MAX_CONTEXT_LEN`, which is 255 bytes. The
+  `mock-possession` feature adds `MockGenerator` with the private-use
+  sigil `0x003fff00`: it serves the ML-KEM-768 and ML-KEM-1024 public
+  key codecs, its proof is empty, and it always verifies, for tests
+  and development networks only.
+- **The provider calls gain the context parameter and the possession
+  calls.** `CryptoProvider` adds `prove_possession` and
+  `check_possession`, and `sign`, `check_detached_signature`,
+  `prove_possession`, and `check_possession` take the opaque context
+  parameter of 0 to 255 bytes. `prove_possession` accepts only a
+  challenge that `squeeze` produced in the same run, and
+  `check_possession` reads the sigil of the proof and checks it with
+  the generator that `Generators` names.
+- **The serde forms.** The readable form carries exactly the five
+  fields `purpose`, `family`, `public_values`, `verifier`, and
+  `prover`, with the value-0 hash-sigil entry as the first entry the
+  `public_values` field carries, and the binary form stays the
+  canonical container wire. The readable form with an empty prover
+  transcript carries `null`.
+- **Dependencies**: `multi-transcript` 0.4, `multi-util` 2.0,
+  `multi-codec` 2.0, `multi-trait` 1.1, `multi-base` 1.1, `serde` and
+  `thiserror` 2.0. The sponge and the hash run through the Context, so
+  the crate depends on no `multi-sponge`. The one non-default feature
+  is `mock-possession`.
+
+#### multi-transcript 0.4.0
+
+- **Breaking — the rename to instructions.** `Command` becomes
+  `Instruction`, and the rename changes each public name that holds
+  `Command`: `command.rs` becomes `instruction.rs`, a command list
+  becomes the instruction list of `Transcript`, and the public items
+  and messages name their instructions now. The instruction bytes for
+  the tags 0 to 19 do not change, except that `squeeze` reads no
+  length.
+- **The instruction set type.** The `InstructionSet` trait selects the
+  instructions an engine supports: `from_instruction` returns `None`
+  for an instruction outside the set, `to_instruction` returns the
+  instruction of the full table, and `Transcript<S>` is generic over
+  its set with the full table `Instruction` as the default set, so a
+  transcript of one set cannot hold an instruction outside the set.
+- **The instructions 20 to 30 join the table.** The plain-check zoo
+  arrives as verify forms: `CheckEqVerify` (20), `CheckNeVerify` (21),
+  `CheckRangeVerify` (22), `CheckPrefixVerify` (23),
+  `CheckInSetVerify` (24), and `CheckMemberVerify` (25). The inline
+  threshold arrives as `CheckThreshold` (26) with its `Verify` form
+  (27) over the `ThresholdMinimum` and `ThresholdSigners` operand
+  newtypes, with `MAX_THRESHOLD_SIGNERS` of 32 and one validating
+  constructor that requires `1 <= minimum <= signers <= 32`.
+  `CheckGroupThresholdVerify` (28) checks a signed group, and the
+  possession pair `ProvePossession` (29) and `CheckPossessionVerify`
+  (30) joins it. The `TranscriptRole` allow rules cover the new
+  instructions: the verifier rejects the three generation
+  instructions `Sign`, `Encapsulate`, and `ProvePossession`, and the
+  prover rejects the check instructions.
+- **`squeeze` reads no length.** The `squeeze` instruction drops the
+  length operand and pushes 64 challenge octets for its label, so the
+  stack effect is `label -- challenge`, and the length cap leaves the
+  crate. A 0.3.0 prover transcript with the length operand fails the
+  static stack-shape check, because it ends with two values.
+- **The run-semantics specification and the conformance vectors.**
+  `SEMANTICS.md` states the run semantics of the instruction table one
+  time, and the `conformance` feature adds pure data: each `Vector`
+  names one run case and carries the public values, the bindings, and
+  the scripted check results a harness binds, so every interpreter of
+  the stack instruction set proves the same vectors. The vectors
+  change with `squeeze`, and each vector that uses it carries no
+  length.
+
+#### multi-sponge 0.5.0
+
+- **Breaking — the sponge retires.** `Multisponge`, `SpongeMode`,
+  `MAX_CHALLENGE_BYTES`, the `fips` feature, the mode types, and the
+  error module leave the crate, and no public function takes an output
+  length. The digest transcript is not byte-compatible with the
+  retired 0.4.0 duplex: the same absorb history derives different
+  challenges under the two constructions.
+- **The digest transcript.** `DigestTranscript<D>` holds one state of
+  64 bytes over a digest function with a 64-byte output, and carries
+  `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. Each
+  operation is one computation of the digest function, the squeeze is
+  two, and each operand rides a one-octet operation tag and its
+  big-endian 64-bit length. The default alias is `Sha512Transcript`
+  over `sha2::Sha512`.
+- **The digest selection.** `AnyTranscript::from_sigil` builds the
+  transcript from a multicodec sigil: SHA2-512 always compiles,
+  SHA3-512 compiles behind the `sha3` feature, BLAKE2b-512 compiles
+  behind the `blake2` feature, and every other sigil, including the
+  sigils of functions with an output other than 64 bytes, gives
+  `UnsupportedHash`.
+- **Packaging.** The crate adds `#![no_std]`, and the dependencies
+  become `digest` and `sha2` with no default features, with `sha3` and
+  `blake2` as optional dependencies behind the default features `sha3`
+  and `blake2`; `tiny-keccak` leaves. The known-answer vectors pin a
+  squeeze with no absorb, one absorb, two absorbs, two squeezes, and
+  an empty label, each for SHA2-512, SHA3-512, and BLAKE2b-512.
+
+### Specification changes
+
+The `provenance-specifications` documents need these changes of this
+release. That repository does not change in this plan.
+
+- The container form version becomes 66 and carries no role value. A
+  0.6.0 decoder rejects a version-66 container, and a version-66
+  decoder rejects 65.
+- The stack commands rename to instructions in the documents. The
+  instruction bytes for the tags 0 to 19 do not change, except that
+  `squeeze` reads no length, and the tags 20 to 30 are new.
+- The lock instruction set: the instructions with the tags 21 to 25
+  and 28 to 30 are outside the lock set, and `CheckEqVerify` and
+  `CheckThresholdVerify` are guards that do not change the rank.
+- Public value 0: each container names the hash function of its
+  transcripts there, and no transcript code truncates a digest or asks
+  for a longer output.
+- The fork resolution rules: a pass carries the detail of the check
+  that passed, an entry whose authorization run passes with no
+  signature detail fails verification, a recovery-key entry wins
+  against a primary-key entry, a threshold entry wins against a
+  single-signer entry with the same count, two entries of the same
+  count and class resolve by the lower key, and `try_replace`
+  replaces the entry it loses against and discards the entries built
+  on it, which no log admits again.
+
+## [0.6.0] - 2026-12-15
+
+The two-role release. The 0.5.0 evidence container retires whole, and
+the crate becomes the shared container core of the two-role model: the
+`multiproof-evidence` sigil form at version 65, one role per container,
+the purpose and family as the roles a Context gives meaning to, the
+public values over references, and exactly one stack-machine transcript
+over the `multi-transcript` 0.3.0 command stacks. The producer and the
+verifier share the same wire: a prover container carries proof data the
+producer's commands generated, a verifier container pushes proof data
+and public keys through references and runs the check commands. The
+members follow: `multi-transcript` 0.3.0 replaces the instruction and
+program model with the command stacks, `multi-mpcith` 0.4.0 renames its
+sponge string domains, and `multi-sponge` stays at 0.4.0 over a
+test-domain-only change. No compatibility path ships with any of them.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the 0.5.0 evidence container retires.** The attribute
+  tables, the statement rules, the typed views, the suite registry, the
+  program policy and the program wire, the executor and the host run,
+  the update flow, the deposit-table run namespaces, the pop-signature
+  and XEdDSA integration surfaces, and the 0.5.0 producer builder with
+  its `ProverMultiproof`/`CreatedMultiproof`/`producing_challenge`
+  surfaces all leave the crate. The run context that carried
+  `PositionContext` and `SuppliedValues`, and the `ScriptContext`
+  program interface, retire with it. A 0.5.0 container decodes no
+  longer, and no re-encoder exists.
+- **Breaking — the two-role stack-transcript core.** A
+  `Multiproof<Purpose, Family>` carries the `multiproof-evidence` sigil
+  (`0xd04001`), the version tag `65`, its role, its purpose and family,
+  its public values, and exactly one transcript. `PublicValue` carries
+  bytes or a `Reference` under the name caps (`MAX_PUBLIC_VALUES`,
+  `MAX_PUBLIC_VALUE_LEN`, `MAX_REFERENCE_LEN`, `MAX_DECODED_SIZE`).
+  `Builder` constructs and encodes, `Multiproof::try_decode_from`
+  rejects a non-canonical form, an unknown role or purpose or family,
+  a cap violation, and trailing octets, and `EncodedMultiproof` carries
+  the encoded form.
+- **The provider traits.** `CryptoProvider` (moved from
+  `multi-trait`) is the trait a Context consults: `hash`, `sign`,
+  `check_combined_signature`, `check_detached_signature`,
+  `check_preimage`, `encapsulate`, `check_decapsulate`, `Verdict`, and
+  `check_mpcith` with `MpcithInputs`, a required method with no
+  feature gate in the manifest. The
+  `Stack` type and the `Context` trait carry the run semantics the
+  domain crates implement.
+- **The serde forms.** The container, its role, the transcript as one
+  unit, and the public values carry serde forms, and the forms reject
+  a malformed container. The commands carry no serde forms of their
+  own: the transcript form is the multibase string of the transcript
+  wire, and no `serde` feature gates the forms, because serde is a
+  required dependency.
+- **Dependencies**: `multi-transcript` 0.3, `multi-util` 2.0,
+  `multi-codec` 2.0, `multi-trait` 1.1, `multi-base` 1.1, `serde` and
+  `thiserror` 2.0. The sponge and the hash run through the Context, so
+  the crate depends on no `multi-sponge`.
+
+#### multi-transcript 0.3.0
+
+- **Breaking — the instruction and program model retires.**
+  `Instruction`, `Program`, and `Descriptor` leave the crate, with the
+  0.2.0 wire extension and the check zoo that rode the program wire. A
+  0.2.0 transcript decodes no longer, and no re-encoder exists.
+- **The stack command set.** A `Transcript` is the ordered command list
+  of one container: `push` over a `ValueIndex` immediate, `pop`, `dup`,
+  `over`, `swap`, `absorb`, `squeeze`, `hash`, `sign`, `Encapsulate`,
+  and one check command per provider check (`CheckCombinedSignature`,
+  `CheckDetachedSignature`, `CheckPreimage`, `CheckDecapsulate`, and
+  under the MPC-in-the-head family `CheckMpcith`), each with its
+  `Verify` form. The role command sets (`TranscriptRole`) pin what a
+  prover may run and what a verifier may run: a prover must generate
+  and ends with exactly one value on the stack, a verifier must check.
+- **The canonical wire.** `Transcript::encode` frames the command count
+  and one tagged command per entry, every varuint is minimal-length,
+  and `Transcript::decode` and `Transcript::validate` reject a
+  non-canonical varuint, an unknown command tag, a command outside its
+  role's set, a violated cap, a static stack-shape violation, and
+  framing that runs past the input's end before any command runs. The
+  serde forms round-trip the transcripts: the readable form is the
+  role name and the multibase wire string, and the binary form is the
+  role-prefixed wire.
+
+#### multi-mpcith 0.4.0
+
+- **Breaking — the sponge string domains rename.** The engine's
+  commitment domain renames from `wacc-mpcith-commit-v1` to
+  `multi-mpcith-commit-v1`, and the Fiat-Shamir and key-material domain
+  renames from `wacc-mpcith-fs-v1` to `multi-mpcith-fs-v1`. Every hash
+  output changes, so the regenerated KAT constants and every 0.3.0-era
+  proof stop verifying. No compatibility path exists.
+
+#### multi-sponge 0.4.0
+
+- The version stays at 0.4.0: a 0.4.0 sponge from the 0.5.0 release and
+  a 0.4.0 sponge from this release produce the same outputs. The tests
+  and the doc examples move from the retired `wacc-pop` string domain to
+  the `multiproof-example` domain, and the known-answer constants the
+  tests pin regenerate for the new domain bytes.
+
+## [0.5.0] - 2026-11-29
+
+The run release. The two-stage pairing retires the seal/open checkpoint
+handoff for the deposit-table open, the program wire carries the
+public-input block and the check zoo, the verifier run computes masked
+verdicts through the `And` and `Or` connectives, the producer side is a
+traced prover-bytes builder over the producing context, and the dead
+legacy surfaces leave the crate. The members release with the root:
+`multi-transcript` 0.2.0 carries the wire extension and the zoo, and
+`multi-sponge` 0.4.0 drops the checkpoint and sealing API. No
+compatibility path ships with any of them.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the declaration run retires.** The `declaration` module
+  (`Declaration`, `Slot`, `MAX_SLOTS`, `MAX_SLOT_ENTRIES`,
+  `declaration_digest`), `verify_declaration`, and `DeclarationRun` are
+  gone. The multi-check inputs of a run move to the run context: the
+  verifier program consumes public inputs and supplied values, and the
+  verdicts of its checks compose through the `And`/`Or` verdict
+  connectives of the zoo. A 0.4.0 declaration cannot feed a 0.5.0
+  container: the wire form and the value classes both differ, and
+  nothing re-encodes across them.
+- **Breaking — the prover-program derivation retires.** `derive`,
+  `derive_prover_program`, `DerivedRun`, `ChallengeSpec`,
+  `is_derivation_resolved`, and their helper surfaces are gone. The
+  producer side is the `prover_builder` module: `ProverBuilder` builds
+  the run in steps, mints the prover container over the producing
+  context, returns `ProverMultiproof`/`CreatedMultiproof`, and reports
+  the traced producing challenge. `producing_challenge` exposes the
+  challenge the producer's own signature binds; the producing trace
+  mirrors the verifier run's identity-commit ledger, so a pushed
+  identity commit is consumed once and never re-derived. The producer
+  API of the 0.4.0 derivation has no 0.5.0 successor: rebuild the
+  container through the builder.
+- **Breaking — the deposit-table handoff.** The executor drops the
+  seal/open checkpoint pairing. A prover run records its deposit table
+  (`ProverOutcome`), and the verifier run's `Open` loads it as the
+  run's first step and fails closed when no table is recorded or the
+  table is malformed. The run state no longer seals, opens, or pairs on
+  checkpoints: `Multi-proof`'s run API takes `SuppliedValues` and
+  `ProverOutcome` values, and the transcript state the pairing leaves
+  is the live namespace state of the run alone. Proof evidence produced
+  by the 0.4.0 seal/open pairing stops verifying.
+- **Breaking — the policy alias `PrefixPolicy` retires.** A policy
+  consult is `ProgramPolicy` alone; the alias added no behavior. Code
+  that names `PrefixPolicy` renames to `ProgramPolicy` with no
+  semantic change.
+
+#### multi-transcript (0.2.0)
+
+- **Breaking — the wire.** Program containers carry an ordered
+  public-input block (the reserved id form `public_input_id(position)`,
+  capped at `MAX_PUBLIC_INPUTS`), the program digest covers the block,
+  and the instruction set changes: `Seal` and `CheckEvidence` and their
+  tags reject at decode, and the zoo adds `And`, `Or`, `PushData`,
+  `PushProof`, `PushVladSignature`, `CheckCombinedSignature`, and
+  `CheckDetachedSignature`. A 0.1.0 program container does not decode
+  under 0.2.0. See the multi-transcript changelog for the detail.
+
+#### multi-sponge (0.4.0)
+
+- The checkpoint and sealing API leaves: `Multisponge::checkpoint`,
+  `Multisponge::seal`, `SealedMultisponge`, and the checkpoint error
+  variants and `multi-hash` coupling are removed. The sponge keeps only
+  the absorb-challenge surface, and the derived challenge bytes of the
+  committed vectors are unchanged. See the multi-sponge changelog.
+
+### Added
+
+- The producing challenge and the producing trace:
+  `multi_proof::producing_challenge` names the traced challenge of a
+  produced container, and the trace counts the pushed identity commits
+  the producer's run deposits for the paired verifier run.
+- The `And`/`Or` verdict connectives and the masked-verdict verifier
+  pipeline: referenced checks verdict-mask into the run, a failed mask
+  fails the run, and a connective succeeds only on the semantics its
+  variant names.
+
+### Security
+
+- `SECURITY.md` and `docs/security-review.md` carry dated design notes
+  that point the version-stamped audit bodies to the deposit-table
+  handoff; the audit bodies themselves stay the record of the audited
+  state.
+
+### Dependencies
+
+- `multi-transcript = 0.2`, `multi-sponge = 0.4` in the root manifest;
+  the `multi-mpcith` member keeps 0.3 (its code is unchanged) and
+  follows the workspace to the 0.4 sponge through its requirement.
+
+## [0.4.0] - 2026-11-26
+
+The program-container release of the statement protocol. The evidence
+container rebuilds into the version-64 layout: the header carries the
+role, the family, and the purpose, the proof material rides the framed
+family payload, and the verifier program the executor runs is a pinned,
+digest-checked program container selected by key-path policy. The
+challenge derivation moves with it: `PROTOCOL_VERSION` is 2 and the
+freshness domain is `wacc-pop-freshness-v3`, so committed known-answer
+constants regenerate. The member crates release with the root: the
+absorb-challenge sponge member renamed to `multi-sponge` 0.3.0, the
+`multi-transcript` name moved to a new 0.1.0 program-container crate, and
+`multi-mpcith` 0.3.0 joins the 2.0 codec graph.
+
+### Changed
+
+#### multi-proof
+
+- **Breaking — the container layout.** The evidence container is the
+  sigil `0xd04001` followed by the header version tag
+  `CONTAINER_VERSION` (`64`), the `Role`/`Family`/`Purpose` header
+  varuints, the comment field, the ordered attribute table, and the
+  framed family payload. The container version is the internal layout
+  tag that separates this form from the 0.3.0 byte form: a container
+  whose version field carries another value rejects at decode with
+  [`MultiproofError::UnknownContainerVersion`]. The proof material moves
+  into the framed family payload, and the retired `proof-data` (0x00)
+  and `proof-role` (0x01) attribute codes are undefined: a statement that
+  carries either rejects at decode. The retired script container sigils
+  `0xd04000` and `0xd04002` report `RemovedSigil(u64)` like the retired
+  statement and relay sigils.
+- **Breaking — program containers and the executor run surface.** A
+  verifier program is a `multi_transcript::ProgramDescriptor` — a
+  program and its `program_digest` pin — and the policy consult selects
+  it by key-path prefix through `PrefixPolicy` and `ProgramPolicy`. The
+  run surface is
+  `verify(policy, evidence, context)`: the policy resolves the pinned
+  verifier program for the event's key path, the pin check compares the
+  descriptor's digest before execution, and the program run derives the
+  `sign-message` challenge over the evidence sponge; a consult that
+  selects nothing derives the challenge through the canonical default
+  program. Prover programs come from `derive` over the verifier
+  multiproof, and both stages of a paired run ride the executor's
+  seal/open handoff.
+- **Breaking — the wasm script container surface is removed.** The
+  prover and verifier script containers, the canonical script components
+  and their pinned constants, the `component` module, and the wasmtime
+  test harness are gone; evidence containers reject the retired script
+  container sigils with `RemovedSigil(u64)`.
+- **Breaking — the link attributes.** The position attributes `0x0d`,
+  `0x0e`, and `0x0f` rename to `prev-link`, `lipmaa-link`, and
+  `genesis-link`, and their values are the canonical multihash encodings
+  of the links — no CID object rides the wire. The null link is the
+  default multihash encoding (the two-octet identity form of
+  `Multihash::default()`, re-exported as `role::null_link`), which
+  replaces the `Codec::Identity` null of the 0.3.0 attribute table. The
+  builder setters rename to `with_prev_link`, `with_lipmaa_link`, and
+  `with_genesis_link`, and the `PositionContext` fields carry
+  `Multihash` values. The link attributes bind the derivation the
+  freshness check runs.
+- **Breaking — the serde CBOR bridge is removed.** The `serde` feature,
+  the `src/serde` module, and the ciborium dev-dependency left the
+  crate; the container is a wire object only, and callers encode it
+  through the multiformats codecs. Stored statements and evidence built
+  with the 0.3.0 wire forms stop decoding (see the container-layout
+  break above).
+- **Breaking — the sponge member renamed with the absorbed label.** The
+  `multi-transcript` member crate renamed to `multi-sponge` (version
+  0.3.0 continues the 0.2.0 lineage). The types `Multitranscript`,
+  `SealedMultitranscript`, and `TranscriptMode` renamed to `Multisponge`,
+  `SealedMultisponge`, and `SpongeMode`, and the identifiers named after
+  them followed (`SpongeMode` attribute id, `SpongeModeMismatch` error
+  variant); wire ids are unchanged. The statement transcript absorbs the
+  active mode under the label `b"sponge-mode"`, which replaces the
+  `b"transcript-mode"` label of the 0.3.0 absorb sequence.
+- **Breaking — the challenge derivation changes.** `PROTOCOL_VERSION`
+  moves from 1 to 2 to mark the new challenge derivation, and the
+  freshness domain becomes `b"wacc-pop-freshness-v3"`; the position
+  inputs hash their canonical multihash encodings, and the
+  `wacc-pop-freshness-v1` and `v2` domains derive no digest in this
+  release. Challenge bytes change; every statement re-proved under the
+  new protocol produces and verifies only in this release's shapes.
+  Stored logs, stored evidence, and VLADs built with the old forms stop
+  loading; the crates are pre-release, and no compatibility path exists.
+
+### Known-answer vector notes
+
+The release renews the committed known-answer constants whose input
+bytes change: the transcript KAT (the absorbed labels and the program
+steps of the new pipeline), the freshness KAT (`PROTOCOL_VERSION` 2 and
+the `wacc-pop-freshness-v3` domain over multihash links), the
+scheme-suite KAT, and the signature and XEdDSA vectors (the attribute
+rename). The `multi-sponge` member carries its own committed
+transcript-KAT suite from the rename, and the `multi-mpcith` engine KAT
+keeps its constants: the engine continues to take caller-supplied
+binding inputs. The renewal runs through the committed regeneration
+procedure (`MULTIPROOF_KAT_REGEN=1`), heals to the HEAD bytes, and the
+no-drift check covers the default and `fips` modes.
+
+### CI
+
+- The macOS build job covering aarch64-apple-darwin and x86_64-apple-darwin on
+  the self-hosted macOS runner pool.
+
 ## [0.3.0] - 2026-10-26
 
 The script-container release of the statement protocol. The `Multiproof`
@@ -628,6 +1332,7 @@ and `multi-mpcith`.
   suites is registered but fail-closed (`GatePending`) in this release.
   See `SECURITY.md` and the gate report.
 
+[0.4.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.4.0
 [0.3.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cryptidtech/multi-proof/releases/tag/v0.1.0

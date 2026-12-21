@@ -1,0 +1,208 @@
+name: Rust
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # The serde traits take exactly one wire form, so the workspace cannot
+  # build with --all-features. Each step runs once per valid feature set,
+  # and cargo applies a feature set to one member at a time, because the
+  # members carry different features:
+  # MULTIFORMATS is the default build, VBARE swaps the varint form for
+  # the sealed form, and BOTH_FORMS carries both forms without serde.
+  # multi-sponge has no form features and runs only MULTIFORMATS.
+  MULTIFORMATS: --features deprecated,legacy_chacha20_fallback,wasm
+  VBARE: --no-default-features --features std,serde,vbare,deprecated,legacy_chacha20_fallback,wasm
+  BOTH_FORMS: --no-default-features --features std,multiformats,vbare,deprecated,legacy_chacha20_fallback,wasm
+  FORM_MEMBERS: multi-proof multi-transcript multi-mpcith
+  ALL_MEMBERS: multi-proof multi-transcript multi-mpcith multi-sponge
+
+jobs:
+  msrv:
+    name: Verify MSRV (1.99.1)
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain (1.99.1)
+        uses: dtolnay/rust-toolchain@1.99.1
+
+      - name: Check
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo check -p $member $MULTIFORMATS
+          done
+          for member in $FORM_MEMBERS; do
+            cargo check -p $member $VBARE
+            cargo check -p $member $BOTH_FORMS
+          done
+
+  build_linux:
+    needs: msrv
+    name: Build Linux
+    strategy:
+      fail-fast: false # force all builds to run even if one fails
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            rust: stable
+            run-tests: true
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        if: matrix.run-tests
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check Code Format
+        if: matrix.run-tests
+        run: cargo fmt --all -- --check
+
+      - name: Code Lint
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $MULTIFORMATS --target ${{ matrix.target }} -- -D warnings
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $VBARE --target ${{ matrix.target }} -- -D warnings
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $BOTH_FORMS --target ${{ matrix.target }} -- -D warnings
+          done
+
+      - name: Build
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The multiformats build runs both serde passes of every member
+      # that selects the varint form.
+      - name: Run tests (multiformats)
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+
+      # The vbare build runs the one serde pass of the sealed form.
+      - name: Run tests (vbare)
+        if: matrix.run-tests
+        run: |
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The both-forms build carries no serde feature: the owners of a
+      # wire form run their cross-form test, and the engine crate runs
+      # its whole suite through its forward-only features.
+      - name: Run tests (both forms, no serde)
+        if: matrix.run-tests
+        run: |
+          cargo +${{ matrix.rust }} test --verbose -p multi-mpcith $BOTH_FORMS --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+
+  build_macos:
+    needs: msrv
+    name: Build macOS
+    strategy:
+      fail-fast: false # force all builds to run even if one fails
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            rust: stable
+            run-tests: true
+          - target: x86_64-apple-darwin
+            rust: stable
+            run-tests: true
+    runs-on: [self-hosted, macos, arm64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Check Code Format
+        if: matrix.run-tests
+        run: cargo fmt --all -- --check
+
+      - name: Code Lint
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $MULTIFORMATS --target ${{ matrix.target }} -- -D warnings
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $VBARE --target ${{ matrix.target }} -- -D warnings
+            cargo +${{ matrix.rust }} clippy --all-targets -p $member $BOTH_FORMS --target ${{ matrix.target }} -- -D warnings
+          done
+
+      - name: Build
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} build --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The multiformats build runs both serde passes of every member
+      # that selects the varint form.
+      - name: Run tests (multiformats)
+        if: matrix.run-tests
+        run: |
+          for member in $ALL_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $MULTIFORMATS --target ${{ matrix.target }}
+          done
+
+      # The vbare build runs the one serde pass of the sealed form.
+      - name: Run tests (vbare)
+        if: matrix.run-tests
+        run: |
+          for member in $FORM_MEMBERS; do
+            cargo +${{ matrix.rust }} test --verbose -p $member $VBARE --target ${{ matrix.target }}
+          done
+
+      # The both-forms build carries no serde feature: the owners of a
+      # wire form run their cross-form test, and the engine crate runs
+      # its whole suite through its forward-only features.
+      - name: Run tests (both forms, no serde)
+        if: matrix.run-tests
+        run: |
+          cargo +${{ matrix.rust }} test --verbose -p multi-mpcith $BOTH_FORMS --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+          cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+
+  audit:
+    needs: [build_linux, build_macos]
+    name: Security Audit
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit

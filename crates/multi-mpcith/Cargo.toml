@@ -1,0 +1,69 @@
+[package]
+name = "multi-mpcith"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
+description = "MPC-in-the-head proof engine for post-quantum key-generation proofs"
+repository = "https://github.com/cryptidtech/multi-mpcith.git"
+readme = "../../README.md"
+license = "Apache-2.0"
+keywords = ["mpc-in-the-head", "zero-knowledge", "post-quantum", "ml-kem", "crypto"]
+categories = ["cryptography"]
+
+# The family crates carry no defaults of their own: every form and the
+# std of the graph forward through the features of this crate, so the
+# unification of the container keeps the one-form rules of the graph.
+[dependencies]
+multi-codec = { version = "4.1", default-features = false }
+# The FS digests are blake3 multihash digests. The named algorithm
+# feature is the only named feature, so this build carries the codec
+# and the builder and no other digest.
+multi-hash = { version = "5.0", default-features = false, features = ["blake3"] }
+thiserror = { version = "2.0" }
+zeroize = "1"
+
+[dev-dependencies]
+# reference key-generation cross-checks (FIPS 203) and suite-test fixtures
+ml-kem = "0.3"
+# the `Multikey` data type and the view traits: the fixtures supply their
+# own implementations through `ViewBuilder::with_local_codec`
+multi-key = { version = "4.0", default-features = false }
+# byte-level SHA-3 fixed-output oracle shared with the reference
+sha3 = "0.12"
+# byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here
+shake = "0.1"
+# key-generation bench harness
+criterion = "0.8"
+
+[features]
+default = ["std"]
+std = ["multi-codec/std", "multi-hash/std"]
+# The crate has no serialized types and no form module: the features
+# forward the wire forms of the family to the graph.
+serde = ["multi-codec/serde"]
+multiformats = ["multi-codec/multiformats"]
+vbare = ["std", "multi-codec/vbare"]
+slow-tests = []
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
+
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
+[[test]]
+name = "engine_kat"
+path = "tests/kat/engine_kat.rs"
+
+[[test]]
+name = "ml_kem_kat"
+path = "tests/kat/ml_kem_kat.rs"
+
+[[bench]]
+name = "verify_cost"
+harness = false
+
+[lints]
+workspace = true

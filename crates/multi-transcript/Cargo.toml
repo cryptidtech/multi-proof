@@ -1,0 +1,129 @@
+[package]
+name = "multi-transcript"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
+description = "Multiproof transcript instruction data"
+repository = "https://github.com/cryptidtech/multi-transcript.git"
+readme = "../../README.md"
+license = "Apache-2.0"
+keywords = ["multiformats", "transcript", "zero-knowledge", "post-quantum", "crypto"]
+categories = ["cryptography", "encoding"]
+
+[features]
+# The conformance vectors of the run semantics: pure data that every
+# interpreter of the stack instruction set proves with the same vectors.
+conformance = ["dep:multi-trait"]
+default = ["std", "serde", "multiformats"]
+# The multiformats wire form: the canonical varuint table of the shared
+# instruction table, one canonical varuint per entry. The code lives in
+# `serde::multiformats`.
+multiformats = [
+    "dep:multi-trait",
+    "dep:unsigned-varint",
+    # the multiformats varbytes of the readable form, when the `serde`
+    # feature enables `multi-util`
+    "multi-util?/multiformats",
+]
+# The standard library features of the graph, for the shared family
+# workflow test step.
+std = [
+    "multi-base?/std",
+    "multi-trait?/std",
+    "multi-util?/std",
+    "thiserror/std",
+    "serde?/std",
+]
+# The serde traits of `Transcript`. They need exactly one wire form:
+# `serde` with neither or both of `multiformats` and `vbare` is a compile
+# error.
+serde = ["dep:serde", "dep:multi-base", "multi-util/serde"]
+# The sealed VBARE wire form: the versioned BARE schema of
+# `schemas/vbare/transcript`, `Transcript::seal`, and the versioned
+# envelope. The code lives in `serde::vbare`. The `vbare` runtime needs
+# `std`.
+vbare = [
+    "std",
+    "dep:anyhow",
+    "dep:vbare",
+    # the varuint role id of the binary serde form, and the body
+    # conversions of `from_wire`
+    "dep:multi-trait",
+    # the vbare wire form of `multi-codec`, when the `serde` feature
+    # enables `multi-util`
+    "multi-util?/vbare",
+]
+# Feature names required by the shared family CI workflow test step
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
+
+[dependencies]
+# The canonical minimality errors of the shared varuint decoder surface as
+# typed variants; the same version multi-trait depends on, so the graph
+# gains no new compilation unit.
+unsigned-varint = { version = "0.8", optional = true }
+anyhow = { version = "1", optional = true }
+multi-base = { version = "1.1", default-features = false, optional = true }
+multi-trait = { version = "1.1", optional = true }
+multi-util = { version = "3.0", default-features = false, optional = true }
+# The sealed framing of a VBARE message: the version header, and the
+# shortest-form and trailing rules.
+vbare = { version = "0.2", optional = true }
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
+thiserror = { version = "2.0" }
+
+[dev-dependencies]
+# the serde formats the family tests round-trip over
+ciborium = "0.2"
+postcard = { version = "1", features = ["use-std"] }
+serde_bare = "0.5"
+serde_json = "1.0"
+toml = "1"
+yaml_serde = "0.10"
+
+[[test]]
+name = "cross_form_tests"
+path = "tests/cross_form_tests.rs"
+required-features = ["multiformats", "vbare"]
+
+[[test]]
+name = "vbare_tests"
+path = "tests/vbare_tests.rs"
+required-features = ["vbare"]
+
+[[test]]
+name = "serde_vbare"
+path = "tests/serde_vbare.rs"
+required-features = ["serde", "vbare"]
+
+[[test]]
+name = "serde_multiformats_binary"
+path = "tests/serde_multiformats_binary.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "serde_multiformats_readable"
+path = "tests/serde_multiformats_readable.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "schema_layout"
+path = "tests/schema_layout.rs"
+required-features = ["vbare"]
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+required-features = ["multiformats"]
+
+[build-dependencies]
+# The BARE schema compiler of the crate's `schemas/vbare` directory. The
+# unconditional build dependency keeps the optional-build-dependency
+# feature rules out of the manifest; the script itself exits before the
+# compiler runs on every build without the `vbare` feature.
+vbare-compiler = "0.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,90 @@
+# The versioned BARE schema of the Multiproof transcript.
+#
+# The union tag of an `Instruction` member equals the wire tag of the same
+# instruction of the `multi-transcript` instruction table, so the union
+# member list and the tags below must not change. `Push` carries the
+# zero-based index of a public value of the enclosing Multiproof.
+# `CheckThreshold` and `CheckThresholdVerify` carry their immediate operand
+# pair of the minimum signer count and the signer count. Every other member
+# carries no value.
+
+type Push struct {
+    index: uint
+}
+type CheckThreshold struct {
+    minimum: uint
+    signers: uint
+}
+type CheckThresholdVerify struct {
+    minimum: uint
+    signers: uint
+}
+type Pop void
+type Dup void
+type Over void
+type Swap void
+type Absorb void
+type Squeeze void
+type Hash void
+type Sign void
+type Encapsulate void
+type CheckDecapsulate void
+type CheckDecapsulateVerify void
+type CheckCombinedSignature void
+type CheckCombinedSignatureVerify void
+type CheckDetachedSignature void
+type CheckDetachedSignatureVerify void
+type CheckPreimage void
+type CheckPreimageVerify void
+type CheckMpcith void
+type CheckMpcithVerify void
+type CheckEqVerify void
+type CheckNeVerify void
+type CheckRangeVerify void
+type CheckPrefixVerify void
+type CheckInSetVerify void
+type CheckMemberVerify void
+type CheckGroupThresholdVerify void
+type ProvePossession void
+type CheckPossessionVerify void
+
+type Instruction union {
+    Push = 0
+    | Pop = 1
+    | Dup = 2
+    | Over = 3
+    | Swap = 4
+    | Absorb = 5
+    | Squeeze = 6
+    | Hash = 7
+    | Sign = 8
+    | Encapsulate = 9
+    | CheckDecapsulate = 10
+    | CheckDecapsulateVerify = 11
+    | CheckCombinedSignature = 12
+    | CheckCombinedSignatureVerify = 13
+    | CheckDetachedSignature = 14
+    | CheckDetachedSignatureVerify = 15
+    | CheckPreimage = 16
+    | CheckPreimageVerify = 17
+    | CheckMpcith = 18
+    | CheckMpcithVerify = 19
+    | CheckEqVerify = 20
+    | CheckNeVerify = 21
+    | CheckRangeVerify = 22
+    | CheckPrefixVerify = 23
+    | CheckInSetVerify = 24
+    | CheckMemberVerify = 25
+    | CheckThreshold = 26
+    | CheckThresholdVerify = 27
+    | CheckGroupThresholdVerify = 28
+    | ProvePossession = 29
+    | CheckPossessionVerify = 30
+}
+
+# The top-level type of the folder. The instruction list sits in one field,
+# because the versioned envelope of the `vbare` runtime stores the latest
+# body as one message.
+type Transcript struct {
+    instructions: list<Instruction>
+}

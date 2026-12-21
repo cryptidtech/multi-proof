@@ -1,0 +1,41 @@
+[package]
+name = "multi-sponge"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
+description = "Digest absorb-challenge proof transcript data"
+repository = "https://github.com/cryptidtech/multi-sponge.git"
+readme = "../../README.md"
+license = "Apache-2.0"
+keywords = ["multiformats", "transcript", "zero-knowledge", "post-quantum", "crypto"]
+categories = ["cryptography", "encoding"]
+
+[features]
+default = ["sha3", "blake2"]
+sha3 = ["dep:sha3"]
+blake2 = ["dep:blake2"]
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
+
+[dependencies]
+digest = { version = "0.11", default-features = false }
+# the multicodec codec type selects the digest function of a transcript
+# The registry of the default function sigil and the code errors. No
+# default features: the defaults of multi-codec carry its `serde`
+# feature, and the one-form rule of multi-codec rejects a build whose
+# graph carries that feature with both wire forms. This crate uses no
+# form API of multi-codec.
+multi-codec = { version = "4.0", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+sha3 = { version = "0.12", optional = true, default-features = false }
+blake2 = { version = "0.11", optional = true, default-features = false }
+
+[dev-dependencies]
+hex = "0.4"
+# a second SHA2-512 reference for the digest-bound compile_fail doctest
+sha2 = { version = "0.11", default-features = false }
+
+[lints]
+workspace = true

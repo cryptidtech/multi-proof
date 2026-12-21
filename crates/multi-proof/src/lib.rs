@@ -142,8 +142,6 @@ pub use multiproof::{
     MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof, SIGIL,
 };
 pub use public_value::{MAX_REFERENCE_LEN, PublicValue, Reference};
-#[cfg(feature = "vbare")]
-pub use vbare::VbareValue;
 
 /// the engine of one Multiproof: the instruction set, the proof-value
 /// cap, and the run types
@@ -184,14 +182,15 @@ pub mod context;
 /// the supplier of the cryptographic operations
 pub mod provider;
 
-/// the multiformats serde forms of the Multiproof
-#[cfg(feature = "multiformats")]
+/// The serde forms of the Multiproof container: the wire forms carry
+/// their own modules, and the `serde` feature gates the serde impls. It
+/// needs exactly one wire form: `serde` with neither or both of
+/// `multiformats` and `vbare` does not compile.
 pub mod serde;
 
-/// the VBARE form of the Multiproof: the versioned BARE schema of the
-/// `multi-proof-wire` crate, one union member per instruction
+/// re-export of the VBARE module under the short root path
 #[cfg(feature = "vbare")]
-pub mod vbare;
+pub use serde::vbare;
 
 /// re-export of the transcript types a `Context` implementation needs
 pub use multi_transcript;

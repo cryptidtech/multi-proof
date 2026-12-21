@@ -202,8 +202,8 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     #[cfg(feature = "multiformats")]
     pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
     where
-        P: crate::multiproof::MultiformatsValue,
-        F: crate::multiproof::MultiformatsValue,
+        P: crate::serde::multiformats::MultiformatsValue,
+        F: crate::serde::multiformats::MultiformatsValue,
     {
         let multiproof = self.assemble()?;
         let wire = multiproof.encode();
@@ -219,17 +219,16 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// Build the Multiproof without a wire form.
     ///
     /// The build runs the same rules of [`Builder::assemble`]; no
-    /// container-size check runs, because no form is compiled.
+    /// container-size check runs, because no form is compiled. The value
+    /// traits stay off: the sealed form of the purpose and the family is
+    /// the consumer's own [`VbareValue`](multi_util::serde::vbare::VbareValue)
+    /// contract, and the build itself stores the values as they are.
     ///
     /// # Errors
     ///
     /// The errors of [`Builder::assemble`].
     #[cfg(not(feature = "multiformats"))]
-    pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
-    where
-        P: crate::multiproof::GenericValue,
-        F: crate::multiproof::GenericValue,
-    {
+    pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error> {
         self.assemble()
     }
 
@@ -248,11 +247,7 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// check, and of an instruction outside the instruction set of the
     /// engine through [`Error::Transcript`], and
     /// [`Error::ValueIndexOutOfRange`].
-    fn assemble(self) -> Result<Multiproof<P, F, E>, Error>
-    where
-        P: crate::multiproof::GenericValue,
-        F: crate::multiproof::GenericValue,
-    {
+    fn assemble(self) -> Result<Multiproof<P, F, E>, Error> {
         let sigil_bytes = crate::multiproof::hash_sigil_bytes(self.hash_sigil)?;
         let mut table = Vec::with_capacity(self.public_values.len() + 1);
         table.push(PublicValue::Bytes(sigil_bytes));

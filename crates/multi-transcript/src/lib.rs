@@ -163,14 +163,11 @@ mod role;
 
 mod transcript;
 
-/// shared varuint wire helpers of the multiformats transcript wire
-#[cfg(feature = "multiformats")]
-mod wire;
-
-#[cfg(feature = "serde")]
+/// The wire forms and the serde traits of the crate
 pub mod serde;
 
-/// the VBARE form of the transcript: the versioned BARE schema of the
-/// shared instruction table, one union member per instruction
+/// the sealed VBARE wire form of the transcript: the versioned BARE
+/// schema of the shared instruction table, one union member per
+/// instruction
 #[cfg(feature = "vbare")]
-pub mod vbare;
+pub use serde::vbare;

@@ -14,9 +14,11 @@
 
 use ::vbare::{DecodeError, DecodeErrorKind};
 use multi_codec::Codec;
-use multi_proof::{Builder, Multiproof, PublicValue, Reference, VbareValue};
-use multi_proof_wire::{TranscriptVersioned, Versioned as _, WireError};
+use multi_proof::serde::vbare::VbareValue;
+use multi_proof::{Builder, Multiproof, PublicValue, Reference};
+use multi_transcript::serde::vbare::{TranscriptVersioned, Versioned as _, transcript_v1};
 use multi_transcript::{Instruction, Transcript, TranscriptRole, ValueIndex};
+use multi_util::serde::vbare::WireError;
 
 /// The purpose or family value of the test containers.
 ///
@@ -147,6 +149,9 @@ const CHECK_NE_VERIFY: [u8; 1] = [0x15];
 /// member of the schema
 const UNKNOWN_TAG: [u8; 1] = [0x7F];
 
+/// the `data` member entry of the equality check part
+const CHECK_EQ: [u8; 1] = [0x14];
+
 /// assembles the sealed bytes of a container of the given parts: the
 /// schema version of the header, the purpose `data` and the family
 /// `data` of the lengths of the slices, the value list of the count
@@ -223,7 +228,7 @@ fn container_verifier() -> Transcript<Instruction> {
 #[test]
 fn transcript_known_answer() {
     let transcript = container_verifier();
-    let wire = multi_proof_wire::transcript_v1::Transcript::from(&transcript);
+    let wire = transcript_v1::Transcript::from(&transcript);
     let sealed = TranscriptVersioned::seal_to_vec(&wire, TranscriptVersioned::LATEST)
         .unwrap_or_else(|error| panic!("the transcript seals: {error}"));
     assert_eq!(sealed, TRANSCRIPT_KAT);
@@ -240,7 +245,7 @@ fn transcript_round_trips() {
     let roundtrip =
         Transcript::<Instruction>::try_from((sealed, TranscriptRole::Verifier)).unwrap();
     assert_eq!(roundtrip, transcript);
-    let wire = multi_proof_wire::transcript_v1::Transcript::from(&roundtrip);
+    let wire = transcript_v1::Transcript::from(&roundtrip);
     let resealed = TranscriptVersioned::seal_to_vec(&wire, TranscriptVersioned::LATEST)
         .unwrap_or_else(|error| panic!("the transcript seals: {error}"));
     assert_eq!(resealed, TRANSCRIPT_KAT);
@@ -604,6 +609,3 @@ fn open_rejects_purpose_that_does_not_open() {
     };
     assert_eq!(error_kind, DecodeErrorKind::UnsupportedVersion);
 }
-
-/// the `data` member entry of the equality check part
-const CHECK_EQ: [u8; 1] = [0x14];

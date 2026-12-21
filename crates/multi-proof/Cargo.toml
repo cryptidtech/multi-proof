@@ -1,6 +1,6 @@
 [package]
 name = "multi-proof"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -12,22 +12,16 @@ keywords = ["multiformats", "multiproof", "zero-knowledge", "post-quantum", "cry
 categories = ["cryptography", "encoding"]
 
 [dependencies]
+anyhow = { version = "1", optional = true }
 multi-base = { version = "1.1", default-features = false, optional = true }
 # The registry of the evidence sigil and the container tags. No default
 # features: the defaults of multi-codec carry its `serde` feature, and
 # the one-form rule of multi-codec rejects a build whose graph carries
 # that feature with both wire forms.
-multi-codec = { version = "4.0", default-features = false, features = ["std"] }
-# the transition dependency of the `CodecInfo` impl, until multi-util
-# moves to multi-codec 4
-multi-codec-2 = { package = "multi-codec", version = "2.0", optional = true }
-multi-transcript = { path = "../multi-transcript", version = "0.5", default-features = false }
+multi-codec = { version = "4.1", default-features = false, features = ["std"] }
+multi-transcript = { path = "../multi-transcript", version = "0.6", default-features = false }
 multi-trait = { version = "1.1", default-features = false, optional = true }
-# The versioned BARE schema of the container: the `multiproof` folder of
-# the wire crate, which also carries the transcript schema the
-# transcripts convert against.
-multi-proof-wire = { path = "../multi-proof-wire", version = "0.1", optional = true }
-multi-util = { version = "2.0", optional = true }
+multi-util = { version = "3.0", default-features = false, optional = true }
 # The sealed framing of a VBARE message: the version header, and the
 # shortest-form and trailing rules.
 vbare = { version = "0.2", optional = true }
@@ -40,43 +34,100 @@ thiserror = { version = "2.0" }
 # codecs, an empty proof that always verifies. For tests and development
 # networks only; a build without the feature carries nothing of it.
 mock-possession = []
-# The multiformats wire of the container: the sigil frame, the container
-# version, the canonical varuint value table, and the multibase string
-# form of the base-encoded container. The features select the form: the
-# multi-transcript dependency carries no default form of its own.
+default = ["std", "serde", "multiformats"]
+# The multiformats wire form: the sigil frame, the container version, the
+# canonical varuint value table, and the multibase string form of the
+# base-encoded container. The code lives in `serde::multiformats`.
 multiformats = [
     "dep:multi-base",
     "dep:multi-trait",
     "dep:multi-util",
-    "dep:multi-codec-2",
     "dep:unsigned-varint",
+    # the serde bounds of the `MultiformatsValue` blanket of a purpose
+    # or family value, which the `serde` impls of its containers use
     "dep:serde",
+    "multi-util/multiformats",
     # the multiformats impls of the codec registry: `try_decode_from`
     # and the encoded-length forms
     "multi-codec/multiformats",
     "multi-transcript/multiformats",
 ]
-default = ["multiformats"]
-# The VBARE form of the container: the versioned BARE schema. The
-# purpose and the family are sealed values of the consumer's own schema.
-vbare = [
-    "dep:multi-proof-wire",
-    "dep:vbare",
-    "multi-transcript/vbare",
-    "multi-codec/vbare",
+# The standard library features of the graph, for the shared family
+# workflow test step.
+std = [
+    "multi-base?/std",
+    "multi-codec/std",
+    "multi-trait?/std",
+    "multi-util?/std",
+    "multi-transcript/std",
+    "thiserror/std",
+    "serde?/std",
 ]
+# The serde traits of the container. They need exactly one wire form:
+# `serde` with neither or both of `multiformats` and `vbare` is a compile
+# error.
+serde = [
+    "dep:serde",
+    # the multibase strings of the readable form, in both wire forms
+    "dep:multi-base",
+    "multi-util/serde",
+    "multi-transcript/serde",
+]
+# The VBARE form of the container: the versioned BARE schema of
+# `schemas/vbare/multiproof`, and the sealed bytes through `seal` and
+# `open`. The purpose and the family are sealed values of the consumer's
+# own schema. The code lives in `serde::vbare`. The `vbare` runtime needs
+# `std`.
+vbare = [
+    "std",
+    "dep:anyhow",
+    "dep:vbare",
+    "multi-util/vbare",
+    "multi-transcript/vbare",
+]
+# Feature names required by the shared family CI workflow test step
 deprecated = []
 legacy_chacha20_fallback = []
 wasm = []
 
 [dev-dependencies]
 # the serde formats the family tests round-trip over
+ciborium = "0.2"
 postcard = { version = "1", features = ["use-std"] }
 serde_bare = "0.5"
-serde_cbor_2 = "0.13"
 serde_json = "1.0"
 toml = "1"
 yaml_serde = "0.10"
+
+[[test]]
+name = "cross_form_tests"
+path = "tests/cross_form_tests.rs"
+required-features = ["multiformats", "vbare"]
+
+[[test]]
+name = "vbare_tests"
+path = "tests/vbare_tests.rs"
+required-features = ["vbare"]
+
+[[test]]
+name = "serde_vbare"
+path = "tests/serde_vbare.rs"
+required-features = ["serde", "vbare"]
+
+[[test]]
+name = "serde_multiformats_binary"
+path = "tests/serde_multiformats_binary.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "serde_multiformats_readable"
+path = "tests/serde_multiformats_readable.rs"
+required-features = ["serde", "multiformats"]
+
+[[test]]
+name = "schema_copies_tests"
+path = "tests/schema_copies_tests.rs"
+required-features = ["vbare"]
 
 [build-dependencies]
 # The BARE schema compiler of the crate's `schemas/vbare` directory. The

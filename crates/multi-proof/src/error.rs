@@ -97,7 +97,7 @@ pub enum Error {
     /// an error of the sealed VBARE form of the container
     #[cfg(feature = "vbare")]
     #[error(transparent)]
-    Wire(#[from] multi_proof_wire::WireError),
+    Wire(#[from] multi_util::serde::vbare::WireError),
 }
 
 impl Error {

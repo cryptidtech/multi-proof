@@ -10,11 +10,8 @@
 
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::multiproof::{
-    DEFAULT_HASH_SIGIL, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof,
-    check_push_indexes,
-};
-use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
+use crate::multiproof::{DEFAULT_HASH_SIGIL, Multiproof};
+use crate::public_value::PublicValue;
 use multi_codec::Codec;
 use multi_transcript::{Transcript, TranscriptRole};
 
@@ -202,39 +199,64 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// [`Error::ValueIndexOutOfRange`] for a `push` immediate outside
     /// the shared table, and [`Error::InputTooLarge`] when the wire of
     /// the container exceeds [`MAX_DECODED_SIZE`].
+    #[cfg(feature = "multiformats")]
+    pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
+    where
+        P: crate::multiproof::MultiformatsValue,
+        F: crate::multiproof::MultiformatsValue,
+    {
+        let multiproof = self.assemble()?;
+        let wire = multiproof.encode();
+        if wire.len() > crate::multiproof::MAX_DECODED_SIZE {
+            return Err(Error::InputTooLarge {
+                claimed: wire.len(),
+                max: crate::multiproof::MAX_DECODED_SIZE,
+            });
+        }
+        Ok(multiproof)
+    }
+
+    /// Build the Multiproof without a wire form.
+    ///
+    /// The build runs the same rules of [`Builder::assemble`]; no
+    /// container-size check runs, because no form is compiled.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Builder::assemble`].
+    #[cfg(not(feature = "multiformats"))]
     pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
     where
         P: crate::multiproof::GenericValue,
         F: crate::multiproof::GenericValue,
     {
+        self.assemble()
+    }
+
+    /// Assemble the container from the parts of the builder.
+    ///
+    /// The caps of the value table, the rule of public value 0, and the
+    /// push indexes are the shared rules of
+    /// [`validate_container_parts`](crate::multiproof), which both
+    /// decoders call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidValue0`], [`Error::TooManyPublicValues`],
+    /// [`Error::ValueTooLarge`], [`Error::ReferenceTooLarge`], every
+    /// transcript rejection of the role rules, of the static stack-shape
+    /// check, and of an instruction outside the instruction set of the
+    /// engine through [`Error::Transcript`], and
+    /// [`Error::ValueIndexOutOfRange`].
+    fn assemble(self) -> Result<Multiproof<P, F, E>, Error>
+    where
+        P: crate::multiproof::GenericValue,
+        F: crate::multiproof::GenericValue,
+    {
         let sigil_bytes = crate::multiproof::hash_sigil_bytes(self.hash_sigil)?;
-        let table_len = self.public_values.len() + 1;
-        if table_len > MAX_PUBLIC_VALUES {
-            return Err(Error::TooManyPublicValues {
-                count: table_len,
-                max: MAX_PUBLIC_VALUES,
-            });
-        }
-        for value in &self.public_values {
-            match value {
-                PublicValue::Bytes(bytes) if bytes.len() > MAX_PUBLIC_VALUE_LEN => {
-                    return Err(Error::ValueTooLarge {
-                        len: bytes.len(),
-                        max: MAX_PUBLIC_VALUE_LEN,
-                    });
-                }
-                PublicValue::Reference(name) if name.as_str().len() > MAX_REFERENCE_LEN => {
-                    return Err(Error::ReferenceTooLarge {
-                        len: name.as_str().len(),
-                        max: MAX_REFERENCE_LEN,
-                    });
-                }
-                _ => {}
-            }
-        }
-        let mut table = Vec::with_capacity(table_len);
+        let mut table = Vec::with_capacity(self.public_values.len() + 1);
         table.push(PublicValue::Bytes(sigil_bytes));
-        table.extend(self.public_values.clone());
+        table.extend(self.public_values);
         let verifier = Transcript::with_proof_values(
             TranscriptRole::Verifier,
             self.verifier_instructions,
@@ -249,18 +271,13 @@ impl<P, F, E: Engine> Builder<P, F, E> {
                 E::MAX_PROOF_VALUES,
             )?)
         };
-        check_push_indexes(verifier.instructions(), table.len())?;
-        if let Some(prover) = &prover {
-            check_push_indexes(prover.instructions(), table.len())?;
-        }
-        let multiproof = Multiproof::from_parts(self.purpose, self.family, table, verifier, prover);
-        let wire = multiproof.encode();
-        if wire.len() > MAX_DECODED_SIZE {
-            return Err(Error::InputTooLarge {
-                claimed: wire.len(),
-                max: MAX_DECODED_SIZE,
-            });
-        }
-        Ok(multiproof)
+        crate::multiproof::validate_container_parts::<E>(&table, &verifier, prover.as_ref())?;
+        Ok(Multiproof::from_parts(
+            self.purpose,
+            self.family,
+            table,
+            verifier,
+            prover,
+        ))
     }
 }

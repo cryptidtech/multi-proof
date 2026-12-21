@@ -102,9 +102,11 @@ pub trait Engine {
 ///     ])
 ///     .try_build()
 ///     .unwrap();
+/// # #[cfg(feature = "multiformats")] {
 /// let other: Multiproof<u8, u8, FullSet> =
 ///     Multiproof::<u8, u8, FullSet>::try_from(multiproof.encode().as_slice()).unwrap();
 /// assert_eq!(other, multiproof);
+/// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FullSet;

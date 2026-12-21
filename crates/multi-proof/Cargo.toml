@@ -12,16 +12,16 @@ keywords = ["multiformats", "multiproof", "zero-knowledge", "post-quantum", "cry
 categories = ["cryptography", "encoding"]
 
 [dependencies]
-multi-base = { version = "1.1", default-features = false }
+multi-base = { version = "1.1", default-features = false, optional = true }
 multi-codec = "4.0"
 # the transition dependency of the `CodecInfo` impl, until multi-util
 # moves to multi-codec 4
-multi-codec-2 = { package = "multi-codec", version = "2.0" }
-multi-transcript = { path = "../multi-transcript", version = "0.4" }
-multi-trait = { version = "1.1", default-features = false }
-multi-util = "2.0"
-unsigned-varint = "0.8"
-serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
+multi-codec-2 = { package = "multi-codec", version = "2.0", optional = true }
+multi-transcript = { path = "../multi-transcript", version = "0.4", default-features = false }
+multi-trait = { version = "1.1", default-features = false, optional = true }
+multi-util = { version = "2.0", optional = true }
+unsigned-varint = { version = "0.8", optional = true }
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
 
 [features]
@@ -29,6 +29,26 @@ thiserror = { version = "2.0" }
 # codecs, an empty proof that always verifies. For tests and development
 # networks only; a build without the feature carries nothing of it.
 mock-possession = []
+# The multiformats wire of the container: the sigil frame, the container
+# version, the canonical varuint value table, and the multibase string
+# form of the base-encoded container. The features select the form: the
+# multi-transcript dependency carries no default form of its own.
+multiformats = [
+    "dep:multi-base",
+    "dep:multi-trait",
+    "dep:multi-util",
+    "dep:multi-codec-2",
+    "dep:unsigned-varint",
+    "dep:serde",
+    "multi-transcript/multiformats",
+]
+default = ["multiformats"]
+# The VBARE form of the container: the versioned BARE schema. The
+# feature is reserved for the sealed schema of the wire crate.
+vbare = []
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
 
 [dev-dependencies]
 # the serde formats the family tests round-trip over

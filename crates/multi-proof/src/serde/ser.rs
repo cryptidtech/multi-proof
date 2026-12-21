@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::engine::Engine;
-use crate::multiproof::{GenericValue, Multiproof};
+use crate::multiproof::{MultiformatsValue, Multiproof};
 use crate::public_value::PublicValue;
 use multi_base::{Base, encode};
 use serde::ser::{self, SerializeStruct};
@@ -19,7 +19,7 @@ use serde::ser::{self, SerializeStruct};
 ///
 /// A binary serializer gets one byte string: the canonical container
 /// wire of [`Multiproof::encode`].
-impl<P: GenericValue, F: GenericValue, E: Engine> ser::Serialize for Multiproof<P, F, E> {
+impl<P: MultiformatsValue, F: MultiformatsValue, E: Engine> ser::Serialize for Multiproof<P, F, E> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: ser::Serializer,

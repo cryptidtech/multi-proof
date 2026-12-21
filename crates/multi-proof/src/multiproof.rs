@@ -19,11 +19,16 @@
 
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::public_value::{MAX_REFERENCE_LEN, PublicValue, Reference};
+#[cfg(feature = "multiformats")]
+use crate::public_value::Reference;
+use crate::public_value::{MAX_REFERENCE_LEN, PublicValue};
+#[cfg(feature = "multiformats")]
 use multi_base::Base;
 use multi_codec::{Codec, Tag};
+#[cfg(feature = "multiformats")]
 use multi_trait::{EncodeInto, TryDecodeFrom};
 use multi_transcript::{Instruction, InstructionSet, Transcript, TranscriptRole};
+#[cfg(feature = "multiformats")]
 use multi_util::{BaseEncoded, CodecInfo, EncodingInfo, Varbytes, Varuint};
 
 /// the multicodec sigil of the Multiproof container
@@ -49,10 +54,13 @@ pub const CONTAINER_VERSION: u64 = 66;
 /// `decode_sigil` pre-check maps the varint bytes of all four to
 /// [`Error::RemovedSigil`], which the fall-through unknown-code check
 /// alone cannot give for the two that exist.
+#[cfg(feature = "multiformats")]
 const REMOVED_SIGILS: [u64; 4] = [0xd0_1330, 0xd0_1331, 0xd0_4000, 0xd0_4002];
 
-/// the wire tags of the public-value variants
+/// the wire tags of the public-value variants of the multiformats wire
+#[cfg(feature = "multiformats")]
 const BYTES_TAG: u64 = 0;
+#[cfg(feature = "multiformats")]
 const REFERENCE_TAG: u64 = 1;
 
 /// The maximum number of public values one container carries.
@@ -60,6 +68,7 @@ pub const MAX_PUBLIC_VALUES: usize = 256;
 
 /// The maximum number of public values one container carries, as the
 /// unsigned wire arithmetic of the cap check
+#[cfg(feature = "multiformats")]
 const MAX_PUBLIC_VALUES_WIRE: u64 = 256;
 
 /// The maximum length of one public value, in octets: one mebibyte.
@@ -97,47 +106,67 @@ fn is_multihash_codec(codec: Codec) -> bool {
 }
 
 /// A base encoded Multiproof structure
+#[cfg(feature = "multiformats")]
 pub type EncodedMultiproof<P, F, E = crate::engine::FullSet> = BaseEncoded<Multiproof<P, F, E>>;
 
 /// The bounds every purpose and family value carries.
 ///
-/// The type has one canonical binary encoding through `EncodeInto` and
-/// `TryDecodeFrom`, and the container user can move it through serde.
+/// The struct needs the values equal, showable, and clonable, and
+/// nothing else. The forms bound the rest: [`MultiformatsValue`] carries
+/// the canonical binary encoding and the serde forms of the
+/// multiformats wire, and a later form trait bounds the VBARE sealing
+/// of the value.
 ///
-/// The trait is public because the generic bounds of the
-/// [`Multiproof`] impls name it. The blanket impl gives the trait to
-/// every type that carries the bounds, so a container user does not have
-/// to implement anything.
-pub trait GenericValue:
-    Clone
-    + core::fmt::Debug
-    + Eq
-    + EncodeInto
-    + for<'a> TryDecodeFrom<'a>
-    + serde::Serialize
-    + serde::de::DeserializeOwned
-{
+/// The trait is public because the generic bounds of the [`Multiproof`]
+/// impls name it. The blanket impl gives the trait to every type that
+/// carries the bounds, so a container user does not have to implement
+/// anything.
+pub trait GenericValue: Clone + core::fmt::Debug + Eq {
     #[doc(hidden)]
     type Sealed;
 }
 
 impl<T> GenericValue for T
 where
-    T: Clone
-        + core::fmt::Debug
-        + Eq
+    T: Clone + core::fmt::Debug + Eq,
+{
+    type Sealed = ();
+}
+
+/// The bounds of the multiformats form of a purpose or family value.
+///
+/// The value carries the canonical binary encoding of the multi-trait
+/// crate behind the container wire, and the container user moves it
+/// through serde.
+///
+/// The trait is public because the generic bounds of the multiformats
+/// wire impls of the [`Multiproof`] container name it. The blanket impl
+/// gives the trait to every type that carries the bounds.
+#[cfg(feature = "multiformats")]
+pub trait MultiformatsValue:
+    GenericValue
+    + EncodeInto
+    + for<'a> TryDecodeFrom<'a>
+    + serde::Serialize
+    + serde::de::DeserializeOwned
+{
+}
+
+#[cfg(feature = "multiformats")]
+impl<T> MultiformatsValue for T where
+    T: GenericValue
         + EncodeInto
         + for<'a> TryDecodeFrom<'a>
         + serde::Serialize
-        + serde::de::DeserializeOwned,
+        + serde::de::DeserializeOwned
 {
-    type Sealed = ();
 }
 
 /// map a shared varuint decode failure to the container error: an input
 /// that ends inside the varuint truncates, and every other failure — an
 /// overlong non-minimal form or an overfull one — is a non-canonical
 /// encoding
+#[cfg(feature = "multiformats")]
 fn map_varint_error(error: multi_trait::Error) -> Error {
     match error {
         multi_trait::Error::UnsignedVarintDecode {
@@ -156,6 +185,7 @@ fn map_varint_error(error: multi_trait::Error) -> Error {
 /// Returns [`Error::Truncated`] when the input ends inside the varuint,
 /// and [`Error::NonCanonicalVarint`] when the encoding is not
 /// minimal-length.
+#[cfg(feature = "multiformats")]
 pub(crate) fn decode_varu64(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
     let (value, rest) = u64::try_decode_from(bytes).map_err(map_varint_error)?;
     if value.encode_into() != bytes[..bytes.len() - rest.len()] {
@@ -173,6 +203,7 @@ pub(crate) fn decode_varu64(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
 ///
 /// Returns [`Error::RemovedSigil`] for the removed container sigils, and
 /// [`Error::MissingSigil`] for every other leading varuint.
+#[cfg(feature = "multiformats")]
 fn decode_sigil(bytes: &[u8]) -> Result<&[u8], Error> {
     if let Ok((raw, _)) = Varuint::<u64>::try_decode_from(bytes) {
         let inner = raw.to_inner();
@@ -191,6 +222,57 @@ fn decode_sigil(bytes: &[u8]) -> Result<&[u8], Error> {
         })
 }
 
+/// Encode one canonical minimal-length varuint of the multiformats
+/// table.
+///
+/// The encode and the decode of the varuint of the content rule of
+/// public value 0 stay unconditional: the builder constructs value 0 in
+/// every form, and both decoders check the same content in every form.
+/// The wire framing of the `multiformats` form keeps the varuint helpers
+/// of the multi-trait crate.
+#[must_use]
+fn encode_content_varuint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(10);
+    loop {
+        let group = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(group);
+            return out;
+        }
+        out.push(group | 0x80);
+    }
+}
+
+/// Decode one canonical minimal-length varuint of the multiformats
+/// table; returns the value and the slice after it.
+///
+/// # Errors
+///
+/// Returns [`Error::Truncated`] when the input ends inside the varuint,
+/// and [`Error::NonCanonicalVarint`] when the encoding is not
+/// minimal-length.
+fn decode_content_varuint(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
+    let mut value: u128 = 0;
+    let mut rest = bytes;
+    for group in 0..10u32 {
+        let Some(&octet) = rest.first() else {
+            return Err(Error::Truncated);
+        };
+        rest = &rest[1..];
+        value |= u128::from(octet & 0x7f) << (group * 7);
+        if octet & 0x80 == 0 {
+            let value = u64::try_from(value).map_err(|_| Error::NonCanonicalVarint)?;
+            let consumed = bytes.len() - rest.len();
+            if encode_content_varuint(value) != bytes[..consumed] {
+                return Err(Error::NonCanonicalVarint);
+            }
+            return Ok((value, rest));
+        }
+    }
+    Err(Error::NonCanonicalVarint)
+}
+
 /// decode the hash sigil bytes of public value 0
 ///
 /// The content is one canonical varuint, and its code names a codec of
@@ -203,7 +285,7 @@ fn decode_sigil(bytes: &[u8]) -> Result<&[u8], Error> {
 /// octets, names an unknown code, or names a codec outside the
 /// multihash tag.
 pub(crate) fn decode_hash_sigil(bytes: &[u8]) -> Result<Codec, Error> {
-    let (code, rest) = decode_varu64(bytes)?;
+    let (code, rest) = decode_content_varuint(bytes)?;
     if !rest.is_empty() {
         return Err(Error::InvalidValue0);
     }
@@ -224,7 +306,7 @@ pub(crate) fn hash_sigil_bytes(codec: Codec) -> Result<Vec<u8>, Error> {
     if !is_multihash_codec(codec) {
         return Err(Error::InvalidValue0);
     }
-    Ok(u64::from(codec).encode_into())
+    Ok(encode_content_varuint(u64::from(codec)))
 }
 
 /// The self-describing proof object of a container user.
@@ -252,6 +334,7 @@ pub struct Multiproof<P, F, E: Engine = crate::engine::FullSet> {
 /// container errors: an input that ends inside the length prefix
 /// truncates, and a varint framing rejection is a non-canonical encoding;
 /// every other rejection loses its detail and truncates
+#[cfg(feature = "multiformats")]
 fn map_varbytes(error: multi_util::Error) -> Error {
     match error {
         multi_util::Error::Multitrait(multi_trait::Error::UnsignedVarintDecode {
@@ -375,8 +458,9 @@ fn instruction_set_list<S: InstructionSet, D: InstructionSet>(
         .collect()
 }
 
-impl<P: GenericValue, F: GenericValue, E: Engine> Multiproof<P, F, E> {
-    /// Encode the canonical container wire.
+#[cfg(feature = "multiformats")]
+impl<P: MultiformatsValue, F: MultiformatsValue, E: Engine> Multiproof<P, F, E> {
+    /// Encode the canonical multiformats wire.
     ///
     /// The wire is the sigil, the container version, the purpose, the
     /// family, the public-value count, one tagged public value per
@@ -551,11 +635,7 @@ impl<P: GenericValue, F: GenericValue, E: Engine> Multiproof<P, F, E> {
         if !ptr.is_empty() {
             return Err(Error::TrailingBytes(ptr.len()));
         }
-        let count = public_values.len();
-        check_push_indexes(verifier.instructions(), count)?;
-        if let Some(prover) = &prover {
-            check_push_indexes(prover.instructions(), count)?;
-        }
+        validate_container_parts::<E>(&public_values, &verifier, prover.as_ref())?;
         Ok((
             Self::from_parts(purpose, family, public_values, verifier, prover),
             &[],
@@ -599,7 +679,8 @@ impl<P: PartialEq, F: PartialEq, E: Engine> PartialEq for Multiproof<P, F, E> {
 
 impl<P: Eq, F: Eq, E: Engine> Eq for Multiproof<P, F, E> {}
 
-impl<P: GenericValue, F: GenericValue, E: Engine> From<Multiproof<P, F, E>> for Vec<u8> {
+#[cfg(feature = "multiformats")]
+impl<P: MultiformatsValue, F: MultiformatsValue, E: Engine> From<Multiproof<P, F, E>> for Vec<u8> {
     fn from(mp: Multiproof<P, F, E>) -> Vec<u8> {
         mp.encode()
     }
@@ -616,6 +697,7 @@ impl<P: GenericValue, F: GenericValue, E: Engine> From<Multiproof<P, F, E>> for 
 /// of that code is [`multi_codec_2::Codec::MultiproofEvidence`]. A test
 /// pins the code equality, and the transition ends when multi-util
 /// moves to multi-codec 4, in the later family plan.
+#[cfg(feature = "multiformats")]
 impl<P, F, E: Engine> CodecInfo for Multiproof<P, F, E> {
     fn preferred_codec() -> multi_codec_2::Codec {
         multi_codec_2::Codec::MultiproofEvidence
@@ -627,6 +709,7 @@ impl<P, F, E: Engine> CodecInfo for Multiproof<P, F, E> {
     }
 }
 
+#[cfg(feature = "multiformats")]
 impl<P, F, E: Engine> EncodingInfo for Multiproof<P, F, E> {
     fn preferred_encoding() -> Base {
         Base::Base16Lower
@@ -665,10 +748,65 @@ pub(crate) fn check_push_indexes<S: InstructionSet>(
     Ok(())
 }
 
+/// the container rules that both decoders share: the count cap of the
+/// value table, the length caps of each value, the form of public value
+/// 0, and the push indexes of the two transcripts
+///
+/// The role rules, the instruction-set check, the static stack-shape
+/// check, and the proof-value cap run inside the transcript decoder
+/// under the engine, which both decoders share.
+///
+/// # Errors
+///
+/// Returns [`Error::TooManyPublicValues`], [`Error::ValueTooLarge`],
+/// [`Error::ReferenceTooLarge`], [`Error::InvalidValue0`], or
+/// [`Error::ValueIndexOutOfRange`] for the first violated rule.
+pub(crate) fn validate_container_parts<E: Engine>(
+    public_values: &[PublicValue],
+    verifier: &Transcript<E::Instructions>,
+    prover: Option<&Transcript<E::Instructions>>,
+) -> Result<(), Error> {
+    if public_values.len() > MAX_PUBLIC_VALUES {
+        return Err(Error::TooManyPublicValues {
+            count: public_values.len(),
+            max: MAX_PUBLIC_VALUES,
+        });
+    }
+    for value in public_values {
+        match value {
+            PublicValue::Bytes(bytes) if bytes.len() > MAX_PUBLIC_VALUE_LEN => {
+                return Err(Error::ValueTooLarge {
+                    len: bytes.len(),
+                    max: MAX_PUBLIC_VALUE_LEN,
+                });
+            }
+            PublicValue::Reference(name) if name.as_str().len() > MAX_REFERENCE_LEN => {
+                return Err(Error::ReferenceTooLarge {
+                    len: name.as_str().len(),
+                    max: MAX_REFERENCE_LEN,
+                });
+            }
+            _ => {}
+        }
+    }
+    match public_values.first() {
+        Some(PublicValue::Bytes(bytes)) => {
+            decode_hash_sigil(bytes)?;
+        }
+        _ => return Err(Error::InvalidValue0),
+    }
+    check_push_indexes(verifier.instructions(), public_values.len())?;
+    if let Some(prover) = prover {
+        check_push_indexes(prover.instructions(), public_values.len())?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "multiformats")]
 impl<'a, P, F, E: Engine> TryFrom<&'a [u8]> for Multiproof<P, F, E>
 where
-    P: GenericValue,
-    F: GenericValue,
+    P: MultiformatsValue,
+    F: MultiformatsValue,
 {
     type Error = Error;
 
@@ -696,32 +834,47 @@ const fn usize_as_u64(len: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "multiformats")]
     use super::{
-        CONTAINER_VERSION, Codec, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
-        decode_varu64, is_multihash_codec,
+        CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
+        decode_varu64,
     };
+    use super::{Codec, is_multihash_codec};
     use crate::builder::Builder;
-    use crate::engine::{Engine, FullSet};
+    use crate::engine::Engine;
+    #[cfg(feature = "multiformats")]
+    use crate::engine::FullSet;
     use crate::error::Error;
-    use crate::public_value::{PublicValue, Reference};
+    use crate::public_value::PublicValue;
+    #[cfg(feature = "multiformats")]
+    use crate::public_value::Reference;
+    #[cfg(feature = "multiformats")]
     use multi_trait::EncodeInto;
-    use multi_transcript::{Instruction, InstructionSet, TranscriptRole, ValueIndex};
+    #[cfg(feature = "multiformats")]
+    use multi_transcript::TranscriptRole;
+    use multi_transcript::{Instruction, InstructionSet, ValueIndex};
 
+    #[cfg(feature = "multiformats")]
     /// the codec of SHA2-256, the second multihash codec a container
     /// accepts
     const SHA2_256: Codec = Codec::Sha2256;
+    #[cfg(feature = "multiformats")]
     /// the codec of SHA2-512, the default hash codec
     const SHA2_512: Codec = Codec::Sha2512;
+    #[cfg(feature = "multiformats")]
     /// a codec of the multi-codec table that names no multihash
     /// function
     const NOT_A_HASH: Codec = Codec::Ed25519Pub;
+    #[cfg(feature = "multiformats")]
     /// a raw code outside the multi-codec table
     const NOT_A_CODEC: u64 = 0x7f;
 
+    #[cfg(feature = "multiformats")]
     /// An engine with the full table and a prover final depth of one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct MaxOne;
 
+    #[cfg(feature = "multiformats")]
     impl Engine for MaxOne {
         type Instructions = Instruction;
 
@@ -732,6 +885,7 @@ mod tests {
         const MAX_PROOF_VALUES: usize = 1;
     }
 
+    #[cfg(feature = "multiformats")]
     /// An instruction set of the tags 0 to 19: the set of a lock engine.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum LockSet {
@@ -743,6 +897,7 @@ mod tests {
         Sign,
     }
 
+    #[cfg(feature = "multiformats")]
     impl InstructionSet for LockSet {
         fn from_instruction(instruction: Instruction) -> Option<Self> {
             match instruction {
@@ -763,9 +918,11 @@ mod tests {
     }
 
     /// An engine of the tags 0 to 19, like the lock engine.
+    #[cfg(feature = "multiformats")]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct LockEngine;
 
+    #[cfg(feature = "multiformats")]
     impl Engine for LockEngine {
         type Instructions = LockSet;
 
@@ -861,6 +1018,7 @@ mod tests {
     /// the canonical container: purpose `1`, family `0`, the default hash
     /// sigil, three byte values, a verifier transcript of one detached
     /// signature check, and a prover transcript of one generation
+    #[cfg(feature = "multiformats")]
     fn canonical() -> crate::Multiproof<u8, u8> {
         Builder::new(1u8, 0u8)
             .public_values(vec![
@@ -887,6 +1045,7 @@ mod tests {
 
     /// like [`canonical`], without a prover transcript, and with one
     /// public value of a reference
+    #[cfg(feature = "multiformats")]
     fn verifier_only() -> crate::Multiproof<u8, u8> {
         Builder::new(1u8, 0u8)
             .public_values(vec![
@@ -908,11 +1067,13 @@ mod tests {
     }
 
     /// the canonical varuint encoding of one value
+    #[cfg(feature = "multiformats")]
     fn varuint(value: u64) -> Vec<u8> {
         value.encode_into()
     }
 
     /// one `bytes` public-value entry on the wire
+    #[cfg(feature = "multiformats")]
     fn bytes_entry(bytes: &[u8]) -> Vec<u8> {
         let mut out = varuint(0);
         out.extend(varuint(bytes.len() as u64));
@@ -921,6 +1082,7 @@ mod tests {
     }
 
     /// one `reference` public-value entry on the wire
+    #[cfg(feature = "multiformats")]
     fn ref_entry(name: &str) -> Vec<u8> {
         let mut out = varuint(1);
         out.extend(varuint(name.len() as u64));
@@ -931,6 +1093,7 @@ mod tests {
     /// the transcript wire of one instruction list: the count and one
     /// tagged instruction per entry, with the immediate of `push` and of
     /// the threshold pair
+    #[cfg(feature = "multiformats")]
     fn transcript_wire(instructions: &[Instruction]) -> Vec<u8> {
         let mut out = varuint(instructions.len() as u64);
         for instruction in instructions {
@@ -950,6 +1113,7 @@ mod tests {
 
     /// the container wire from its parts: the sigil, the version, the
     /// purpose, the family, the value entries, and the two transcripts
+    #[cfg(feature = "multiformats")]
     fn container_wire(
         purpose: u8,
         family: u8,
@@ -971,12 +1135,14 @@ mod tests {
     }
 
     /// the default hash codec bytes, the value-0 entry of every fixture
+    #[cfg(feature = "multiformats")]
     fn hash_sigil_entry(codec: Codec) -> Vec<u8> {
         bytes_entry(&varuint(u64::from(codec)))
     }
 
     /// One test pins the bytes of a small container of version 66.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_pin_container_bytes() {
         let wire = canonical().encode();
         let sigil = [0x81, 0x80, 0xc1, 0x06];
@@ -1013,6 +1179,7 @@ mod tests {
     /// the round trip passes for a container with a prover transcript and
     /// a container with an empty one
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_wire_round_trip() {
         for mp in [canonical(), verifier_only()] {
             let bytes = mp.encode();
@@ -1024,6 +1191,7 @@ mod tests {
 
     /// A container with version 65 does not decode.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_version_65() {
         let mut wire = canonical().encode();
         assert_eq!(wire[Vec::<u8>::from(SIGIL).len()], CONTAINER_VERSION as u8);
@@ -1036,6 +1204,7 @@ mod tests {
     /// One container of more than MAX_DECODED_SIZE rejects before the
     /// first allocation.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_input_too_large() {
         let claimed = MAX_DECODED_SIZE + 1;
         let bytes = vec![0u8; claimed];
@@ -1050,6 +1219,7 @@ mod tests {
     /// test values stay inside the value caps, and the count stays inside
     /// the container caps.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_builder_size_cap() {
         let values = std::iter::repeat_with(|| PublicValue::Bytes(vec![0u8; MAX_PUBLIC_VALUE_LEN]))
             .take(MAX_PUBLIC_VALUES - 2)
@@ -1071,6 +1241,7 @@ mod tests {
 
     /// A container with an empty verifier transcript does not decode.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_empty_verifier() {
         let wire = container_wire(
             1,
@@ -1089,6 +1260,7 @@ mod tests {
 
     /// A container with an empty prover transcript is valid.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_empty_prover_is_valid() {
         let wire = verifier_only().encode();
         let (mp, rest) = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap();
@@ -1100,6 +1272,7 @@ mod tests {
     /// A prover transcript with instructions and no generation
     /// instruction does not decode.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_prover_without_generation() {
         // one `dup` instruction is no generation instruction, and its
         // final depth of zero also fails the prover rule
@@ -1115,6 +1288,7 @@ mod tests {
     /// A prover transcript that ends with more values than the maximum
     /// of the engine does not decode, and decodes under a wider engine.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_prover_final_depth() {
         // the prover transcript of one extra `dup` ends with two values,
         // one above the maximum of one of the narrow engine
@@ -1157,6 +1331,7 @@ mod tests {
     /// A container with an instruction outside the set of its engine
     /// does not decode; under an engine of the full table it decodes.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_instruction_not_in_set() {
         // the verifier transcript of the canonical container checks a
         // detached signature; the same shape checks the equality of the
@@ -1198,6 +1373,7 @@ mod tests {
     /// `rebind` converts a container that fits, and fails when the two
     /// transcripts do not fit the new engine or its prover maximum.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_rebind() {
         let mp = canonical();
         let rebound = mp.clone().rebind::<MaxOne>().unwrap();
@@ -1257,6 +1433,7 @@ mod tests {
     /// Each restricted engine builds, encodes, decodes, and rebinds a
     /// container through its own instruction type.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_restricted_engines_build_round_trip() {
         // the lock engine: the equality guard of the tags 0 to 20, and
         // the one proof value of its maximum
@@ -1307,6 +1484,7 @@ mod tests {
     /// instruction outside its set, and each counterpart carries the
     /// same wire.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_restricted_engines_decode_reject_the_outside_set() {
         let values = [
             hash_sigil_entry(SHA2_512),
@@ -1416,6 +1594,7 @@ mod tests {
     /// Each restricted engine rejects a prover transcript that ends
     /// above its proof-value cap, and carries a transcript at the cap.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_restricted_engines_prover_value_cap() {
         // the lock engine carries one proof value: one dup rejects
         let mut over = Vec::from(PROVER_FIXTURE);
@@ -1476,6 +1655,7 @@ mod tests {
     /// A `push` index outside the shared table fails in the builder and
     /// in the decoder.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_push_index_out_of_range() {
         let builder_error = Builder::<u8, u8>::new(0u8, 0u8)
             .public_values(vec![PublicValue::Bytes(b"m".to_vec())])
@@ -1518,6 +1698,7 @@ mod tests {
     /// A container with no public value, or with a public value 0 that
     /// is not a multihash sigil of the right form, does not decode.
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_value_zero() {
         // no public value
         let wire = container_wire(1, 0, &[], &transcript_wire(&[]), &transcript_wire(&[]));
@@ -1582,6 +1763,7 @@ mod tests {
 
     /// the removed container sigils report their removal
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_removed_sigils() {
         for raw in [0xd0_1330, 0xd0_1331, 0xd0_4000, 0xd0_4002] {
             let error = crate::Multiproof::<u8, u8>::try_decode_from(&varuint(raw)).unwrap_err();
@@ -1595,6 +1777,7 @@ mod tests {
     /// octets after the prover transcript reject through both decode
     /// shapes
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_trailing_octets() {
         let mut wire = canonical().encode();
         wire.push(0xff);
@@ -1607,6 +1790,7 @@ mod tests {
     /// a non-canonical varuint rejects, and an input that ends inside
     /// the framing truncates
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_varint_forms() {
         let mut wire = canonical().encode();
         // the count of four values, one value octet behind the purpose
@@ -1625,6 +1809,7 @@ mod tests {
 
     /// a count of public values above the cap rejects
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_too_many_values() {
         let mut wire = canonical().encode();
         let count_at = Vec::<u8>::from(SIGIL).len() + 3;
@@ -1639,6 +1824,7 @@ mod tests {
     /// a value length claim above the value cap rejects before the
     /// allocation of the value
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_value_too_large() {
         let entries = [
             hash_sigil_entry(SHA2_512),
@@ -1652,6 +1838,7 @@ mod tests {
 
     /// a reference length claim above the reference cap rejects
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_reference_too_large() {
         let entries = [
             hash_sigil_entry(SHA2_512),
@@ -1665,6 +1852,7 @@ mod tests {
 
     /// a reference that is no valid UTF-8 name rejects
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_invalid_reference_utf8() {
         let mut entries = vec![hash_sigil_entry(SHA2_512), bytes_entry(b"m")];
         let mut entry = varuint(1);
@@ -1678,6 +1866,7 @@ mod tests {
 
     /// a public value tag outside the defined tag set rejects
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_reject_unknown_value_tag() {
         let entries = [hash_sigil_entry(SHA2_512), bytes_entry(b"m")];
         let mut wire = container_wire(1, 0, &entries, &transcript_wire(&[]), &transcript_wire(&[]));
@@ -1760,6 +1949,7 @@ mod tests {
     /// the sigil: the 2.0.0 table and the 4.0.0 table name
     /// `multiproof-evidence` at `0xd04001`
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_transition_codec_carries_the_sigil_code() {
         use multi_util::CodecInfo;
 
@@ -1776,6 +1966,7 @@ mod tests {
     /// the varuint helper of the container wire rejects and accepts as
     /// the suite canonicalizes
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_decode_varu64() {
         let varint = varuint(300);
         let (value, rest) = decode_varu64(&varint).unwrap();

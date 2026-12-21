@@ -93,11 +93,13 @@
 //!     ])
 //!     .try_build()
 //!     .unwrap();
+//! # #[cfg(feature = "multiformats")] {
 //! let bytes = multiproof.encode();
 //! assert_eq!(
 //!     Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap().0,
 //!     multiproof
 //! );
+//! # }
 //! ```
 
 #![allow(
@@ -134,8 +136,10 @@
 )]
 
 pub use error::Error;
+#[cfg(feature = "multiformats")]
+pub use multiproof::EncodedMultiproof;
 pub use multiproof::{
-    EncodedMultiproof, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof, SIGIL,
+    MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof, SIGIL,
 };
 pub use public_value::{MAX_REFERENCE_LEN, PublicValue, Reference};
 
@@ -178,7 +182,8 @@ pub mod context;
 /// the supplier of the cryptographic operations
 pub mod provider;
 
-/// serde forms for the Multiproof
+/// the multiformats serde forms of the Multiproof
+#[cfg(feature = "multiformats")]
 pub mod serde;
 
 /// re-export of the transcript types a `Context` implementation needs

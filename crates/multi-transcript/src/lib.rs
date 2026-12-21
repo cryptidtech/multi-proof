@@ -99,7 +99,9 @@
 //!     Instruction::Push(ValueIndex::new(2)),
 //! ];
 //! let transcript = Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap();
+//! # #[cfg(feature = "multiformats")] {
 //! assert_eq!(transcript, Transcript::<Instruction>::decode(&transcript.encode(), TranscriptRole::Prover).unwrap().0);
+//! # }
 //! ```
 
 #![allow(
@@ -161,7 +163,8 @@ mod role;
 
 mod transcript;
 
-/// shared varuint wire helpers of the transcript
+/// shared varuint wire helpers of the multiformats transcript wire
+#[cfg(feature = "multiformats")]
 mod wire;
 
 #[cfg(feature = "serde")]

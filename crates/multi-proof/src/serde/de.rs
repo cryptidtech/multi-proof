@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::builder::Builder;
 use crate::engine::Engine;
-use crate::multiproof::{GenericValue, Multiproof};
+use crate::multiproof::{MultiformatsValue, Multiproof};
 use crate::public_value::{PublicValue, Reference};
 use core::{fmt, marker::PhantomData};
 use multi_base::{Base, decode};
@@ -66,8 +66,8 @@ fn from_parts<S, P, F, E>(
 ) -> Result<Multiproof<P, F, E>, S>
 where
     S: Error,
-    P: GenericValue,
-    F: GenericValue,
+    P: MultiformatsValue,
+    F: MultiformatsValue,
     E: Engine,
 {
     let purpose = purpose.ok_or_else(|| Error::missing_field("purpose"))?;
@@ -131,7 +131,9 @@ where
 /// container with no prover transcript. A binary deserializer gets the
 /// canonical wire bytes and decodes them through the strict form
 /// [`Multiproof::try_from`], which rejects trailing octets.
-impl<'de, P: GenericValue, F: GenericValue, E: Engine> Deserialize<'de> for Multiproof<P, F, E> {
+impl<'de, P: MultiformatsValue, F: MultiformatsValue, E: Engine> Deserialize<'de>
+    for Multiproof<P, F, E>
+{
     #[allow(clippy::implicit_hasher)]
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -158,8 +160,8 @@ impl<'de, P: GenericValue, F: GenericValue, E: Engine> Deserialize<'de> for Mult
 
         impl<'de, P, F, E> Visitor<'de> for MultiproofVisitor<P, F, E>
         where
-            P: GenericValue,
-            F: GenericValue,
+            P: MultiformatsValue,
+            F: MultiformatsValue,
             E: Engine,
         {
             type Value = Multiproof<P, F, E>;
@@ -235,8 +237,8 @@ impl<'de, P: GenericValue, F: GenericValue, E: Engine> Deserialize<'de> for Mult
 
         impl<'de, P, F, E> Visitor<'de> for WireVisitor<P, F, E>
         where
-            P: GenericValue,
-            F: GenericValue,
+            P: MultiformatsValue,
+            F: MultiformatsValue,
             E: Engine,
         {
             type Value = Multiproof<P, F, E>;

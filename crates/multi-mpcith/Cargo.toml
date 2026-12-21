@@ -30,6 +30,9 @@ criterion = "0.8"
 
 [features]
 slow-tests = []
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
 
 [[test]]
 name = "engine"

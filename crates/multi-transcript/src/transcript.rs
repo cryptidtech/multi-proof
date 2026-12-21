@@ -14,9 +14,13 @@
 //! depth after each instruction is known at decode time.
 
 use crate::error::Error;
-use crate::instruction::{Instruction, InstructionSet, ThresholdMinimum, ValueIndex};
+use crate::instruction::{Instruction, InstructionSet};
+#[cfg(feature = "multiformats")]
+use crate::instruction::{ThresholdMinimum, ValueIndex};
 use crate::role::TranscriptRole;
+#[cfg(feature = "multiformats")]
 use crate::wire;
+#[cfg(feature = "multiformats")]
 use multi_trait::EncodeInto;
 
 /// The maximum number of instructions one transcript carries.
@@ -122,8 +126,10 @@ impl<S: InstructionSet> Transcript<S> {
         &self.instructions
     }
 
-    /// Encode the transcript wire: the instruction count and one tagged
-    /// instruction, plus the immediate operands, per instruction.
+    /// Encode the multiformats wire of the transcript: the instruction
+    /// count and one tagged instruction, plus the immediate operands,
+    /// per instruction.
+    #[cfg(feature = "multiformats")]
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(8 + self.instructions.len() * 4);
@@ -156,6 +162,7 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// Returns every rejection of the transcript wire, of
     /// [`Transcript::validate`], and of [`Error::InstructionNotInSet`].
+    #[cfg(feature = "multiformats")]
     pub fn decode(bytes: &[u8], role: TranscriptRole) -> Result<(Self, &[u8]), Error> {
         Self::decode_with_proof_values(bytes, role, 1)
     }
@@ -174,6 +181,7 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// Returns every rejection of [`Transcript::decode`], with the prover
     /// final depth checked against `max_proof_values` instead of one.
+    #[cfg(feature = "multiformats")]
     pub fn decode_with_proof_values(
         bytes: &[u8],
         role: TranscriptRole,
@@ -321,9 +329,13 @@ impl<S: InstructionSet> Transcript<S> {
 #[cfg(test)]
 mod tests {
     use super::{Error, Transcript, TranscriptRole};
-    use crate::instruction::{Instruction, InstructionSet, ThresholdMinimum, ValueIndex};
+    use crate::instruction::{Instruction, ValueIndex};
+    #[cfg(feature = "multiformats")]
+    use crate::instruction::{InstructionSet, ThresholdMinimum};
+    #[cfg(feature = "multiformats")]
     use multi_trait::EncodeInto;
 
+    #[cfg(feature = "multiformats")]
     fn push(instructions: &mut Vec<Instruction>, indexes: &[u64]) {
         for i in indexes.iter() {
             instructions.push(Instruction::Push(ValueIndex::new(
@@ -334,9 +346,11 @@ mod tests {
 
     /// a test instruction set of three instructions, for the set
     /// conversions of the constructor and the decoder
+    #[cfg(feature = "multiformats")]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct PlainSet(Instruction);
 
+    #[cfg(feature = "multiformats")]
     impl InstructionSet for PlainSet {
         fn from_instruction(instruction: Instruction) -> Option<Self> {
             match instruction {
@@ -355,6 +369,7 @@ mod tests {
     /// a detached-signature prover and its verifier round-trip through the
     /// wire and through both constructors
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_prover_verifier_round_trip() {
         // push(0) push(1) absorb, push(2) squeeze, push(3) sign
         let mut prover = Vec::new();
@@ -392,6 +407,7 @@ mod tests {
     /// an unknown tag rejects at decode: the tags 31 and up are outside
     /// the defined tag set
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_unknown_tag() {
         let mut bytes = 1u64.encode_into();
         bytes.extend(31u64.encode_into());
@@ -402,6 +418,7 @@ mod tests {
 
     /// a non-minimal varuint rejects at decode
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_non_minimal_varuint() {
         // an overlong two-octet encoding of zero inside one instruction
         let bytes = [1u8, 0x80, 0x00];
@@ -411,6 +428,7 @@ mod tests {
 
     /// a threshold operand pair outside the operand rule rejects at decode
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_threshold_operands_reject() {
         for (minimum, signers) in [
             (0u64, 2u64), // an empty minimum
@@ -431,6 +449,7 @@ mod tests {
     /// the two threshold instructions round-trip with their immediate
     /// operand pair, and their pops bind the shape check
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_threshold_round_trip_and_shape() {
         let (minimum, signers) = ThresholdMinimum::pair(2, 3).unwrap();
         // push the message and the three signature key pairs: 1 + 2n
@@ -462,6 +481,7 @@ mod tests {
     /// an instruction outside the instruction set rejects in the decoder,
     /// and a decoder of the full table accepts the same wire
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_instruction_not_in_set() {
         // a wire of push(0), dup, and check_preimage under the full
         // table: dup is outside PlainSet
@@ -494,6 +514,7 @@ mod tests {
     /// a transcript of the full table and a transcript of a smaller set
     /// give the same bytes for the same instructions
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_set_transparent_bytes() {
         let instructions = vec![
             Instruction::Push(ValueIndex::new(0)),
@@ -632,6 +653,7 @@ mod tests {
     /// the decode with the proof-value limit validates the prover final
     /// depth against the passed limit instead of one
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_decode_with_proof_values() {
         let instructions = vec![
             Instruction::Push(ValueIndex::new(0)),
@@ -658,6 +680,7 @@ mod tests {
 
     /// an instruction count over the cap rejects at decode
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_too_many_instructions() {
         let mut bytes = 257u64.encode_into();
         for _ in 0..257 {
@@ -669,6 +692,7 @@ mod tests {
 
     /// a `push` index that does not fit the index type rejects
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_value_index_too_large() {
         let mut bytes = 1u64.encode_into();
         bytes.extend(0u64.encode_into());
@@ -680,6 +704,7 @@ mod tests {
 
     /// truncated framing rejects at decode
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_truncated() {
         let err = Transcript::<Instruction>::decode(&[], TranscriptRole::Verifier).unwrap_err();
         assert!(matches!(err, Error::Truncated));
@@ -731,6 +756,7 @@ mod tests {
     /// a transcript decoded alone leaves its trailing bytes in the rest
     /// slice, and the enclosing container enforces its own rule
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_trailing_octets_returned_in_rest() {
         let instructions = vec![
             Instruction::Push(ValueIndex::new(0)),
@@ -751,6 +777,7 @@ mod tests {
     /// encode after their tag, and every other instruction encodes as a
     /// bare tag
     #[test]
+    #[cfg(feature = "multiformats")]
     fn test_immediate_framing() {
         // push(0) push(1) push(2) push(3) absorb check_preimage
         let instructions = vec![

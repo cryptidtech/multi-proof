@@ -14,21 +14,31 @@ categories = ["cryptography", "encoding"]
 [features]
 # The conformance vectors of the run semantics: pure data that every
 # interpreter of the stack instruction set proves with the same vectors.
-conformance = []
-default = []
+conformance = ["dep:multi-trait"]
+# The multiformats wire of the transcript: the canonical varuint table
+# of the shared instruction table, one canonical varuint per entry.
+multiformats = ["dep:multi-trait", "dep:unsigned-varint"]
+default = ["multiformats"]
 # Serde forms for the transcript: a human-readable serializer gets a struct
 # of named fields with the multibase string form, and a binary serializer
 # gets the wire bytes. The `serde` module gates the impls,
 # and the `multi-util` string wrapping carries the multibase encoding.
-serde = ["dep:serde", "dep:multi-base", "dep:multi-util"]
+serde = ["multiformats", "dep:serde", "dep:multi-base", "dep:multi-util"]
+# The VBARE form of the transcript: the versioned BARE schema of the
+# shared instruction table, one member per instruction. The feature is
+# reserved for that schema.
+vbare = []
+deprecated = []
+legacy_chacha20_fallback = []
+wasm = []
 
 [dependencies]
 # The canonical minimality errors of the shared varuint decoder surface as
 # typed variants; the same version multi-trait depends on, so the graph
 # gains no new compilation unit.
-unsigned-varint = "0.8"
+unsigned-varint = { version = "0.8", optional = true }
 multi-base = { version = "1.1", default-features = false, optional = true }
-multi-trait = "1.1"
+multi-trait = { version = "1.1", optional = true }
 multi-util = { version = "2.0", optional = true }
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { version = "2.0" }
@@ -41,6 +51,11 @@ serde_cbor_2 = "0.13"
 serde_json = "1.0"
 toml = "1"
 yaml_serde = "0.10"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+required-features = ["multiformats"]
 
 [lints]
 workspace = true

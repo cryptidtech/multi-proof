@@ -51,6 +51,10 @@ pub use versioned::TranscriptVersioned;
 /// the envelope methods on [`TranscriptVersioned`] come from it
 pub use ::vbare::Versioned;
 
+/// The error of the sealed VBARE form
+pub mod error;
+pub use error::Error;
+
 /// The schema version of the sealed form: the `v1.bare` schema of the
 /// `transcript` folder
 ///

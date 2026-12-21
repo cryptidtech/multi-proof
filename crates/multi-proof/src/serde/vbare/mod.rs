@@ -110,7 +110,6 @@
 //! ```
 
 use crate::PublicValue;
-use crate::error::Error;
 use crate::public_value::Reference;
 use multi_transcript::{
     Instruction, InstructionSet, ThresholdMinimum, Transcript, TranscriptRole, ValueIndex,
@@ -140,6 +139,10 @@ pub use versioned::MultiproofVersioned;
 /// The versioned-framing trait of the `vbare` runtime, re-exported because
 /// the envelope methods on `MultiproofVersioned` come from it
 pub use ::vbare::Versioned;
+
+/// The error of the sealed VBARE form
+pub mod error;
+pub use error::Error;
 
 /// The sealed VBARE value of the purpose or of the family of a container.
 ///

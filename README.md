@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.9"` in `Cargo.toml`. Import it as `multi_proof` in Rust. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
+A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.9"` in `Cargo.toml`. Import it as `multi_proof` in Rust. Depend on the member crates as `multi-transcript = "0.6"`, `multi-sponge = "0.6"`, and `multi-mpcith = "0.5"`. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
 
 ## Table of Contents
 
@@ -308,8 +308,20 @@ Three features of `multi-proof` select the serialization form. The `multiformats
 | `multi-sponge` | `sha3` | yes | the SHA3-512 function of `AnyTranscript`. |
 | `multi-sponge` | `blake2` | yes | the BLAKE2b-512 function of `AnyTranscript`. |
 | `multi-mpcith` | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
+| `multi-mpcith` | `serde` | no | forward-only: forwards the serde traits to `multi-codec` and `multi-hash`. |
+| `multi-mpcith` | `multiformats` | no | forward-only: forwards the multiformats form to `multi-codec` and `multi-hash`. |
+| `multi-mpcith` | `vbare` | no | forward-only: forwards the sealed VBARE form to `multi-codec` and `multi-hash`. |
 
-When you select `vbare`, turn off the default features of the family crates you depend on: every family manifest carries its forms behind features, and the defaults of each crate carry the `serde` feature with one wire form. The graph then unifies on one wire form.
+The `serde` feature takes exactly one wire form. To use serde over the sealed VBARE form, turn off the default features — of the workspace crates AND of the family crates `multi-codec`, `multi-util`, and `multi-hash` — and enable `vbare`:
+
+```toml
+[dependencies]
+multi-proof = { version = "0.9", default-features = false, features = ["std", "serde", "vbare"] }
+```
+
+The form features of every workspace crate forward to the same features of the family crates, so the graph unifies on one wire form.
+
+`multi-mpcith` serializes nothing and carries no form module of its own: its `std`, `serde`, `multiformats`, and `vbare` features are forward-only to `multi-codec` and `multi-hash`. Selecting a form through `multi-mpcith` unifies the form of the family graph behind the engine crate.
 
 ## Links
 

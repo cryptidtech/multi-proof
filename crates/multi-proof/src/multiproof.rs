@@ -102,7 +102,7 @@ pub type EncodedMultiproof<P, F, E = crate::engine::FullSet> = BaseEncoded<Multi
 /// The bounds every purpose and family value carries.
 ///
 /// The struct needs the values equal, showable, and clonable, and
-/// nothing else. The forms bound the rest: [`MultiformatsValue`] carries
+/// nothing else. The forms bound the rest: `MultiformatsValue` carries
 /// the canonical binary encoding and the serde forms of the
 /// multiformats wire, and a later form trait bounds the VBARE sealing
 /// of the value.
@@ -346,7 +346,7 @@ fn instruction_set_list<S: InstructionSet, D: InstructionSet>(
 /// [`MultiproofVersioned`].
 ///
 /// The purpose and the family open and seal through the
-/// [`VbareValue`](crate::VbareValue) impls of the consumer's own types.
+/// `VbareValue` impls of the consumer's own types.
 /// The open checks the decoded-size cap before it allocates, and calls
 /// the shared container validation of the multiformats decoder.
 #[cfg(feature = "vbare")]

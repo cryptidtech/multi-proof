@@ -6,10 +6,11 @@
 //!
 //! Present only with the `vbare` feature. The schema source lives in the
 //! crate's `schemas/vbare/transcript` directory, which the build script
-//! compiles into the [`generated`] module of `OUT_DIR`. One sealed
+//! compiles into the `generated` module of `OUT_DIR`. One sealed
 //! message is the schema version as a little-endian `u16` of two bytes,
-//! and then the BARE body. The [`Versioned`] envelope of
-//! [`TranscriptVersioned`] gives the framing, so a consumer opens its own
+//! and then the BARE body. The [`Versioned`](::vbare::Versioned) envelope of
+//! [`TranscriptVersioned`](crate::serde::vbare::TranscriptVersioned) gives
+//! the framing, so a consumer opens its own
 //! sealed inputs through that envelope, and converts the body under its
 //! role. The envelope rejects a truncated input, trailing bytes, a
 //! varuint that is not in its shortest form, a varuint above 64 bits, and
@@ -234,7 +235,7 @@ impl<S: crate::InstructionSet>
     ///
     /// # Errors
     ///
-    /// Returns the operand rejections of [`table_instruction`] and every
+    /// Returns the operand rejections of `table_instruction` and every
     /// rejection of [`Transcript::from_table`](crate::Transcript::from_table).
     fn try_from(
         (wire, role, max_proof_values): (

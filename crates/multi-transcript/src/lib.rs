@@ -10,12 +10,12 @@
 //!
 //! ## Wire
 //!
-//! [`Transcript::encode`] frames the instruction count and one tagged
+//! `Transcript::encode()` frames the instruction count and one tagged
 //! instruction per entry. The `push` instruction carries the immediate
 //! operand of a [`ValueIndex`], and the two threshold instructions carry
 //! the immediate operand pair of their minimum and signer count. The
 //! encoding is canonical: every varuint is minimal-length, and
-//! [`Transcript::decode`] rejects every deviation from the rules — a
+//! `Transcript::decode()` rejects every deviation from the rules — a
 //! non-canonical varuint, an unknown instruction tag, an instruction
 //! outside its role's set or its instruction set, a violated cap, a static
 //! stack-shape violation, and framing that runs past the end of the input

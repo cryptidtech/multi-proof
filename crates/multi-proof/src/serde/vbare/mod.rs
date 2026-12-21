@@ -5,10 +5,11 @@
 //!
 //! Present only with the `vbare` feature. The schema source lives in the
 //! crate's `schemas/vbare/multiproof` directory, which the build script
-//! compiles into the [`generated`] module of `OUT_DIR`. One sealed
+//! compiles into the `generated` module of `OUT_DIR`. One sealed
 //! message is the schema version as a little-endian `u16` of two bytes,
-//! and then the BARE body. The [`Versioned`] envelope of
-//! [`MultiproofVersioned`] gives the framing, and it rejects a truncated
+//! and then the BARE body. The `Versioned` envelope of
+//! `MultiproofVersioned` gives the
+//! framing, and it rejects a truncated
 //! input, trailing bytes, a varuint that is not in its shortest form, a
 //! varuint above 64 bits, and an unsupported version, so one sealed byte
 //! string carries one value.
@@ -18,8 +19,8 @@
 //! [`Multiproof::open`](crate::Multiproof::open).
 //!
 //! The purpose and the family are the opaque consumer values of a
-//! container. The [`VbareValue`] trait gives them their rules: a consumer
-//! names its own type with the `P` or the `F` of a [`Multiproof`], and
+//! container. The `VbareValue` trait gives them their rules: a consumer
+//! names its own type with the `P` or the `F` of a `Multiproof`, and
 //! implements the trait on it, so its values seal to the sealed VBARE
 //! bytes of the consumer's own schema, and its sealed inputs open at
 //! exactly one value. Every open rejection surfaces as `Error::Wire`, so
@@ -137,13 +138,14 @@ pub mod versioned;
 pub use versioned::MultiproofVersioned;
 
 /// The versioned-framing trait of the `vbare` runtime, re-exported because
-/// the envelope methods on [`MultiproofVersioned`] come from it
+/// the envelope methods on `MultiproofVersioned` come from it
 pub use ::vbare::Versioned;
 
 /// The sealed VBARE value of the purpose or of the family of a container.
 ///
 /// The multi-util 3 trait of the consumer's own value types: a consumer
-/// names its own type with the `P` or the `F` of a [`Multiproof`], and
+/// names its own type with the `P` or the `F` of a
+/// [`Multiproof`](crate::Multiproof), and
 /// implements the trait on it, so its values seal to the sealed VBARE
 /// bytes of the consumer's own schema, and its sealed inputs open at
 /// exactly one value.

@@ -10,7 +10,7 @@
 //!
 //! A proof of possession carries the sigil of its generator as its
 //! leading canonical varuint — the varuint of the code of the sigil, as
-//! [`u64::from`] of the [`Codec`] gives it — and the bytes behind the
+//! [`u64::from`] of the [`Codec`](multi_codec::Codec) gives it — and the bytes behind the
 //! varuint are the proof of the generator: a proof of a signature
 //! generator is one Multisig of the new key over the message, and the
 //! sigil of that Multisig is the generator sigil, so the proof carries

@@ -198,7 +198,7 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// the instruction set of the engine through [`Error::Transcript`],
     /// [`Error::ValueIndexOutOfRange`] for a `push` immediate outside
     /// the shared table, and [`Error::InputTooLarge`] when the wire of
-    /// the container exceeds [`MAX_DECODED_SIZE`].
+    /// the container exceeds [`MAX_DECODED_SIZE`](crate::MAX_DECODED_SIZE).
     #[cfg(feature = "multiformats")]
     pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
     where
@@ -218,7 +218,7 @@ impl<P, F, E: Engine> Builder<P, F, E> {
 
     /// Build the Multiproof without a wire form.
     ///
-    /// The build runs the same rules of [`Builder::assemble`]; no
+    /// The build runs the same rules of `Builder::assemble`; no
     /// container-size check runs, because no form is compiled. The value
     /// traits stay off: the sealed form of the purpose and the family is
     /// the consumer's own [`VbareValue`](multi_util::serde::vbare::VbareValue)
@@ -226,7 +226,7 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     ///
     /// # Errors
     ///
-    /// The errors of [`Builder::assemble`].
+    /// The errors of `Builder::assemble`.
     #[cfg(not(feature = "multiformats"))]
     pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error> {
         self.assemble()

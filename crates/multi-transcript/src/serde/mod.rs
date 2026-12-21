@@ -7,10 +7,10 @@
 //! - `multiformats` (the `multiformats` feature): the canonical varuint
 //!   wire of a `Transcript` (the instruction count, then one tagged
 //!   instruction per entry, with the immediate operands), in the
-//!   [`multiformats`] module.
+//!   `serde::multiformats` module.
 //! - `vbare` (the `vbare` feature): the sealed VBARE wire of a
 //!   `Transcript`, with the versioned envelope and its conversions, in
-//!   the [`vbare`] module.
+//!   the `serde::vbare` module.
 //!
 //! A build with `multiformats` and `vbare` together carries both wire
 //! forms, but it carries no `serde` form: the `Serialize` and

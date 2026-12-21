@@ -18,12 +18,13 @@
 //! octets follow the prover transcript. The decoder checks the
 //! decoded-size cap before it allocates.
 //!
-//! The [`MultiformatsValue`] bound names what a purpose or family value
+//! The [`MultiformatsValue`](crate::serde::multiformats::MultiformatsValue)
+//! bound names what a purpose or family value
 //! carries in this form: the canonical binary encoding behind the
 //! container wire, and the serde forms that the readable form of the
 //! serde module uses. The blanket impl carries the bound for every type
 //! that holds its bounds.
-
+//!
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::multiproof::{

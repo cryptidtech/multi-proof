@@ -35,12 +35,12 @@
 //!
 //! ## Wire
 //!
-//! [`Multiproof::encode`] frames the canonical wire: the sigil
+//! `Multiproof::encode()` frames the canonical wire: the sigil
 //! `0xd04001`, the container version `66`, the purpose, the family, the
 //! public-value count, one tagged public value per entry, the verifier
 //! transcript, and the prover transcript, which carries the instruction
 //! count `0` for an empty prover transcript. The encoding is canonical:
-//! [`Multiproof::try_decode_from`] rejects every deviation from the
+//! `Multiproof::try_decode_from()` rejects every deviation from the
 //! rules — a non-canonical varuint, a removed or missing sigil, an
 //! unknown container version, a violated cap, an invalid UTF-8
 //! reference, an unknown public value tag, a public value 0 of the

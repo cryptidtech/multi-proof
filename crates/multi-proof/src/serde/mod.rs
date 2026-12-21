@@ -27,12 +27,13 @@
 //!
 //! A binary serializer gets one byte string: the canonical container
 //! bytes of the active form. Under `multiformats` those are the bytes
-//! of [`Multiproof::encode`](crate::Multiproof::encode), and the binary
+//! bytes of the active form. Under `multiformats` those are the bytes
+//! of `Multiproof::encode()`, and the binary
 //! form carries the container rules of the strict form, so every serde
 //! form accepts exactly the containers the wire accepts. Under `vbare`
 //! those are the sealed bytes of
-//! [`Multiproof::seal`](crate::Multiproof::seal), and the binary decode
-//! runs through [`Multiproof::open`](crate::Multiproof::open).
+//! `Multiproof::seal()`, and the binary decode
+//! runs through `Multiproof::open()`.
 //!
 //! The readable form with an empty prover transcript carries `null`.
 //! A readable format with no null, like toml, cannot carry it: such a

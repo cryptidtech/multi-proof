@@ -5,6 +5,58 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-21
+
+The fold. The BARE wire crate and its unpublished test crate are gone:
+each schema and every wire form lives with its owner
+crate, and the crate carries its own cross-form tests. The graph takes
+exactly one wire form per serde feature.
+
+### Breaking
+
+#### multi-proof
+
+- **The `serde` feature takes one wire form.** The feature separates
+  from the form features: a build of the container carries the
+  multiformats form, the sealed VBARE form, or neither serde form at
+  all, never both. The manifest forwards the form features through
+  multi-util with weak dependencies, so the unification of the graph
+  selects one form. A serde build with neither form, or with both,
+  rejects with the one-form message of multi-codec.
+- **The wire modules move in.** The multiformats code of the container
+  lives in `multi_proof::serde::multiformats`, and the sealed framing
+  with the generated schema of `schemas/vbare/multiproof` and the
+  `MultiproofVersioned` envelope lives in `multi_proof::serde::vbare`.
+  The `VbareValue` trait of a purpose or family value is the multi-util
+  3 trait, re-exported. The readable form and the binary form carry the
+  same five fields in both wire forms: the transcripts ride the sealed
+  bytes of their own form.
+- **The cross-form test moves in.** `tests/cross_form_tests.rs` carries
+  the known-answer bytes of one transcript and two containers, the
+  round trips of both forms, the content invariance, and the rejections
+  of the sealed framing, behind the required features of both forms.
+
+#### multi-transcript
+
+- The sealed framing of the transcript moves into
+  `multi_transcript::serde::vbare` with the generated schema of
+  `schemas/vbare/transcript`, and the multiformats wire moves into
+  `multi_transcript::serde::multiformats`. The `serde` feature no
+  longer implies `multiformats` and takes exactly one wire form.
+
+#### the workspace
+
+- **Six members become four.** The crates are multi-proof,
+  multi-transcript, multi-sponge, and multi-mpcith.
+- **The `multi-codec-2` transition dependency drops.** multi-mpcith
+  moves to multi-codec 4.1, multi-hash 5, and the dev dependency
+  multi-key 4, each without default features, and its `std`, `serde`,
+  `multiformats`, and `vbare` features are forward-only. The lock file
+  carries multi-codec 4.1 only.
+- **The CI runs the three feature sets per member** through the
+  `-p` runs of the shared workflow, and multi-sponge runs only the
+  multiformats set.
+
 ## [0.8.0] - 2026-12-20
 
 The wire-form release. The workspace moves its members under

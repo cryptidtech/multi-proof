@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.6.x   | :white_check_mark: |
-| < 0.6   | :x: |
+| 0.8.x   | :white_check_mark: |
+| < 0.8   | :x: |
 
 ## Reporting a Vulnerability
 
@@ -13,7 +13,7 @@ Report vulnerabilities by email to dwg@linuxprogrammer.org. Do not file public i
 
 ## Scope of This Document
 
-This document describes the security model of the 0.6.0 design of the
+This document describes the security model of the 0.8.0 design of the
 `multi-proof` workspace.
 
 The `multi-proof` crate gives the generic Multiproof container. A

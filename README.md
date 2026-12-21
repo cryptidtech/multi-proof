@@ -5,13 +5,14 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.6"` in `Cargo.toml`. Import it as `multi_proof` in Rust. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
+A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.8"` in `Cargo.toml`. Import it as `multi_proof` in Rust. The member crates `multi-transcript`, `multi-sponge`, `multi-mpcith`, `multi-proof-wire`, and `multi-proof-tests` share this file, because their package manifests name it (`readme = "../../README.md"`).
 
 ## Table of Contents
 
 - [Current Status](#current-status)
 - [Introduction](#introduction)
 - [Wire Format](#wire-format)
+- [The Sealed VBARE Form](#the-sealed-vbare-form)
 - [Public Values and References](#public-values-and-references)
 - [The Instruction Set](#the-instruction-set)
 - [Transcript Rules](#transcript-rules)
@@ -24,7 +25,14 @@ A Rust implementation of the multiformats `Multiproof` container: a generic, sel
 
 ## Current Status
 
-This document describes the 0.6.0 design of `multi-proof`. The 0.6.0 design replaces the 0.5.0 evidence container. The 0.5.0 attribute table, the statement rules, the typed views, the suite registry, the program policy, and the executor leave the crate.
+This document describes the 0.8.0 design of `multi-proof`. The 0.7.0 redesign of the container (container version 66, the two transcripts, and the engine type parameter) carries over this release, and the 0.5.0 attribute table, the statement rules, the typed views, the suite registry, the program policy, and the executor left the crate with the 0.6.0 release.
+
+The 0.8.0 release adds the wire forms and the workspace:
+
+- the member crates sit under `crates/`, and the workspace adds the BARE wire crate `multi-proof-wire` and the unpublished cross-form test crate `multi-proof-tests`
+- the `multiformats` feature (default) selects the multiformats wire, and a build compiles the container with no wire form, with one form, or with both
+- the `vbare` feature selects the sealed VBARE form: the versioned BARE schemas of `multi-proof-wire`, `Multiproof::seal()`, and `Multiproof::open()`
+- every engine selects the instructions its decoder accepts, and the engine type is not on the wire
 
 The crate is the minimal generic core:
 
@@ -33,9 +41,9 @@ The crate is the minimal generic core:
 - the `Context` trait, which evaluates a transcript
 - the `CryptoProvider` and `Verdict` traits, which supply the cryptographic operations
 
-Log-specific logic lives in `provenance-log`. That crate implements `Context` and `CryptoProvider`, and it owns the codec allowlists, the one-time key state, the winner ladder, and the position binding.
+`provenance-log` is the host of the log-specific logic: that crate implements `Context` and `CryptoProvider`, and it owns the codec allowlists, the one-time key state, the winner ladder, and the position binding. Its 6.0.0 release requires `multi-proof` = "0.7" and rides the member paths of the pre-0.8 workspace layout, so it does not build against these crates until its update lands.
 
-The 0.6.0 wire does not decode 0.5.0 bytes, and 0.5.0 code does not decode 0.6.0 bytes. No compatibility path exists.
+The 0.7.0 wire does not decode 0.6.0 bytes, and no compatibility path exists. The two wire forms of this release carry one container design, and the open of a sealed form equals the container it came from.
 
 ## Introduction
 
@@ -82,6 +90,18 @@ The wire production of a `Multiproof` is:
    - An unknown instruction tag rejects.
    - Every cap is checked at decode.
 7. The retired container sigils reject with `RemovedSigil`. A 0.5.0 container carries the same sigil with version `64`, so it rejects with `UnknownContainerVersion`.
+
+### The Sealed VBARE Form
+
+The `vbare` feature gives the container a second wire form: the sealed message of the versioned BARE schemas in the `multi-proof-wire` crate. The form replaces no part of the multiformats form.
+
+1. The header is the schema version `1` of the envelope, as a little-endian `u16`. The form carries no container sigil and no container version: the schema is the version.
+2. The purpose and the family are the sealed values of the consumer's types through the `VbareValue` trait; the consumer's own schema carries them.
+3. The public values are one list, and each value rides its union member: tag `0` carries the value bytes and tag `1` carries the reference name, each under its length prefix. Value 0 is the varuint bytes of the hash codec, as in the multiformats form.
+4. The two transcripts ride the schema of the wire crate: each transcript carries its instructions as one BARE union list, and each instruction rides the member its table tag names. An absent prover transcript is the empty list.
+5. The framing rejects the truncated, trailing, non-shortest, above-64-bit, unknown-version, and unknown-union-tag inputs. `Multiproof::open()` runs the validation of the container parts on top: the caps, the value-0 rule, the push indexes, and the set of the engine.
+
+The two forms are content-equal: a container decoded from the multiformats form seals to the same VBARE bytes, and the open of that seal equals the container.
 
 The Rust type is:
 
@@ -258,7 +278,7 @@ A verifier run passes only when it stops with `Success`. The check count of the 
 
 ## Workspace
 
-The workspace covers four crates:
+The workspace covers six crates:
 
 | Crate | Responsibility |
 |-------|----------------|
@@ -266,6 +286,8 @@ The workspace covers four crates:
 | `multi-transcript` | the `Instruction` set, the `Transcript` type, the `ValueIndex`, the prover and verifier transcript rules, the static stack-shape check, the wire, and serde. No evaluation. |
 | `multi-sponge` | the `DigestTranscript` digest transcript and the `AnyTranscript` digest-function selection. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. |
+| `multi-proof-wire` | the versioned BARE wire: the two schemas, the generated modules, the `TranscriptVersioned` and `MultiproofVersioned` envelopes, and the `WireError` framing error. |
+| `multi-proof-tests` | the cross-form integration tests of the two wire forms: the known-answer bytes and the rejections. Not published. |
 
 The sponge crate exposes `DigestTranscript<D>`: `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. One squeeze returns one digest of 64 bytes. `AnyTranscript::from_sigil(sigil, domain)` selects the digest function from a multicodec sigil: SHA2-512 by default, and SHA3-512 or BLAKE2b-512 when the build compiles them.
 
@@ -273,12 +295,15 @@ The engine crate binds every proof to the caller-supplied `fs_seed` and `stateme
 
 ## Cargo Features
 
-The `multi-proof` crate carries no protocol features. Its one non-default feature, `mock-possession`, adds the test-only `MockGenerator` for the ML-KEM public key codecs. The crate builds with and without the feature. The `fips`, `compat`, and `mpcith` features live in `provenance-log`, which owns the provider that they configure.
+Two features of `multi-proof` select the serialization form. The `multiformats` feature (the default) selects the multiformats wire, and the `vbare` feature selects the sealed VBARE form. The two features are additive: a build with both features carries both forms, and a build with neither compiles the container with no wire form. The `fips`, `compat`, and `mpcith` features live in `provenance-log`, which owns the provider that they configure.
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
 | `multi-proof` | `mock-possession` | no | the mock generator for the ML-KEM public key codecs, for tests and development networks only. |
-| `multi-transcript` | `serde` | no | serde serialization of `Instruction` and `Transcript`. |
+| `multi-proof` | `multiformats` | yes | the multiformats wire of the container and the transcripts: the sigil frame, the value table, and the multibase string form. |
+| `multi-proof` | `vbare` | no | the sealed VBARE form through `multi-proof-wire`: `Multiproof::seal()` and `Multiproof::open()`. |
+| `multi-transcript` | `serde` | no | serde serialization of `Instruction` and `Transcript`. Requires the `multiformats` form. |
+| `multi-transcript` | `vbare` | no | the versioned BARE conversions of the two transcripts through `multi-proof-wire`. |
 | `multi-sponge` | `sha3` | yes | the SHA3-512 function of `AnyTranscript`. |
 | `multi-sponge` | `blake2` | yes | the BLAKE2b-512 function of `AnyTranscript`. |
 | `multi-mpcith` | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |

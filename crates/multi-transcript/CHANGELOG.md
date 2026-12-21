@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-20
+
+The wire-feature release. The typed instruction lists of the
+constructors, the `multiformats` feature that selects the multiformats
+wire, and the `vbare` feature that converts the transcripts against
+the versioned BARE schemas.
+
+### Changed
+
+- **The instruction lists of the constructors are typed.**
+  `Transcript::new` and `Transcript::with_proof_values` take the
+  member type of the set instead of the instruction of the full
+  table, and the validation reads each member through the shared tag
+  table, so a transcript of one set cannot carry an instruction
+  outside the set at build or at decode time. The decoder rejects the
+  union tags that the set carries no member of, and the serde forms
+  are generic over the set.
+
+- **The multiformats feature.** The feature is the default feature of
+  the crate and carries the wire dependencies (multi-trait and
+  unsigned-varint) as optional, so a build compiles the instruction
+  set with no wire form. The `serde` feature requires it. The empty
+  alias features `deprecated`, `legacy_chacha20_fallback`, and `wasm`
+  join as the slots behind the CI of the workspace.
+
+- **The vbare feature.** `From<&Transcript<S>>` converts a transcript
+  to the generated schema type of the wire crate, and the `TryFrom`
+  conversions of the sealed bytes build the transcript under the
+  role and under the role and the proof-value cap. Every conversion
+  runs the multiformats decoder rules through `Transcript::from_table`
+  with the table caps, the role rules, the set of the transcript, the
+  proof-value cap, and the push indexes.
+
 ## [0.4.0] - 2026-12-19
 
 The instruction set release. `Command` becomes `Instruction`, the

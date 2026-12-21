@@ -1,6 +1,6 @@
 [package]
 name = "multi-proof"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -21,12 +21,12 @@ multi-codec = { version = "4.0", default-features = false, features = ["std"] }
 # the transition dependency of the `CodecInfo` impl, until multi-util
 # moves to multi-codec 4
 multi-codec-2 = { package = "multi-codec", version = "2.0", optional = true }
-multi-transcript = { path = "../multi-transcript", version = "0.4", default-features = false }
+multi-transcript = { path = "../multi-transcript", version = "0.5", default-features = false }
 multi-trait = { version = "1.1", default-features = false, optional = true }
 # The versioned BARE schema of the container: the `multiproof` folder of
 # the wire crate, which also carries the transcript schema the
 # transcripts convert against.
-multi-proof-wire = { path = "../multi-proof-wire", version = "0.1.0", optional = true }
+multi-proof-wire = { path = "../multi-proof-wire", version = "0.1", optional = true }
 multi-util = { version = "2.0", optional = true }
 # The sealed framing of a VBARE message: the version header, and the
 # shortest-form and trailing rules.

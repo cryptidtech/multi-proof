@@ -1,6 +1,6 @@
 [package]
 name = "multi-transcript"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -41,7 +41,7 @@ multi-base = { version = "1.1", default-features = false, optional = true }
 multi-trait = { version = "1.1", optional = true }
 # The versioned BARE schema of the transcript: the `transcript` folder of
 # the wire crate, one member per instruction of the shared table.
-multi-proof-wire = { path = "../multi-proof-wire", version = "0.1.0", optional = true }
+multi-proof-wire = { path = "../multi-proof-wire", version = "0.1", optional = true }
 multi-util = { version = "2.0", optional = true }
 # The sealed framing of a VBARE message: the version header, and the
 # shortest-form and trailing rules.

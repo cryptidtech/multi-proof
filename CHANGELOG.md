@@ -5,6 +5,167 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-20
+
+The wire-form release. The workspace moves its members under
+`crates/`, names every algorithm sigil through the multi-codec 4
+codec table, and gives the container and the transcripts two
+selectable wire forms: the multiformats form behind the default
+`multiformats` feature, and a new sealed VBARE form behind the
+`vbare` feature, whose versioned BARE schemas live in the new
+`multi-proof-wire` crate. The 0.7.0 container above is the design
+baseline: the container design stays, and the one wire change this
+release carries is the mock generator's proof sigil.
+
+### Changed
+
+#### multi-proof
+
+- **The workspace layout.** The member crates `multi-transcript`,
+  `multi-sponge`, and `multi-mpcith` move under `crates/`, and the
+  workspace adds `multi-proof-wire` and the unpublished test crate
+  `multi-proof-tests`. The workspace `[lints]` table governs every
+  member, and the publish metadata of every member matches the root
+  package. The lockfile stays one file for the workspace.
+- **The multi-codec 4 sigils.** Every algorithm sigil of the
+  workspace is a `Codec` value of the multi-codec 4 table. `SIGIL`
+  stays the multiproof-evidence value, and the validation of public
+  value 0 checks the multihash rows through the tag column of the
+  table instead of its frozen code list: it keeps 122 of the 123
+  codes of the list and adds the 236 multihash rows the list omitted.
+  `Builder::hash(codec)` names the hash function of the transcripts
+  over one `Codec`, with SHA2-512 as its default, and the possession
+  sigils, the served key codecs, the generator map, and the
+  possession error payloads are codec values. The mock generator
+  names mock-kem-pop `0xd04018` instead of the private-use code
+  `0x3fff00`, so the leading varuint of each mock proof changes.
+- **The transition dependency `multi-codec-2`.** multi-util 2 still
+  names its codec inside its `CodecInfo` impl, so the crate carries
+  the multi-codec 2 dependency under the renamed crate name
+  `multi-codec-2`, documents the multiproof-evidence code conversion
+  between the two tables, and pins the equality of the two codes
+  with a test. The dependency leaves when multi-util moves to
+  multi-codec 4.
+- **The typed instructions of the builder.** `Builder::verifier()`
+  and `Builder::prover()` take the member type of the engine's
+  instruction set instead of the instruction of the full table, and
+  the serde decoder reads the two transcripts under the set of the
+  engine. `Multiproof::rebind` converts the stored members through
+  the target set with one conversion helper, and an instruction
+  outside the target set rejects. Two subset engines in the tests
+  pin the behavior: a lock engine over the tags 0 to 20, 26, and 27
+  with one proof value, and a policy engine over the tags 0 to 8,
+  15, 17, 20 to 25, and 28 to 30 with sixteen proof values.
+- **The two wire-form features.** The `multiformats` feature (the
+  default) selects the multiformats wire of the container: the sigil
+  frame, the container version, the canonical varuint value table,
+  and the multibase string form. The six dependencies of the form
+  (multi-base, multi-trait, the transition codec, multi-util,
+  unsigned-varint, and serde) are optional behind it, so the crate
+  compiles with no wire form, with one, or with both. The `serde`
+  forms require the multiformats form. The features `deprecated`,
+  `legacy_chacha20_fallback`, and `wasm` join as empty alias slots
+  for the feature-driven CI.
+- **The sealed VBARE form.** The `vbare` feature carries the
+  versioned BARE form of the container. `Multiproof::seal()` writes
+  the schema version `1` as a little-endian `u16` and then the BARE
+  body of the container schema, and `Multiproof::open()` decodes the
+  frame and runs the shared validation of the container parts. The
+  purpose and the family are values of the consumer's own schema
+  through the `VbareValue` trait, and public value 0 is the varuint
+  bytes of the hash codec. The conversion to the generated wire
+  instruction is fallible, because the BARE union of schema version
+  1 is closed: an instruction that the newest schema carries no
+  union member of rejects with
+  `Error::InstructionNotInSchema { tag }`, so `seal` returns
+  `Result`. The `Wire` variant of `Error` wraps the framing error of
+  the wire crate.
+- **The cross-form test crate.** `multi-proof-tests` carries the
+  integration tests of the two forms in the workspace: the
+  known-answer bytes of one transcript and of two containers, the
+  round trips of each form, the content invariance across the forms,
+  and the rejection battery of the sealed framing (truncated,
+  trailing, non-shortest and above-64-bit varints, unknown version,
+  unknown union tag, an instruction outside the engine set, a value
+  0 that is not a multihash code, and a purpose that does not open).
+  The crate publishes nothing, and its `multi-codec` dependency
+  carries no default features, so the serde-and-two-forms rule of
+  multi-codec 4 stays out of its graph.
+- **Feature-name note.** The tectonic plans name the BARE feature of
+  the form `bare`; this workspace selected the name `vbare`. The
+  tectonic plans must change their name or add an alias.
+
+#### multi-transcript 0.5.0
+
+- **The typed instruction lists.** `Transcript::new` and
+  `Transcript::with_proof_values` take the member type of the
+  instruction set, the serde forms are generic over the set, and the
+  decoder reads the tags under the set, so a transcript of one set
+  cannot carry an instruction outside the set.
+- **The multiformats feature.** The feature is the default feature
+  of the crate, the `serde` feature requires it, and its wire
+  dependencies (multi-trait and unsigned-varint) are optional, so a
+  build compiles the instruction set with no wire form.
+- **The vbare feature.** The `From` and the two `TryFrom`
+  conversions carry the generated schema type of the wire crate, and
+  each conversion applies the decode rules of the container through
+  `Transcript::from_table`.
+
+#### multi-sponge 0.6.0
+
+- **The multi-codec 4 sigils.** `AnyTranscript::from_sigil` retires,
+  and `AnyTranscript::from_codec` builds the transcript from one
+  `Codec`; the digest sigil aliases carry `Codec::Sha2512`,
+  `Codec::Sha3512`, and `Codec::Blake2B512`, and an unsupported
+  codec rejects with the structured `UnsupportedHash` error.
+- **The dependency rule.** `multi-codec` rides with no default
+  features, per the one-form rule of multi-codec 4.
+
+#### multi-mpcith 0.4.1
+
+- **The `blake3` feature of `multi-hash` in the crate's own
+  manifest.** The re-resolved `multi-key` 3.2 dev-dependency stops
+  unifying the default features of `multi-hash` into the graph, and
+  the Fiat-Shamir digests of the engine are blake3 multihash
+  digests, so the crate names the feature itself. No code change
+  rides.
+
+#### multi-proof-wire 0.1.0
+
+- **The new crate.** The versioned BARE wire of the Multiproof
+  project: the schemas `schemas/transcript/v1.bare` and
+  `schemas/multiproof/v1.bare`, whose `Instruction` union carries
+  one member per table tag, the generated modules `transcript_v1`
+  and `multiproof_v1` from the build script, the
+  `TranscriptVersioned` and `MultiproofVersioned` envelopes with
+  `LATEST = 1`, and the `WireError` framing error.
+
+### CI
+
+- The workflow and the dependabot file are byte-identical copies of
+  the `multi-key` files, and each member of the workspace carries
+  the three alias features. Every command of the workflow passes
+  locally: the format check, the clippy of all targets and all
+  features with `-D warnings`, the build with the target triple, the
+  test step whose 18 suites match the counts of the tests above, and
+  `cargo doc`, which the copied workflow carries no step of.
+- The audit of the copied workflow was red on the tracked lockfile,
+  and the re-resolution moved the multi-key subtree (`multi-key`
+  3.2.0 with `sad-rsa` 0.10.7 and `blsful` 4.2.1 behind it),
+  `curve25519-dalek` 5.1.0, `p521` 0.14.1, and `serde_json` 1.0.157
+  into the lock. Every patched version sits inside the range of its
+  manifest request, and the audit is clean.
+
+### Dependencies
+
+- The `multi-codec` dependencies of `multi-proof`, `multi-sponge`,
+  and the test crate carry `default-features = false, features =
+  ["std"]`. The one-form rule of multi-codec 4 rejects a graph whose
+  `serde` feature carries both wire forms, and the `serde` features
+  of this workspace need only the multiformats form.
+- The container dependency of `multi-proof` raises to
+  `multi-transcript` 0.5 and `multi-proof-wire` 0.1.
+
 ## [0.7.0] - 2026-12-19
 
 The engine release. The container drops the role value and moves to

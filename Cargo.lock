@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "multi-mpcith"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "criterion",
  "ml-kem",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "multi-base",
  "multi-codec 2.0.0",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "multi-sponge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake2",
  "digest",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "multi-transcript"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "multi-base",
  "multi-proof-wire",

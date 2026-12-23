@@ -1,6 +1,6 @@
 [package]
 name = "multi-sponge"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -18,6 +18,11 @@ blake2 = ["dep:blake2"]
 deprecated = []
 legacy_chacha20_fallback = []
 wasm = []
+# The pqc build profile of the family marks the digest surface: the
+# crate accepts no new codec and compiles no new code, because every
+# transcript digest is 64 bytes under every profile, and the pinned
+# codec-list test runs under the feature.
+pqc = []
 
 [dependencies]
 digest = { version = "0.11", default-features = false }

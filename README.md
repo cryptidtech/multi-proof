@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.9"` in `Cargo.toml`. Import it as `multi_proof` in Rust. Depend on the member crates as `multi-transcript = "0.6"`, `multi-sponge = "0.6"`, and `multi-mpcith = "0.5"`. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
+A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.9"` in `Cargo.toml`. Import it as `multi_proof` in Rust. Depend on the member crates as `multi-transcript = "0.6"`, `multi-sponge = "0.7"`, and `multi-mpcith = "0.6"`. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
 
 ## Table of Contents
 
@@ -292,6 +292,8 @@ The sponge crate exposes `DigestTranscript<D>`: `new(domain)`, `absorb(label, da
 
 The engine crate binds every proof to the caller-supplied `fs_seed` and `statement_digest` inputs. Its engine caps limit the installed circuits, `CAP_GATES` = 1,048,576 among them.
 
+Under the `pqc` feature, the engine digests double to 64 octets: the Fiat-Shamir digest, the Cv values and the fold root, the commitments, the seed-tree nodes, and the challenge expansion key all squeeze BLAKE3 over 64 octets through the `pqc` rule of `multi-hash`, while the default build keeps 32-octet digests. A multi-sponge transcript squeezes 64 challenge bytes in every build, so the sponge crate carries the `pqc` feature only as the profile marker with its pinned codec-list test. The two engine profiles do not interoperate. The proof framing is not self-describing: a verifier of one profile consumes the first half of a doubled digest field, desyncs at the first digest-sized field of a proof of the other, and rejects with the structured framing errors — `MalformedProof`, `OpeningMismatch`, or `ChallengeMismatch` — never a panic. A proof suite pins one profile across every engine it installs.
+
 ## Cargo Features
 
 Three features of `multi-proof` select the serialization form. The `multiformats` feature (the default) selects the multiformats wire, the `vbare` feature selects the sealed VBARE form, and the `serde` feature is separate from the form features. In a build with the `serde` feature, the form rule of the graph takes exactly one wire form: enable `multiformats` or `vbare`, never both, and not neither. The `fips`, `compat`, and `mpcith` features live in `provenance-log`, which owns the provider that they configure.
@@ -307,10 +309,12 @@ Three features of `multi-proof` select the serialization form. The `multiformats
 | `multi-transcript` | `vbare` | no | the sealed VBARE framing of the transcripts: `Transcript::seal()` and the `TryFrom` conversions. |
 | `multi-sponge` | `sha3` | yes | the SHA3-512 function of `AnyTranscript`. |
 | `multi-sponge` | `blake2` | yes | the BLAKE2b-512 function of `AnyTranscript`. |
+| `multi-sponge` | `pqc` | no | the profile marker of the family: a test pins the 512-bit codec list of `AnyTranscript::from_codec`, and the transcript digests stay 64 bytes in every build. |
 | `multi-mpcith` | `slow-tests` | no | the tests that take over 60 seconds in debug builds. The default `cargo test` run excludes them. |
 | `multi-mpcith` | `serde` | no | forward-only: forwards the serde traits to `multi-codec` and `multi-hash`. |
 | `multi-mpcith` | `multiformats` | no | forward-only: forwards the multiformats form to `multi-codec` and `multi-hash`. |
 | `multi-mpcith` | `vbare` | no | forward-only: forwards the sealed VBARE form to `multi-codec` and `multi-hash`. |
+| `multi-mpcith` | `pqc` | no | the digest profile of the engine: every engine digest squeezes BLAKE3 over 64 octets, and proofs do not interoperate across the profiles. |
 
 The `serde` feature takes exactly one wire form. To use serde over the sealed VBARE form, turn off the default features — of the workspace crates AND of the family crates `multi-codec`, `multi-util`, and `multi-hash` — and enable `vbare`:
 

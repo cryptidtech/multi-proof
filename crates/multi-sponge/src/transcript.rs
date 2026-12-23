@@ -272,4 +272,40 @@ mod tests {
             Err(multi_codec::Error::InvalidValue { code: 0x0bad })
         ));
     }
+
+    /// the `pqc` profile pins the codec list: the build accepts exactly
+    /// the 512-bit codecs, and no sub-512-bit codec and no multi-hash
+    /// `pqc` codec of a smaller digest joins the list, because a
+    /// transcript digest is 64 bytes
+    #[cfg(feature = "pqc")]
+    #[test]
+    fn test_pqc_pins_the_supported_codec_list() {
+        let accepted = [
+            Codec::Sha2512,
+            #[cfg(feature = "sha3")]
+            Codec::Sha3512,
+            #[cfg(feature = "blake2")]
+            Codec::Blake2B512,
+        ];
+        for codec in accepted {
+            assert!(
+                AnyTranscript::from_codec(codec, b"pqc").is_ok(),
+                "the 512-bit codec accepts under the profile"
+            );
+        }
+        for (name, codec) in [
+            ("sha2-256", Codec::Sha2256),
+            ("sha3-384", Codec::Sha3384),
+            ("blake3", Codec::Blake3),
+            ("shake256", Codec::Shake256),
+        ] {
+            assert!(
+                matches!(
+                    AnyTranscript::from_codec(codec, b"pqc"),
+                    Err(UnsupportedHash)
+                ),
+                "{name} still rejects under the profile"
+            );
+        }
+    }
 }

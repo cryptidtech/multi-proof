@@ -21,6 +21,11 @@ env:
   BOTH_FORMS: --no-default-features --features std,multiformats,vbare,deprecated,legacy_chacha20_fallback,wasm
   FORM_MEMBERS: multi-proof multi-transcript multi-mpcith
   ALL_MEMBERS: multi-proof multi-transcript multi-mpcith multi-sponge
+  # PQC is the multiformats set with the pqc profile added, and the
+  # members that carry the feature: multi-mpcith doubles its engine
+  # digests to 64 octets, and multi-sponge pins its 512-bit codec list.
+  PQC: --features deprecated,legacy_chacha20_fallback,wasm,pqc
+  PQC_MEMBERS: multi-sponge multi-mpcith
 
 jobs:
   msrv:
@@ -189,6 +194,36 @@ jobs:
           cargo +${{ matrix.rust }} test --verbose -p multi-mpcith $BOTH_FORMS --target ${{ matrix.target }}
           cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
           cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
+
+  # The pqc build profile over the multiformats set: the members that
+  # carry the feature run their lint and tests with pqc added. The
+  # engine digests of multi-mpcith double to 64 octets, and a proof of
+  # one profile rejects in a verifier of the other, so the lint and the
+  # tests of the members with pqc added are the whole check.
+  pqc:
+    needs: [build_linux, build_macos]
+    name: PQC Profile
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Code Lint (pqc)
+        run: |
+          for member in $PQC_MEMBERS; do
+            cargo clippy --all-targets -p $member $PQC -- -D warnings
+          done
+
+      - name: Run tests (pqc)
+        run: |
+          for member in $PQC_MEMBERS; do
+            cargo test --verbose -p $member $PQC
+          done
 
   audit:
     needs: [build_linux, build_macos]

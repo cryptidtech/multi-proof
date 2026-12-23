@@ -34,15 +34,15 @@ use crate::shape::{self, Dims, wire_index};
 /// commitment and simulation state of one prover repetition
 pub struct InstanceRun {
     /// per-party tape seeds of the repetition
-    pub party_seeds: Vec<[u8; 32]>,
+    pub party_seeds: Vec<[u8; hash::DIGEST_LEN]>,
     /// packed auxiliary bits, also written into the last party's tape
     pub aux: Vec<u8>,
     /// packed masked key of the repetition
     pub masked_key: Vec<u8>,
     /// commitment hash over the per-party commitments
-    pub ch: [u8; 32],
+    pub ch: [u8; hash::DIGEST_LEN],
     /// commitment over the masked key and all broadcast messages
-    pub cv: [u8; 32],
+    pub cv: [u8; hash::DIGEST_LEN],
     /// packed broadcast message per party, in party order
     pub msgs: Vec<Vec<u8>>,
 }
@@ -155,7 +155,10 @@ impl Kkw18 {
     ///
     /// The root never leaves the prover; openings in a proof reveal
     /// derived node seeds only.
-    pub(crate) fn instance_root(&self, witness_bits: &[bool]) -> Result<[u8; 32], Error> {
+    pub(crate) fn instance_root(
+        &self,
+        witness_bits: &[bool],
+    ) -> Result<[u8; hash::DIGEST_LEN], Error> {
         let witness_packed = mpc::pack_bits_lsb(witness_bits);
         hash::fs_digest(
             hash::TAG_FS_ROOT,
@@ -173,7 +176,10 @@ impl Kkw18 {
     /// # Errors
     ///
     /// Returns the seed-tree and multihash errors of the expansion.
-    pub(crate) fn party_seeds(&self, instance_seed: &[u8; 32]) -> Result<Vec<[u8; 32]>, Error> {
+    pub(crate) fn party_seeds(
+        &self,
+        instance_seed: &[u8; hash::DIGEST_LEN],
+    ) -> Result<Vec<[u8; hash::DIGEST_LEN]>, Error> {
         seed_tree::expand_leaves(
             hash::TAG_TREE_PARTY,
             instance_seed,
@@ -189,7 +195,7 @@ impl Kkw18 {
     pub(crate) fn instance_tapes(
         &self,
         instance: u16,
-        party_seeds: &[[u8; 32]],
+        party_seeds: &[[u8; hash::DIGEST_LEN]],
     ) -> Result<(PartyTapes, Vec<u8>), Error> {
         let byte_len = self.dims.tape_bytes();
         let mut tapes = PartyTapes::zeroed(usize::from(self.params.parties), byte_len);
@@ -214,9 +220,9 @@ impl Kkw18 {
         &self,
         instance: u16,
         party: usize,
-        seed: &[u8; 32],
+        seed: &[u8; hash::DIGEST_LEN],
         aux_packed: Option<&[u8]>,
-    ) -> Result<[u8; 32], Error> {
+    ) -> Result<[u8; hash::DIGEST_LEN], Error> {
         let party_bytes = u16::from(
             u8::try_from(party)
                 .map_err(|_| Error::MalformedProof("the party count exceeds the byte range"))?,
@@ -241,7 +247,10 @@ impl Kkw18 {
     }
 
     /// commitment hash over the per-party commitments of one repetition
-    fn ch_hash(instance: u16, c: &[[u8; 32]]) -> Result<[u8; 32], Error> {
+    fn ch_hash(
+        instance: u16,
+        c: &[[u8; hash::DIGEST_LEN]],
+    ) -> Result<[u8; hash::DIGEST_LEN], Error> {
         let mut input = Vec::with_capacity(2 + c.len().saturating_mul(hash::DIGEST_LEN));
         input.extend_from_slice(&instance.to_le_bytes());
         for value in c {
@@ -258,9 +267,9 @@ impl Kkw18 {
     pub(crate) fn commitments(
         &self,
         instance: u16,
-        party_seeds: &[[u8; 32]],
+        party_seeds: &[[u8; hash::DIGEST_LEN]],
         aux_packed: &[u8],
-    ) -> Result<(Vec<[u8; 32]>, [u8; 32]), Error> {
+    ) -> Result<(Vec<[u8; hash::DIGEST_LEN]>, [u8; hash::DIGEST_LEN]), Error> {
         let mut c = Vec::with_capacity(usize::from(self.params.parties));
         for (party, seed) in party_seeds.iter().enumerate() {
             c.push(self.party_commit(instance, party, seed, Some(aux_packed))?);
@@ -287,7 +296,7 @@ impl Kkw18 {
         instance: u16,
         masked_key_packed: &[u8],
         msgs: &[&[u8]],
-    ) -> Result<[u8; 32], Error> {
+    ) -> Result<[u8; hash::DIGEST_LEN], Error> {
         let total: usize = msgs.iter().map(|m| m.len()).sum();
         let mut input = Vec::with_capacity(2 + masked_key_packed.len().saturating_add(total));
         input.extend_from_slice(&instance.to_le_bytes());
@@ -306,9 +315,9 @@ impl Kkw18 {
     /// structure.
     pub(crate) fn challenge_digest(
         &self,
-        ch_all: &[[u8; 32]],
-        cv_root: &[u8; 32],
-    ) -> Result<[u8; 32], Error> {
+        ch_all: &[[u8; hash::DIGEST_LEN]],
+        cv_root: &[u8; hash::DIGEST_LEN],
+    ) -> Result<[u8; hash::DIGEST_LEN], Error> {
         let mut input = Vec::with_capacity(
             64 + 16 + ch_all.len().saturating_mul(hash::DIGEST_LEN) + hash::DIGEST_LEN + 5,
         );
@@ -348,7 +357,7 @@ impl Kkw18 {
     pub(crate) fn run_instance(
         &self,
         instance: u16,
-        instance_seed: &[u8; 32],
+        instance_seed: &[u8; hash::DIGEST_LEN],
         witness_bits: &[bool],
         statement_bits: &[bool],
     ) -> Result<InstanceRun, Error> {
@@ -432,8 +441,10 @@ impl Kkw18 {
             }
             checked_at[slot] = Some(k);
         }
-        let mut ch_all: Vec<[u8; 32]> = Vec::with_capacity(usize::from(self.params.instances));
-        let mut cv_leaves: Vec<[u8; 32]> = Vec::with_capacity(usize::from(self.params.instances));
+        let mut ch_all: Vec<[u8; hash::DIGEST_LEN]> =
+            Vec::with_capacity(usize::from(self.params.instances));
+        let mut cv_leaves: Vec<[u8; hash::DIGEST_LEN]> =
+            Vec::with_capacity(usize::from(self.params.instances));
         let mut cv_cursor = 0usize;
         for (t, position) in checked_at.iter().enumerate() {
             let instance = u16::try_from(t)
@@ -540,8 +551,8 @@ impl Kkw18 {
         opened: usize,
         tuple: &ZTuple,
         statement_bits: &[bool],
-        ch_all: &mut Vec<[u8; 32]>,
-        cv_leaves: &mut Vec<[u8; 32]>,
+        ch_all: &mut Vec<[u8; hash::DIGEST_LEN]>,
+        cv_leaves: &mut Vec<[u8; hash::DIGEST_LEN]>,
     ) -> Result<(), Error> {
         let parties = usize::from(self.params.parties);
         if opened >= parties {
@@ -648,14 +659,14 @@ impl Kkw18 {
 ///
 /// Returns [`Error::InvalidParams`] for an empty leaf list and the
 /// multihash error of a node digest.
-pub fn cv_root(leaves: &[[u8; 32]]) -> Result<[u8; 32], Error> {
+pub fn cv_root(leaves: &[[u8; hash::DIGEST_LEN]]) -> Result<[u8; hash::DIGEST_LEN], Error> {
     if leaves.is_empty() {
         return Err(Error::InvalidParams("the Cv fold needs at least one leaf"));
     }
     let depth = seed_tree::leaf_depth(leaves.len());
     let slots = 1usize << depth;
     let empty = hash::commit_digest(hash::TAG_EMPTY, &[])?;
-    let mut level: Vec<[u8; 32]> = leaves.to_vec();
+    let mut level: Vec<[u8; hash::DIGEST_LEN]> = leaves.to_vec();
     while level.len() < slots {
         level.push(empty);
     }
@@ -769,7 +780,11 @@ mod tests {
 
     /// build a structurally framed but cryptographically unbacked proof:
     /// empty openings, zero Cv values, and zero-filled response bodies
-    fn unbacked_proof_bytes(engine: &Kkw18, h: [u8; 32], dims: crate::shape::Dims) -> Vec<u8> {
+    fn unbacked_proof_bytes(
+        engine: &Kkw18,
+        h: [u8; hash::DIGEST_LEN],
+        dims: crate::shape::Dims,
+    ) -> Vec<u8> {
         let params = engine.params();
         let (_, lp) = expand_challenge(h, params).expect("challenge expands");
         let last_party = usize::from(params.parties) - 1;
@@ -790,7 +805,7 @@ mod tests {
                 .to_le_bytes(),
         );
         for _ in 0..unchecked {
-            out.extend_from_slice(&[0u8; 32]);
+            out.extend_from_slice(&[0u8; hash::DIGEST_LEN]);
         }
         for opened in &lp {
             out.extend_from_slice(&0u16.to_le_bytes());
@@ -799,7 +814,7 @@ mod tests {
             }
             out.extend(std::iter::repeat_n(0u8, dims.masked_key_bytes()));
             out.extend(std::iter::repeat_n(0u8, dims.msgs_bytes()));
-            out.extend_from_slice(&[0xEEu8; 32]);
+            out.extend_from_slice(&[0xEEu8; hash::DIGEST_LEN]);
         }
         out
     }
@@ -909,5 +924,206 @@ mod tests {
             engine.state_positions(&truncated),
             Err(Error::MalformedProof(_))
         ));
+    }
+
+    /// reframe proof bytes with every digest-sized field at `width`
+    /// octets
+    ///
+    /// The walk mirrors the serialization order of the framing: the
+    /// verbatim header, the Fiat-Shamir digest, the openings with their
+    /// u16 counts, the Cv block, and one response block per checked
+    /// repetition. The source field always carries the build digest,
+    /// the target field carries `width` octets of it — zero-padded
+    /// above the source digest and truncated below it — and every
+    /// count and packed byte copies verbatim, so the reframed bytes
+    /// carry the proof at the other profile's field width.
+    fn reframe_digest_fields(
+        bytes: &[u8],
+        params: KkwParams,
+        dims: crate::shape::Dims,
+        width: usize,
+    ) -> Vec<u8> {
+        fn copy_digest(
+            out: &mut Vec<u8>,
+            src: &[u8],
+            at: &mut usize,
+            digest: usize,
+            keep: usize,
+            pad: usize,
+        ) {
+            out.extend_from_slice(&src[*at..*at + keep]);
+            if pad > 0 {
+                out.extend(std::iter::repeat_n(0u8, pad));
+            }
+            *at += digest;
+        }
+
+        fn copy_opening(
+            out: &mut Vec<u8>,
+            src: &[u8],
+            at: &mut usize,
+            digest: usize,
+            keep: usize,
+            pad: usize,
+        ) {
+            let count = usize::from(u16::from_le_bytes([src[*at], src[*at + 1]]));
+            out.extend_from_slice(&src[*at..*at + 2]);
+            *at += 2;
+            for _ in 0..count {
+                out.extend_from_slice(&src[*at..*at + 4]);
+                *at += 4;
+                copy_digest(out, src, at, digest, keep, pad);
+            }
+        }
+
+        // one version byte, the structure bytes, and the four shape
+        // counters of the framing header
+        const FRAME_HEADER: usize = 1 + 1 + 2 + 2 + 4 * 4;
+        assert!(
+            width == 32 || width == 64,
+            "the reframe targets a profile field width"
+        );
+        assert_eq!(
+            bytes.first(),
+            Some(&crate::proof::PROOF_VERSION),
+            "the walk starts at a proof"
+        );
+        let digest = hash::DIGEST_LEN;
+        let keep = width.min(digest);
+        let pad = width.saturating_sub(keep);
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = FRAME_HEADER;
+        out.extend_from_slice(&bytes[..FRAME_HEADER]);
+        // the Fiat-Shamir digest of the source proof
+        copy_digest(&mut out, bytes, &mut at, digest, keep, pad);
+        // the instance-tree opening
+        copy_opening(&mut out, bytes, &mut at, digest, keep, pad);
+        // the Cv values of the unchecked repetitions
+        let count = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+        out.extend_from_slice(&bytes[at..at + 2]);
+        at += 2;
+        for _ in 0..count {
+            copy_digest(&mut out, bytes, &mut at, digest, keep, pad);
+        }
+        // one response block per checked repetition: the auxiliary bits
+        // sit exactly in the frames whose opened party is not the last
+        // party, driven by the digest of the source proof
+        let (_, lp) = expand_challenge(
+            {
+                let mut framed = [0u8; hash::DIGEST_LEN];
+                framed.copy_from_slice(&bytes[FRAME_HEADER..FRAME_HEADER + digest]);
+                framed
+            },
+            params,
+        )
+        .expect("the source proof expands its challenge");
+        let last_party = usize::from(params.parties) - 1;
+        for opened in lp {
+            copy_opening(&mut out, bytes, &mut at, digest, keep, pad);
+            if usize::from(opened) != last_party {
+                let aux = dims.aux_bytes();
+                out.extend_from_slice(&bytes[at..at + aux]);
+                at += aux;
+            }
+            let masked_key = dims.masked_key_bytes();
+            out.extend_from_slice(&bytes[at..at + masked_key]);
+            at += masked_key;
+            let msgs = dims.msgs_bytes();
+            out.extend_from_slice(&bytes[at..at + msgs]);
+            at += msgs;
+            copy_digest(&mut out, bytes, &mut at, digest, keep, pad);
+        }
+        assert_eq!(
+            at,
+            bytes.len(),
+            "the walk consumes the source proof exactly"
+        );
+        out
+    }
+
+    /// a proof of the `pqc` profile rejects in the default build: the
+    /// reader consumes the first half of every doubled digest field and
+    /// desyncs at the next field, and the structured framing error
+    /// rejects the proof
+    #[cfg(not(feature = "pqc"))]
+    #[test]
+    fn test_pqc_shaped_proof_rejects_in_the_default_build() {
+        let engine = test_engine();
+        let statement = [false, false];
+        let proof = engine
+            .prove(&[false, false, false, false], &statement)
+            .expect("the default profile proves");
+        let pqc_shaped = reframe_digest_fields(&proof, engine.params(), engine.dims(), 64);
+        assert!(
+            pqc_shaped.len() > proof.len(),
+            "the reframed proof carries the widened fields"
+        );
+        let error = engine
+            .verify(&pqc_shaped, &statement)
+            .expect_err("a proof of the foreign profile rejects");
+        assert!(
+            matches!(
+                error,
+                Error::MalformedProof(_) | Error::ChallengeMismatch(_)
+            ),
+            "the foreign profile rejects with a structured error: {error:?}"
+        );
+    }
+
+    /// a proof of the default profile rejects in the `pqc` build: the
+    /// reader consumes one 64-octet Fiat-Shamir digest per field and
+    /// desyncs before the first opening, and the structured framing
+    /// error rejects the proof
+    #[cfg(feature = "pqc")]
+    #[test]
+    fn test_default_shaped_proof_rejects_in_the_pqc_build() {
+        let engine = test_engine();
+        let statement = [false, false];
+        let proof = engine
+            .prove(&[false, false, false, false], &statement)
+            .expect("the pqc profile proves");
+        let default_shaped = reframe_digest_fields(&proof, engine.params(), engine.dims(), 32);
+        assert!(
+            default_shaped.len() < proof.len(),
+            "the reframed proof carries the truncated fields"
+        );
+        let error = engine
+            .verify(&default_shaped, &statement)
+            .expect_err("a proof of the foreign profile rejects");
+        assert!(
+            matches!(
+                error,
+                Error::MalformedProof(_) | Error::ChallengeMismatch(_)
+            ),
+            "the foreign profile rejects with a structured error: {error:?}"
+        );
+    }
+
+    /// the `pqc` profile round trip: the engine proves and verifies its
+    /// own proof, and the framed Fiat-Shamir digest and the squeezed
+    /// engine digest carry 64 octets
+    #[cfg(feature = "pqc")]
+    #[test]
+    fn test_pqc_profile_round_trip_at_64_octets() {
+        assert_eq!(hash::DIGEST_LEN, 64);
+        let engine = test_engine();
+        let statement = [false, false];
+        let proof = engine
+            .prove(&[false, false, false, false], &statement)
+            .expect("the pqc profile proves");
+        engine
+            .verify(&proof, &statement)
+            .expect("the pqc profile verifies its own proof");
+        let h = crate::proof::Proof::parse(&proof, engine.params(), &engine.dims())
+            .expect("the proven proof parses")
+            .h;
+        assert_eq!(
+            h.len(),
+            64,
+            "the framed Fiat-Shamir digest carries 64 octets"
+        );
+        let digest = hash::fs_digest(hash::TAG_FS_H, &[b"pqc-profile"])
+            .expect("the multihash builder squeezes the engine digest");
+        assert_eq!(digest.len(), 64);
     }
 }

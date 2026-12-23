@@ -9,6 +9,12 @@
 //! the pins and shows up in review. The binding inputs, the witness, and
 //! the statement are fixed constants, and the statement is re-simulated
 //! locally so the pinned table cannot drift from the circuit.
+//!
+//! The pins describe the default build: the `pqc` profile doubles every
+//! engine digest, so the pinned byte length and the pinned 32-octet
+//! proof digest belong to the default build, and the pinned test skips
+//! under `pqc` while the integration round-trip tests cover the
+//! profile.
 
 use std::fmt::Write as _;
 
@@ -152,7 +158,14 @@ fn test_kat_statement_matches_the_circuit() {
 }
 
 /// KAT 1: the proof byte length and the proof digest match the pins
+///
+/// The pins are the default-profile framing: the `pqc` profile doubles
+/// every engine digest, so the test skips under `pqc`.
 #[test]
+#[cfg_attr(
+    feature = "pqc",
+    ignore = "the pins describe the default-profile framing, and the pqc profile doubles every engine digest"
+)]
 fn test_kat_proof_length_and_digest() {
     let proof = kat_proof();
     assert_eq!(proof.len(), KAT_PROOF_LEN, "the pinned length moved");

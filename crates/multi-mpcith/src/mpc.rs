@@ -165,7 +165,7 @@ impl Mpc {
 ///
 /// Returns [`Error::Multihash`] when the squeeze fails.
 pub fn derive_tape(
-    seed: &[u8; 32],
+    seed: &[u8; hash::DIGEST_LEN],
     instance: u16,
     party: u8,
     byte_len: usize,
@@ -474,7 +474,11 @@ mod tests {
 
     const TEST_INSTANCE: u16 = 7;
 
-    fn tapes_from(parties: usize, byte_len: usize, seed: [u8; 32]) -> Result<PartyTapes, Error> {
+    fn tapes_from(
+        parties: usize,
+        byte_len: usize,
+        seed: [u8; hash::DIGEST_LEN],
+    ) -> Result<PartyTapes, Error> {
         let mut tapes = PartyTapes::zeroed(parties, byte_len);
         for (party, slot) in tapes.tapes.iter_mut().enumerate() {
             let party_u8 = u8::try_from(party).expect("test party fits u8");

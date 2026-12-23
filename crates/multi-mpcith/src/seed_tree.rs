@@ -24,7 +24,7 @@ use crate::error::Error;
 use crate::hash;
 
 /// one opening entry: absolute node index and its seed
-pub type NodeSeed = (u32, [u8; 32]);
+pub type NodeSeed = (u32, [u8; hash::DIGEST_LEN]);
 
 /// a hidden leaf value as a leaf position
 ///
@@ -79,7 +79,11 @@ const fn node_start(pos: usize, level: u32, depth: u32) -> usize {
 /// # Errors
 ///
 /// Returns [`Error::Multihash`] when the underlying builder fails.
-pub fn child_seed(domain: u8, parent: &[u8; 32], child_index: u32) -> Result<[u8; 32], Error> {
+pub fn child_seed(
+    domain: u8,
+    parent: &[u8; hash::DIGEST_LEN],
+    child_index: u32,
+) -> Result<[u8; hash::DIGEST_LEN], Error> {
     hash::fs_digest(domain, &[parent.as_ref(), &child_index.to_le_bytes()])
 }
 
@@ -115,14 +119,18 @@ fn hides_hidden(start: usize, span: usize, leaves: usize, hidden: &[u32]) -> boo
 ///
 /// Returns [`Error::InvalidParams`] for a zero leaf count and
 /// [`Error::Multihash`] when the builder fails.
-pub fn expand_leaves(domain: u8, root: &[u8; 32], leaves: usize) -> Result<Vec<[u8; 32]>, Error> {
+pub fn expand_leaves(
+    domain: u8,
+    root: &[u8; hash::DIGEST_LEN],
+    leaves: usize,
+) -> Result<Vec<[u8; hash::DIGEST_LEN]>, Error> {
     if leaves == 0 {
         return Err(Error::InvalidParams("a seed tree needs at least one leaf"));
     }
     let depth = leaf_depth(leaves);
-    let mut frontier: Vec<(usize, [u8; 32])> = vec![(0, *root)];
+    let mut frontier: Vec<(usize, [u8; hash::DIGEST_LEN])> = vec![(0, *root)];
     for level in 0..depth {
-        let mut next: Vec<(usize, [u8; 32])> = Vec::new();
+        let mut next: Vec<(usize, [u8; hash::DIGEST_LEN])> = Vec::new();
         for &(pos, seed) in &frontier {
             for k in 0..2usize {
                 let child_pos = pos.saturating_mul(2).saturating_add(k);
@@ -155,7 +163,7 @@ pub fn expand_leaves(domain: u8, root: &[u8; 32], leaves: usize) -> Result<Vec<[
 /// fails.
 pub fn opening(
     domain: u8,
-    root: &[u8; 32],
+    root: &[u8; hash::DIGEST_LEN],
     leaves: usize,
     hidden: &[u32],
 ) -> Result<Vec<NodeSeed>, Error> {
@@ -183,7 +191,7 @@ struct OpenCtx<'a> {
 }
 
 impl OpenCtx<'_> {
-    fn emit(&mut self, index: u32, level: u32, seed: [u8; 32]) -> Result<(), Error> {
+    fn emit(&mut self, index: u32, level: u32, seed: [u8; hash::DIGEST_LEN]) -> Result<(), Error> {
         let pos = level_pos(index, level);
         let start = node_start(pos, level, self.depth);
         if start >= self.leaves {
@@ -232,7 +240,7 @@ pub fn reconstruct(
     leaves: usize,
     hidden: &[u32],
     openings: &[NodeSeed],
-) -> Result<Vec<Option<[u8; 32]>>, Error> {
+) -> Result<Vec<Option<[u8; hash::DIGEST_LEN]>>, Error> {
     if leaves == 0 {
         return Err(Error::InvalidParams("a seed tree needs at least one leaf"));
     }
@@ -260,7 +268,7 @@ struct RecCtx<'a> {
     hidden: &'a [u32],
     openings: &'a [NodeSeed],
     cursor: usize,
-    out: Vec<Option<[u8; 32]>>,
+    out: Vec<Option<[u8; hash::DIGEST_LEN]>>,
 }
 
 impl RecCtx<'_> {
@@ -296,7 +304,7 @@ impl RecCtx<'_> {
     }
 
     /// assign every real leaf beneath a revealed node its derived seed
-    fn assign(&mut self, seed: [u8; 32], pos: usize, level: u32) {
+    fn assign(&mut self, seed: [u8; hash::DIGEST_LEN], pos: usize, level: u32) {
         if level == self.depth {
             self.out[pos] = Some(seed);
             return;
@@ -325,7 +333,7 @@ mod tests {
 
     const TEST_DOMAIN: u8 = hash::TAG_TREE_PARTY;
 
-    fn test_root() -> [u8; 32] {
+    fn test_root() -> [u8; hash::DIGEST_LEN] {
         hash::fs_digest(hash::TAG_FS_ROOT, &[b"seed-tree-tests"]).expect("test root derives")
     }
 
@@ -449,7 +457,7 @@ mod tests {
         );
         // an extra node fails
         let mut extended = revealed.clone();
-        extended.push((u32::MAX, [7u8; 32]));
+        extended.push((u32::MAX, [7u8; hash::DIGEST_LEN]));
         assert!(reconstruct(TEST_DOMAIN, leaves, &hidden, &extended).is_err());
         // a forged index fails
         let mut forged = revealed.clone();

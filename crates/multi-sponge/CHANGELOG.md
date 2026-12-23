@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-22
+
+### Added
+
+- **The `pqc` build profile.** The empty `pqc` feature marks the
+  profile of the family, and one test under `pqc` pins the codec list
+  of `AnyTranscript::from_codec`: the 512-bit codecs accept in every
+  build, and no sub-512-bit codec joins the list, because a transcript
+  digest is 64 bytes. The feature adds no dependency, compiles no new
+  code, and every vector stays byte-identical.
+
 ## [0.6.0] - 2026-12-21
 
 ### Changed

@@ -65,8 +65,8 @@ impl Kkw18 {
         let runs = (0..params.instances)
             .map(|t| self.run_instance(t, &seeds[usize::from(t)], witness_bits, statement_bits))
             .collect::<Result<Vec<_>, Error>>()?;
-        let commit_hashes: Vec<[u8; 32]> = runs.iter().map(|run| run.ch).collect();
-        let cv_leaves: Vec<[u8; 32]> = runs.iter().map(|run| run.cv).collect();
+        let commit_hashes: Vec<[u8; hash::DIGEST_LEN]> = runs.iter().map(|run| run.ch).collect();
+        let cv_leaves: Vec<[u8; hash::DIGEST_LEN]> = runs.iter().map(|run| run.cv).collect();
         let root_cv = cv_root(&cv_leaves)?;
         let h = self.challenge_digest(&commit_hashes, &root_cv)?;
         let (lc, lp) = expand_challenge(h, params)?;
@@ -103,7 +103,7 @@ impl Kkw18 {
             usize::from(params.instances),
             &lc_hidden,
         )?;
-        let cv_info: Vec<[u8; 32]> = (0..params.instances)
+        let cv_info: Vec<[u8; hash::DIGEST_LEN]> = (0..params.instances)
             .filter(|t| !lc.contains(t))
             .map(|t| runs[usize::from(t)].cv)
             .collect();

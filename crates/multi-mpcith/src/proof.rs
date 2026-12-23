@@ -48,7 +48,7 @@ pub struct ZTuple {
     /// packed broadcast message of the opened party
     pub msgs: Vec<u8>,
     /// the opened party's commitment, which the verifier cannot re-derive
-    pub party_commit: [u8; 32],
+    pub party_commit: [u8; DIGEST_LEN],
 }
 
 /// a parsed or assembled proof
@@ -64,7 +64,7 @@ pub struct Proof {
     pub dims: Dims,
     /// Fiat-Shamir digest carried in the proof; the final binding check
     /// re-derives it
-    pub h: [u8; 32],
+    pub h: [u8; DIGEST_LEN],
     /// checked repetitions in draw order
     pub lc: Vec<u16>,
     /// opened party per checked repetition, aligned with `lc`
@@ -72,7 +72,7 @@ pub struct Proof {
     /// opening of the instance seed tree around the checked repetitions
     pub i_seed_info: Vec<NodeSeed>,
     /// Cv value per unchecked repetition, in ascending repetition order
-    pub cv_info: Vec<[u8; 32]>,
+    pub cv_info: Vec<[u8; DIGEST_LEN]>,
     /// response per checked repetition, aligned with `lc`
     pub z: Vec<ZTuple>,
 }
@@ -320,7 +320,7 @@ impl<'a> Reader<'a> {
     }
 
     /// read one 32-byte digest
-    fn digest(&mut self) -> Result<[u8; 32], Error> {
+    fn digest(&mut self) -> Result<[u8; DIGEST_LEN], Error> {
         let bytes = self.take(DIGEST_LEN)?;
         let mut digest = [0u8; DIGEST_LEN];
         digest.copy_from_slice(bytes);
@@ -347,7 +347,10 @@ impl<'a> Reader<'a> {
 ///
 /// Returns [`Error::ChallengeMismatch`] when the expansion exceeds its
 /// draw budget, which no well-formed challenge reaches.
-pub fn expand_challenge(h: [u8; 32], params: KkwParams) -> Result<(Vec<u16>, Vec<u16>), Error> {
+pub fn expand_challenge(
+    h: [u8; DIGEST_LEN],
+    params: KkwParams,
+) -> Result<(Vec<u16>, Vec<u16>), Error> {
     let mut expander = ChallengeExpander::new(h);
     let instances = usize::from(params.instances);
     let mut seen = vec![false; instances];
@@ -375,9 +378,10 @@ pub fn expand_challenge(h: [u8; 32], params: KkwParams) -> Result<(Vec<u16>, Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{HEADER_BYTES, Proof, ZTuple, expand_challenge};
+    use super::{HEADER_BYTES, OPENING_ENTRY_BYTES, Proof, ZTuple, expand_challenge};
     use crate::circuit::TestCircuit;
     use crate::error::Error;
+    use crate::hash::DIGEST_LEN;
     use crate::params::KkwParams;
     use crate::shape::{Dims, validate};
 
@@ -385,14 +389,19 @@ mod tests {
         validate(&TestCircuit::sample_mixed()).expect("circuit is valid")
     }
 
-    fn sample_proof(params: KkwParams, dims: &Dims, h: [u8; 32]) -> Proof {
+    fn sample_proof(params: KkwParams, dims: &Dims, h: [u8; DIGEST_LEN]) -> Proof {
         let (lc, lp) = expand_challenge(h, params).expect("challenge expands");
         let last_party = usize::from(params.parties) - 1;
-        let i_seed_info = vec![(0u32, [1u8; 32]), (2u32, [2u8; 32]), (6u32, [3u8; 32])];
-        let cv_info = vec![[9u8; 32]; usize::from(params.instances) - usize::from(params.checked)];
+        let i_seed_info = vec![
+            (0u32, [1u8; DIGEST_LEN]),
+            (2u32, [2u8; DIGEST_LEN]),
+            (6u32, [3u8; DIGEST_LEN]),
+        ];
+        let cv_info =
+            vec![[9u8; DIGEST_LEN]; usize::from(params.instances) - usize::from(params.checked)];
         let z = (0..usize::from(params.checked))
             .map(|k| ZTuple {
-                seed_info: vec![(0u32, [4u8; 32]), (5u32, [5u8; 32])],
+                seed_info: vec![(0u32, [4u8; DIGEST_LEN]), (5u32, [5u8; DIGEST_LEN])],
                 aux: if usize::from(lp[k]) == last_party {
                     None
                 } else {
@@ -400,7 +409,7 @@ mod tests {
                 },
                 masked_key: vec![0x22u8; dims.masked_key_bytes()],
                 msgs: vec![0x33u8; dims.msgs_bytes()],
-                party_commit: [u8::try_from(k).expect("checked index fits u8"); 32],
+                party_commit: [u8::try_from(k).expect("checked index fits u8"); DIGEST_LEN],
             })
             .collect();
         Proof {
@@ -519,7 +528,7 @@ mod tests {
             Err(Error::ProofTooLarge { .. })
         ));
         // cv count does not cover the unchecked repetitions
-        let cv_count_at = HEADER_BYTES + 32 + 2 + 3 * 36;
+        let cv_count_at = HEADER_BYTES + crate::hash::DIGEST_LEN + 2 + 3 * OPENING_ENTRY_BYTES;
         let mut bad_cv = bytes;
         bad_cv[cv_count_at] = bad_cv[cv_count_at].wrapping_add(1);
         assert!(matches!(

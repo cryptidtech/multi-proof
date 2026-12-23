@@ -788,9 +788,9 @@ dependencies = [
 
 [[package]]
 name = "multi-codec"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ba061fd58c28c61bd8d26dbf4d2e55cd866167833d3d3d55e6d32206c5b5e68"
+checksum = "7b140116a9a90c0527575ea54580b726c0cb0a8642a9f36ae9ef9b4fdf952e7d"
 dependencies = [
  "anyhow",
  "convert_case",
@@ -805,9 +805,9 @@ dependencies = [
 
 [[package]]
 name = "multi-hash"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a75da640088afeb093114429e7c7b3f97f7c288efc997e517135ab7ffb3ef08"
+checksum = "07630bd810be1f6485754e5dae24aeb6d3cfe7902bcecb5902a7a921ad2b4bac"
 dependencies = [
  "anyhow",
  "blake3",
@@ -826,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "multi-key"
-version = "4.0.1"
+version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a879c540e00c01640be2ba75e520de368149e31c224d2370ead562735b1264cd"
+checksum = "f44605c3219078420ee131f84f992293e6ab080970772c8556ead2e6f8195ecb"
 dependencies = [
  "hex",
  "multi-base",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "multi-mpcith"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "criterion",
  "ml-kem",
@@ -887,9 +887,9 @@ dependencies = [
 
 [[package]]
 name = "multi-sig"
-version = "4.0.1"
+version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1d2bccea0ca26fa1475765b68ca5ee49d578072a38d6fd1bfd9f5aa4f1bef82"
+checksum = "e3053566bbde1bc02ce139bb824823468283de415a236870022520cdd15907aa"
 dependencies = [
  "multi-base",
  "multi-codec",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "multi-sponge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake2",
  "digest",

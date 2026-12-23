@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- **The `pqc` build profile.** The `pqc` feature forwards the digest
+  profile to `multi-hash/pqc`, and every engine digest squeezes BLAKE3
+  over 64 octets: the Fiat-Shamir digest, the Cv values and the fold
+  root, the commitments, the seed-tree nodes, and the challenge
+  expansion key. Every multi-hash squeeze emits exactly one 64-octet
+  digest, and the squeezes of several digests walk a chain of them.
+  The proofs of the two profiles do not interoperate: the framing is
+  not self-describing, so a verifier of one profile desyncs at the
+  first digest-sized field of a proof of the other and rejects with
+  the structured framing errors, never a panic, and the round-trip
+  tests pin both rejections. The default build keeps 32-octet digests,
+  and every vector stays byte-identical.
+
+### Changed
+
+- **The dependencies of the profile.** `multi-hash` rises to 5.1 for
+  the `pqc` rule of the digest builder, and the dev dependency
+  `multi-key` rises to 5.0. No crate joins the engine graph, and no
+  feature of the crate changes the wire forms.
+
 ## [0.5.1] - 2026-12-21
 
 ### Fixed

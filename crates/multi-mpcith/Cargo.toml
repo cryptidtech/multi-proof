@@ -1,6 +1,6 @@
 [package]
 name = "multi-mpcith"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -18,8 +18,9 @@ categories = ["cryptography"]
 multi-codec = { version = "4.1", default-features = false }
 # The FS digests are blake3 multihash digests. The named algorithm
 # feature is the only named feature, so this build carries the codec
-# and the builder and no other digest.
-multi-hash = { version = "5.0", default-features = false, features = ["blake3"] }
+# and the builder and no other digest. The `pqc` rise to 5.1 carries
+# the `pqc` profile rule of the digest builder.
+multi-hash = { version = "5.1", default-features = false, features = ["blake3"] }
 thiserror = { version = "2.0" }
 zeroize = "1"
 
@@ -28,7 +29,7 @@ zeroize = "1"
 ml-kem = "0.3"
 # the `Multikey` data type and the view traits: the fixtures supply their
 # own implementations through `ViewBuilder::with_local_codec`
-multi-key = { version = "4.0", default-features = false }
+multi-key = { version = "5.0", default-features = false }
 # byte-level SHA-3 fixed-output oracle shared with the reference
 sha3 = "0.12"
 # byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here
@@ -47,6 +48,10 @@ std = ["multi-codec/std", "multi-hash/std"]
 serde = ["multi-codec/serde", "multi-hash/serde"]
 multiformats = ["multi-codec/multiformats", "multi-hash/multiformats"]
 vbare = ["std", "multi-codec/vbare", "multi-hash/vbare"]
+# The digest profile of the engine: under `pqc` every engine digest
+# squeezes BLAKE3 over 64 octets through the `pqc` rule of multi-hash.
+# The feature forwards only the digest profile, so no wire form joins.
+pqc = ["multi-hash/pqc"]
 slow-tests = []
 deprecated = []
 legacy_chacha20_fallback = []

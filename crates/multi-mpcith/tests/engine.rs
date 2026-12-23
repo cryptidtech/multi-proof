@@ -29,8 +29,15 @@ const ALT_STATEMENT_DIGEST: [u8; 32] = [0x3Du8; 32];
 /// proof size cap in bytes, matching the family container cap
 const PROOF_CAP: usize = 16 * 1024 * 1024;
 
+/// byte length of one engine digest, matching the build profile
+///
+/// The engine keeps its digest length private, so the integration tests
+/// mirror it: 32 octets in the default build and 64 octets under the
+/// `pqc` profile.
+const DIGEST: usize = if cfg!(feature = "pqc") { 64 } else { 32 };
+
 /// byte length of one seed-opening entry: node index plus seed
-const OPENING_ENTRY: usize = 4 + 32;
+const OPENING_ENTRY: usize = 4 + DIGEST;
 
 /// a five-input mixed-gate circuit: XOR, constant, XOR with a constant,
 /// two AND gates, and NOT, with three output wires
@@ -263,24 +270,26 @@ fn test_tampered_proof_bytes_reject() {
     let statement = statement_of(&witness);
     let proof = engine.prove(&witness, &statement).expect("prove succeeds");
     let len = proof.len();
-    // framing offsets: a 22-byte header, the 32-byte digest, the instance
+    // framing offsets: a 22-byte header, the digest (32 octets in the
+    // default build and 64 under the `pqc` profile), the instance
     // opening, the Cv block, then the response blocks
     let params = KkwParams::picnic3_l1();
     let unchecked = usize::from(params.instances) - usize::from(params.checked);
-    let opening_leaves = usize::from(u16::from_le_bytes([proof[54], proof[55]]));
+    let h_end = 22 + DIGEST;
+    let opening_leaves = usize::from(u16::from_le_bytes([proof[h_end], proof[h_end + 1]]));
     assert!(
         opening_leaves > 0,
         "the instance tree opens around the checked list"
     );
-    let cv_start = 56 + opening_leaves * OPENING_ENTRY;
-    let blocks_start = cv_start + 2 + unchecked * 32;
+    let cv_start = h_end + 2 + opening_leaves * OPENING_ENTRY;
+    let blocks_start = cv_start + 2 + unchecked * DIGEST;
     assert_eq!(
         usize::from(u16::from_le_bytes([proof[cv_start], proof[cv_start + 1]])),
         unchecked,
         "the Cv block covers the unchecked repetitions"
     );
     assert!(
-        len > blocks_start + 36,
+        len > blocks_start + OPENING_ENTRY,
         "response data follows the Cv block"
     );
 
@@ -303,7 +312,7 @@ fn test_tampered_proof_bytes_reject() {
 
     // a digest flip selects a foreign challenge; the rejection kind
     // depends on the drawn selection, so only failure is pinned
-    for at in [22usize, 53] {
+    for at in [22usize, 22 + DIGEST - 1] {
         let mut tampered = proof.clone();
         tampered[at] ^= 0x01;
         assert!(
@@ -315,7 +324,7 @@ fn test_tampered_proof_bytes_reject() {
     // a flipped opening seed replays the unchecked repetitions into
     // foreign commitments, and the digest re-check fails
     let mut tampered = proof.clone();
-    tampered[60] ^= 0x01;
+    tampered[h_end + 2 + 4] ^= 0x01;
     let err = engine
         .verify(&tampered, &statement)
         .expect_err("an opening seed flip rejects");
@@ -324,7 +333,7 @@ fn test_tampered_proof_bytes_reject() {
     // a flipped Cv leaf moves the fold root, and the digest re-check
     // fails
     let mut tampered = proof.clone();
-    tampered[cv_start + 2 + 32 + 1] ^= 0x01;
+    tampered[cv_start + 2 + DIGEST + 1] ^= 0x01;
     let err = engine
         .verify(&tampered, &statement)
         .expect_err("a Cv byte flip rejects");
@@ -332,23 +341,43 @@ fn test_tampered_proof_bytes_reject() {
 
     // response data sits at the proof tail: the masked key and the
     // opened party's broadcast message arrive substituted into the
-    // checked replay, so either flip changes the simulated output
+    // checked replay, and both are taken as received into the Cv
+    // commitment. A flip either propagates through the replay and
+    // mismatches the statement, or cancels in the drawn instance and
+    // moves only the Cv commitment, which trips the Fiat-Shamir
+    // re-check. The cancel case is drawn only under the pqc profile,
+    // where the doubled digest shifts the fold; the opened party's
+    // commitment ends the proof, so the message block ends one digest
+    // before the proof end
+    let msgs_end = len - DIGEST;
     let mut tampered = proof.clone();
-    tampered[len - 34] ^= 0x01;
+    tampered[msgs_end - 2] ^= 0x01;
     let err = engine
         .verify(&tampered, &statement)
         .expect_err("a masked-key flip rejects");
+    #[cfg(not(feature = "pqc"))]
     assert!(matches!(err, Error::OutputMismatch(_)), "{err:?}");
+    #[cfg(feature = "pqc")]
+    assert!(
+        matches!(err, Error::OutputMismatch(_) | Error::ChallengeMismatch(_)),
+        "{err:?}"
+    );
     let mut tampered = proof.clone();
-    tampered[len - 33] ^= 0x01;
+    tampered[msgs_end - 1] ^= 0x01;
     let err = engine
         .verify(&tampered, &statement)
         .expect_err("a message flip rejects");
+    #[cfg(not(feature = "pqc"))]
     assert!(matches!(err, Error::OutputMismatch(_)), "{err:?}");
+    #[cfg(feature = "pqc")]
+    assert!(
+        matches!(err, Error::OutputMismatch(_) | Error::ChallengeMismatch(_)),
+        "{err:?}"
+    );
 
     // the opened party's commitment feeds the rebuilt commitment hash
     let mut tampered = proof.clone();
-    tampered[len - 32] ^= 0x01;
+    tampered[len - DIGEST] ^= 0x01;
     let err = engine
         .verify(&tampered, &statement)
         .expect_err("a commitment flip rejects");
@@ -358,7 +387,7 @@ fn test_tampered_proof_bytes_reject() {
     // auxiliary byte, or on a tail opening seed byte when the opened
     // party is the last party, and either flip must reject
     let mut tampered = proof.clone();
-    tampered[len - 35] ^= 0x01;
+    tampered[len - DIGEST - 3] ^= 0x01;
     assert!(
         engine.verify(&tampered, &statement).is_err(),
         "a tail response flip rejects"

@@ -19,6 +19,15 @@
 //!
 //! Tag budget: commitment purposes occupy `0x00..=0x05` and Fiat-Shamir
 //! purposes occupy `0x10..=0x16`. Both ranges leave room for extension.
+//!
+//! Every multi-hash squeeze of the module carries the engine digest of
+//! [`DIGEST_LEN`] octets: 32 in the default build, which every release
+//! vector pins byte for byte, and 64 in the `pqc` build, where a
+//! `Blake3` squeeze is one 64-octet digest and the squeezes of several
+//! digests walk a chain of them. The two profiles share the framing and
+//! diverge in the digest fields, so a proof of one profile desyncs a
+//! verifier of the other and rejects with the structured framing
+//! errors.
 
 use crate::error::Error;
 use multi_codec::Codec;
@@ -58,7 +67,20 @@ pub const TAG_FS_EXPAND: u8 = 0x15;
 pub const TAG_FS_REKEY: u8 = 0x16;
 
 /// digest size of every engine hash output, in bytes
+///
+/// The default build keeps 32 octets, and every release vector pins
+/// those bytes. The `pqc` build keeps the digest behind the same name
+/// and doubles it, so every call site carries one digest length.
+#[cfg(not(feature = "pqc"))]
 pub const DIGEST_LEN: usize = 32;
+
+/// digest size of every engine hash output in the `pqc` build, in bytes
+///
+/// The `pqc` build squeezes BLAKE3 over 64 octets, the 512-bit digest
+/// the family profile fixes, and the squeezes of several digests walk
+/// the re-hash chain of [`fs_squeeze`].
+#[cfg(feature = "pqc")]
+pub const DIGEST_LEN: usize = 64;
 
 /// bytes per challenge expansion block
 pub const EXPAND_BLOCK: usize = 4096;
@@ -71,6 +93,16 @@ pub const EXPAND_BLOCK: usize = 4096;
 const EXPAND_BLOCK_BUDGET: usize = 1024;
 
 /// blake3 with a string domain, purpose tag, and explicit output length
+///
+/// In the `pqc` build the caller passes exactly [`DIGEST_LEN`]: the
+/// `pqc` rule of multi-hash allows a `Blake3` squeeze only at 48 and 64
+/// octets, and the squeezes of several digests go through
+/// [`squeeze_stream`].
+///
+/// # Errors
+///
+/// Returns [`Error::Multihash`] when the multihash builder rejects the
+/// codec or digest length.
 fn blake3(domain: &[u8], tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>, Error> {
     let mut builder = multi_hash::Builder::new(Codec::Blake3)?;
     builder.update(domain);
@@ -82,12 +114,12 @@ fn blake3(domain: &[u8], tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>
     Ok(builder.try_build()?.as_ref().to_vec())
 }
 
-/// fixed 32-byte digest read from a blake3 output
-fn to_digest(out: &[u8]) -> Result<[u8; 32], Error> {
-    <[u8; 32]>::try_from(out).map_err(|_| {
+/// fixed engine digest read from a blake3 output
+fn to_digest(out: &[u8]) -> Result<[u8; DIGEST_LEN], Error> {
+    <[u8; DIGEST_LEN]>::try_from(out).map_err(|_| {
         Error::from(multi_hash::Error::hash_compute_failed(
             Codec::Blake3,
-            "commit digest is not exactly 32 bytes",
+            format!("commit digest is not exactly {DIGEST_LEN} bytes"),
         ))
     })
 }
@@ -98,7 +130,7 @@ fn to_digest(out: &[u8]) -> Result<[u8; 32], Error> {
 ///
 /// Returns [`Error::Multihash`] when the multihash builder rejects the
 /// codec or digest length.
-pub fn commit_digest(tag: u8, parts: &[&[u8]]) -> Result<[u8; 32], Error> {
+pub fn commit_digest(tag: u8, parts: &[&[u8]]) -> Result<[u8; DIGEST_LEN], Error> {
     to_digest(&blake3(COMMIT_DOMAIN, tag, parts, DIGEST_LEN)?)
 }
 
@@ -108,7 +140,7 @@ pub fn commit_digest(tag: u8, parts: &[&[u8]]) -> Result<[u8; 32], Error> {
 ///
 /// Returns [`Error::Multihash`] when the multihash builder rejects the
 /// codec or digest length.
-pub fn fs_digest(tag: u8, parts: &[&[u8]]) -> Result<[u8; 32], Error> {
+pub fn fs_digest(tag: u8, parts: &[&[u8]]) -> Result<[u8; DIGEST_LEN], Error> {
     to_digest(&blake3(FS_DOMAIN, tag, parts, DIGEST_LEN)?)
 }
 
@@ -122,7 +154,72 @@ pub fn fs_squeeze(tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>, Error
     if len == 0 {
         return Ok(Vec::new());
     }
-    blake3(FS_DOMAIN, tag, parts, len)
+    squeeze_stream(FS_DOMAIN, tag, parts, len)
+}
+
+/// the stream squeeze of one purpose tag over one domain
+///
+/// The default build squeezes `len` bytes from one multi-hash call. The
+/// `pqc` build squeezes exactly [`DIGEST_LEN`] octets per multi-hash
+/// call, because its `Blake3` squeeze accepts only 48 and 64 octets:
+/// the first block hashes the parts alone and walks the same tag over
+/// the parts and the previous block for every block after the first,
+/// and the chain truncates at `len`.
+///
+/// # Errors
+///
+/// Returns [`Error::Multihash`] when the multihash builder rejects the
+/// codec, digest length, or output length.
+#[cfg(not(feature = "pqc"))]
+fn squeeze_stream(domain: &[u8], tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>, Error> {
+    blake3(domain, tag, parts, len)
+}
+
+/// the stream squeeze over one 64-octet digest per multi-hash call
+///
+/// The cap matches the output cap of multi-hash, which the non-`pqc`
+/// path reaches through the builder itself, so the profiles reject one
+/// squeeze length the same way.
+///
+/// # Errors
+///
+/// Returns [`Error::Multihash`] when the multihash builder rejects the
+/// codec, digest length, or output length.
+#[cfg(feature = "pqc")]
+fn squeeze_stream(domain: &[u8], tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>, Error> {
+    if len > multi_hash::MAX_HASH_LENGTH {
+        return Err(Error::from(multi_hash::Error::output_len_invalid(
+            Codec::Blake3,
+            len,
+            multi_hash::MAX_HASH_LENGTH,
+        )));
+    }
+    let mut out = Vec::with_capacity(len);
+    let mut block = blake3(domain, tag, parts, DIGEST_LEN)?;
+    let mut remaining = len;
+    loop {
+        let take = remaining.min(DIGEST_LEN);
+        out.extend_from_slice(&block[..take]);
+        remaining -= take;
+        if remaining == 0 {
+            return Ok(out);
+        }
+        // one chain step over the same domain and tag: the parts and
+        // the previous block, concatenated because multi-hash streams
+        // its parts without separators
+        let mut chain = Vec::with_capacity(
+            parts
+                .iter()
+                .map(|part| part.len())
+                .sum::<usize>()
+                .saturating_add(DIGEST_LEN),
+        );
+        for part in parts {
+            chain.extend_from_slice(part);
+        }
+        chain.extend_from_slice(&block);
+        block = blake3(domain, tag, &[&chain], DIGEST_LEN)?;
+    }
 }
 
 /// deterministic draw sequence behind the instance and party challenges
@@ -134,7 +231,7 @@ pub fn fs_squeeze(tag: u8, parts: &[&[u8]], len: usize) -> Result<Vec<u8>, Error
 /// opened-party list one-byte values, so the stream is consumed in one
 /// shared order by both proof sides.
 pub struct ChallengeExpander {
-    key: [u8; 32],
+    key: [u8; DIGEST_LEN],
     first: bool,
     buf: Vec<u8>,
     pos: usize,
@@ -144,7 +241,7 @@ pub struct ChallengeExpander {
 impl ChallengeExpander {
     /// an expander seeded by the Fiat-Shamir challenge digest
     #[must_use]
-    pub(crate) const fn new(h: [u8; 32]) -> Self {
+    pub(crate) const fn new(h: [u8; DIGEST_LEN]) -> Self {
         Self {
             key: h,
             first: true,
@@ -258,5 +355,48 @@ mod tests {
             assert_eq!(b, replay.byte().expect("replay byte"), "position {i}");
         }
         assert_ne!(&drawn[..16], &drawn[EXPAND_BLOCK..EXPAND_BLOCK + 16]);
+    }
+
+    /// the default profile pins the 32-octet engine digest
+    #[cfg(not(feature = "pqc"))]
+    #[test]
+    fn test_default_digest_is_32_octets() {
+        let digest = fs_digest(0x14, &[b"chain"]).expect("digest derives");
+        assert_eq!(digest.len(), 32);
+        let squeezed = fs_squeeze(0x13, &[b"x"], 100).expect("squeeze derives");
+        assert_eq!(squeezed.len(), 100);
+    }
+
+    /// the `pqc` profile: the engine digest carries 64 octets, and a
+    /// squeeze of several digests walks the chain of one digest per
+    /// block
+    #[cfg(feature = "pqc")]
+    #[test]
+    fn test_pqc_digest_is_64_octets_and_the_squeeze_chains() {
+        assert_eq!(super::DIGEST_LEN, 64);
+        let digest = fs_digest(0x14, &[b"chain"]).expect("digest derives");
+        assert_eq!(digest.len(), 64, "the engine digest carries 64 octets");
+        // two blocks and a tail: block 0 hashes the parts, and every
+        // block after hashes the parts and the previous block
+        let len = 2 * EXPAND_BLOCK + 7;
+        let long = fs_squeeze(0x13, &[b"x"], len).expect("squeeze derives");
+        assert_eq!(long.len(), len);
+        let first = fs_squeeze(0x13, &[b"x"], super::DIGEST_LEN).expect("first block");
+        assert_eq!(
+            &long[0..super::DIGEST_LEN],
+            &first[..],
+            "block 0 opens the chain"
+        );
+        let chained: Vec<&[u8]> = vec![b"x", &first];
+        let second =
+            super::blake3(super::FS_DOMAIN, 0x13, &chained, super::DIGEST_LEN).expect("block 1");
+        assert_eq!(&long[super::DIGEST_LEN..2 * super::DIGEST_LEN], &second[..]);
+        let next: Vec<&[u8]> = vec![b"x", &second];
+        let third =
+            super::blake3(super::FS_DOMAIN, 0x13, &next, super::DIGEST_LEN).expect("block 2");
+        assert_eq!(
+            &long[2 * super::DIGEST_LEN..2 * super::DIGEST_LEN + 7],
+            &third[..7]
+        );
     }
 }

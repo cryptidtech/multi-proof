@@ -30,8 +30,8 @@ use multi_util::serde::vbare::WireError;
 struct Id(u8);
 
 impl VbareValue for Id {
-    fn seal(&self) -> Vec<u8> {
-        vec![0x01, 0x00, self.0]
+    fn seal(&self) -> Result<Vec<u8>, WireError> {
+        Ok(vec![0x01, 0x00, self.0])
     }
 
     fn open(bytes: &[u8]) -> Result<Self, WireError> {

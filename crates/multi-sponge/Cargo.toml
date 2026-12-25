@@ -1,6 +1,6 @@
 [package]
 name = "multi-sponge"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -32,7 +32,7 @@ digest = { version = "0.11", default-features = false }
 # feature, and the one-form rule of multi-codec rejects a build whose
 # graph carries that feature with both wire forms. This crate uses no
 # form API of multi-codec.
-multi-codec = { version = "4.0", default-features = false, features = ["std"] }
+multi-codec = { version = "5", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.12", optional = true, default-features = false }
 blake2 = { version = "0.11", optional = true, default-features = false }

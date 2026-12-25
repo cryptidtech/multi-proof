@@ -57,18 +57,19 @@ impl<P: MultiformatsValue, F: MultiformatsValue, E: Engine> ser::Serialize for M
                 .public_values()
                 .iter()
                 .map(|value| match value {
-                    PublicValue::Bytes(bytes) => {
-                        super::ReadableValue::Bytes(encode(Base::Base58Btc, bytes))
-                    }
+                    PublicValue::Bytes(bytes) => super::ReadableValue::Bytes(
+                        encode(Base::Base58Btc, bytes).expect("base58btc encoding is valid"),
+                    ),
                     PublicValue::Reference(name) => {
                         super::ReadableValue::Reference(name.as_str().to_string())
                     }
                 })
                 .collect();
-            let verifier = encode(Base::Base58Btc, self.verifier_transcript().encode());
-            let prover = self
-                .prover_transcript()
-                .map(|prover| encode(Base::Base58Btc, prover.encode()));
+            let verifier = encode(Base::Base58Btc, self.verifier_transcript().encode())
+                .expect("base58btc encoding is valid");
+            let prover = self.prover_transcript().map(|prover| {
+                encode(Base::Base58Btc, prover.encode()).expect("base58btc encoding is valid")
+            });
             let mut ss = serializer.serialize_struct("Multiproof", 5)?;
             ss.serialize_field("purpose", self.purpose())?;
             ss.serialize_field("family", self.family())?;
@@ -113,18 +114,19 @@ impl<P: VbareValue + ser::Serialize, F: VbareValue + ser::Serialize, E: Engine> 
                 .public_values()
                 .iter()
                 .map(|value| match value {
-                    PublicValue::Bytes(bytes) => {
-                        super::ReadableValue::Bytes(encode(Base::Base58Btc, bytes))
-                    }
+                    PublicValue::Bytes(bytes) => super::ReadableValue::Bytes(
+                        encode(Base::Base58Btc, bytes).expect("base58btc encoding is valid"),
+                    ),
                     PublicValue::Reference(name) => {
                         super::ReadableValue::Reference(name.as_str().to_string())
                     }
                 })
                 .collect();
-            let verifier = encode(Base::Base58Btc, self.verifier_transcript().seal());
-            let prover = self
-                .prover_transcript()
-                .map(|prover| encode(Base::Base58Btc, prover.seal()));
+            let verifier = encode(Base::Base58Btc, self.verifier_transcript().seal())
+                .expect("base58btc encoding is valid");
+            let prover = self.prover_transcript().map(|prover| {
+                encode(Base::Base58Btc, prover.seal()).expect("base58btc encoding is valid")
+            });
             let mut ss = serializer.serialize_struct("Multiproof", 5)?;
             ss.serialize_field("purpose", self.purpose())?;
             ss.serialize_field("family", self.family())?;

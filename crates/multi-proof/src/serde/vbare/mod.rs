@@ -58,10 +58,10 @@
 //! struct Id(u8);
 //!
 //! impl VbareValue for Id {
-//!     fn seal(&self) -> Vec<u8> {
+//!     fn seal(&self) -> Result<Vec<u8>, WireError> {
 //!         // the schema version `1` of the example as a little-endian
 //!         // `u16` of two bytes, and one value octet
-//!         vec![0x01, 0x00, self.0]
+//!         Ok(vec![0x01, 0x00, self.0])
 //!     }
 //!
 //!     fn open(bytes: &[u8]) -> Result<Self, WireError> {

@@ -1,6 +1,6 @@
 [package]
 name = "multi-transcript"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -65,9 +65,9 @@ wasm = []
 # gains no new compilation unit.
 unsigned-varint = { version = "0.8", optional = true }
 anyhow = { version = "1", optional = true }
-multi-base = { version = "1.1", default-features = false, optional = true }
-multi-trait = { version = "1.1", optional = true }
-multi-util = { version = "3.0", default-features = false, optional = true }
+multi-base = { version = "2.0", default-features = false, optional = true }
+multi-trait = { version = "2.0", optional = true }
+multi-util = { version = "4.0", default-features = false, optional = true }
 # The sealed framing of a VBARE message: the version header, and the
 # shortest-form and trailing rules.
 vbare = { version = "0.2", optional = true }

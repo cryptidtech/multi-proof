@@ -17,7 +17,7 @@
 
 use crate::builder::Builder;
 use crate::engine::Engine;
-use crate::multiproof::Multiproof;
+use crate::multiproof::{MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, Multiproof};
 use crate::public_value::{PublicValue, Reference};
 use core::{fmt, marker::PhantomData};
 use multi_transcript::{Transcript, TranscriptRole};
@@ -28,14 +28,43 @@ use serde::{
     de::{Error, MapAccess, Visitor},
 };
 
-/// decode one multibase string of the readable form
+/// the encoded-size cap of one readable value entry before its decode
+///
+/// The base58btc digits of one octet of bytes number at most about
+/// 1.37, so the encoding of one value at the value cap
+/// [`MAX_PUBLIC_VALUE_LEN`] cannot exceed one and a half times the cap.
+/// An encoded string over this cap can never decode into a value inside
+/// the cap, and the rejection runs before the decode allocates.
+const MAX_ENCODED_VALUE: usize = MAX_PUBLIC_VALUE_LEN / 2 + MAX_PUBLIC_VALUE_LEN;
+
+/// the encoded-size cap of one readable transcript entry before its
+/// decode
+///
+/// The transcript wire of one entry, the verifier or the prover, is
+/// inside the wire of the container, so the encoding of a transcript at
+/// the container cap [`MAX_DECODED_SIZE`] cannot exceed one and a half
+/// times the cap. An encoded string over this cap can never decode into
+/// a transcript wire inside the cap.
+const MAX_ENCODED_TRANSCRIPT: usize = MAX_DECODED_SIZE / 2 + MAX_DECODED_SIZE;
+
+/// decode one multibase string of the readable form under an encoded
+/// size cap
 ///
 /// The leading base code must name base58btc, the base of the byte
 /// strings of the readable form, and the digits must decode under it.
-fn decode_multibase<E>(encoded: &str) -> Result<Vec<u8>, E>
+/// The cap rejects before the decode allocates, so an encoded string
+/// whose decode would exceed the container caps never allocates.
+fn decode_multibase<E>(encoded: &str, max_encoded: usize) -> Result<Vec<u8>, E>
 where
     E: Error,
 {
+    if encoded.len() > max_encoded {
+        return Err(Error::custom(format!(
+            "encoded length {} exceeds maximum {}",
+            encoded.len(),
+            max_encoded
+        )));
+    }
     match multi_base::decode(encoded, false) {
         Ok((multi_base::Base::Base58Btc, bytes)) => Ok(bytes),
         _ => Err(Error::custom("invalid multibase")),
@@ -51,11 +80,35 @@ where
     E: Error,
 {
     match entry {
-        super::ReadableValue::Bytes(encoded) => decode_multibase(&encoded).map(PublicValue::Bytes),
+        super::ReadableValue::Bytes(encoded) => {
+            decode_multibase(&encoded, MAX_ENCODED_VALUE).map(PublicValue::Bytes)
+        }
         super::ReadableValue::Reference(name) => Reference::new(name)
             .map(PublicValue::Reference)
             .map_err(|e| Error::custom(e.to_string())),
     }
+}
+
+/// map the readable entries of the table under the entry cap
+///
+/// The readable field carries the hash-sigil entry first, so a table
+/// with the cap of [`MAX_PUBLIC_VALUES`] values is the cap entries plus
+/// the sigil entry. The cap rejects before any entry decodes, so a
+/// table beyond the cap allocates no decoded bytes.
+fn map_readable_entries<E>(entries: Vec<super::ReadableValue>) -> Result<Vec<PublicValue>, E>
+where
+    E: Error,
+{
+    let count = entries.len().saturating_sub(1);
+    if count > MAX_PUBLIC_VALUES {
+        return Err(Error::custom(format!(
+            "public value count {count} exceeds maximum {MAX_PUBLIC_VALUES}"
+        )));
+    }
+    entries
+        .into_iter()
+        .map(map_public_value)
+        .collect::<Result<Vec<_>, E>>()
 }
 
 /// strip the leading hash sigil entry of the readable table and return
@@ -293,18 +346,14 @@ impl<'de, P: MultiformatsValue, F: MultiformatsValue, E: Engine> Deserialize<'de
                                 return Err(Error::duplicate_field("public_values"));
                             }
                             let entries: Vec<super::ReadableValue> = map.next_value()?;
-                            let values = entries
-                                .into_iter()
-                                .map(map_public_value)
-                                .collect::<Result<Vec<_>, V::Error>>()?;
-                            public_values = Some(values);
+                            public_values = Some(map_readable_entries(entries)?);
                         }
                         Field::Verifier => {
                             if verifier.is_some() {
                                 return Err(Error::duplicate_field("verifier"));
                             }
                             let encoded: String = map.next_value()?;
-                            verifier = Some(decode_multibase(&encoded)?);
+                            verifier = Some(decode_multibase(&encoded, MAX_ENCODED_TRANSCRIPT)?);
                         }
                         Field::Prover => {
                             if prover.is_some() {
@@ -313,7 +362,9 @@ impl<'de, P: MultiformatsValue, F: MultiformatsValue, E: Engine> Deserialize<'de
                             let encoded: Option<String> = map.next_value()?;
                             prover = Some(
                                 encoded
-                                    .map(|encoded| decode_multibase(&encoded))
+                                    .map(|encoded| {
+                                        decode_multibase(&encoded, MAX_ENCODED_TRANSCRIPT)
+                                    })
                                     .transpose()?,
                             );
                         }
@@ -457,18 +508,14 @@ impl<'de, P: VbareValue + DeserializeOwned, F: VbareValue + DeserializeOwned, E:
                                 return Err(Error::duplicate_field("public_values"));
                             }
                             let entries: Vec<super::ReadableValue> = map.next_value()?;
-                            let values = entries
-                                .into_iter()
-                                .map(map_public_value)
-                                .collect::<Result<Vec<_>, V::Error>>()?;
-                            public_values = Some(values);
+                            public_values = Some(map_readable_entries(entries)?);
                         }
                         Field::Verifier => {
                             if verifier.is_some() {
                                 return Err(Error::duplicate_field("verifier"));
                             }
                             let encoded: String = map.next_value()?;
-                            verifier = Some(decode_multibase(&encoded)?);
+                            verifier = Some(decode_multibase(&encoded, MAX_ENCODED_TRANSCRIPT)?);
                         }
                         Field::Prover => {
                             if prover.is_some() {
@@ -477,7 +524,9 @@ impl<'de, P: VbareValue + DeserializeOwned, F: VbareValue + DeserializeOwned, E:
                             let encoded: Option<String> = map.next_value()?;
                             prover = Some(
                                 encoded
-                                    .map(|encoded| decode_multibase(&encoded))
+                                    .map(|encoded| {
+                                        decode_multibase(&encoded, MAX_ENCODED_TRANSCRIPT)
+                                    })
                                     .transpose()?,
                             );
                         }

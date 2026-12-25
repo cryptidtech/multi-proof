@@ -366,11 +366,12 @@ impl<P: VbareValue, F: VbareValue, E: Engine> Multiproof<P, F, E> {
     ///
     /// Returns [`Error::InstructionNotInSchema`] when a transcript
     /// carries an instruction that the newest schema version of the
-    /// sealed form carries no union member of.
+    /// sealed form carries no union member of, and [`Error::Wire`]
+    /// when the sealed form of the purpose or the family rejects.
     pub fn seal(&self) -> Result<Vec<u8>, Error> {
         let wire_value = multiproof_v1::Multiproof {
-            purpose: self.purpose.seal().into(),
-            family: self.family.seal().into(),
+            purpose: self.purpose.seal().map_err(Error::Wire)?.into(),
+            family: self.family.seal().map_err(Error::Wire)?.into(),
             public_values: self.public_values.iter().map(wire_public_value).collect(),
             verifier: wire_transcript(&self.verifier)?,
             prover: match &self.prover {
@@ -616,6 +617,7 @@ mod tests {
         CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
     };
     use super::{Codec, is_multihash_codec};
+    #[cfg(feature = "multiformats")]
     use crate::builder::Builder;
     use crate::engine::Engine;
     #[cfg(feature = "multiformats")]
@@ -628,7 +630,8 @@ mod tests {
     use crate::serde::multiformats::decode_varu64;
     #[cfg(feature = "multiformats")]
     use multi_trait::EncodeInto;
-    #[cfg(feature = "multiformats")]
+    #[cfg(all(feature = "vbare", not(feature = "multiformats")))]
+    use multi_transcript::Transcript;
     use multi_transcript::TranscriptRole;
     use multi_transcript::{Instruction, InstructionSet, ValueIndex};
 
@@ -1178,6 +1181,13 @@ mod tests {
     /// convert into the instruction set of the engine through
     /// [`InstructionSet::from_instruction`], so a form outside the set
     /// rejects in the builder itself.
+    ///
+    /// The build-time container-size check of the sealed form carries
+    /// the VbareValue contract of the purpose and the family, so the
+    /// fixture of the sealed build assembles through
+    /// `Multiproof::from_parts`: the rebind tests pin the engine rules,
+    /// not the wire cap.
+    #[cfg(feature = "multiformats")]
     fn restricted_build<E: Engine>(
         verifier: &[Instruction],
         prover: &[Instruction],
@@ -1197,6 +1207,36 @@ mod tests {
             .verifier(convert(verifier))
             .prover(convert(prover))
             .try_build()
+    }
+
+    /// The sealed-build fixture of [`restricted_build`]: the same
+    /// container assembled through the parts constructor.
+    #[cfg(all(not(feature = "multiformats"), feature = "vbare"))]
+    fn restricted_build<E: Engine>(
+        verifier: &[Instruction],
+        prover: &[Instruction],
+    ) -> Result<crate::Multiproof<u8, u8, E>, Error> {
+        let verifier = Transcript::<E::Instructions>::from_table(
+            TranscriptRole::Verifier,
+            verifier.to_vec(),
+            E::MAX_PROOF_VALUES,
+        )?;
+        let prover = Transcript::<E::Instructions>::from_table(
+            TranscriptRole::Prover,
+            prover.to_vec(),
+            E::MAX_PROOF_VALUES,
+        )?;
+        Ok(crate::Multiproof::from_parts(
+            1u8,
+            0u8,
+            vec![
+                PublicValue::Bytes(b"m".to_vec()),
+                PublicValue::Bytes(b"s".to_vec()),
+                PublicValue::Bytes(b"k".to_vec()),
+            ],
+            verifier,
+            Some(prover),
+        ))
     }
 
     /// the prover fixture: one squeeze, one sign, and four public

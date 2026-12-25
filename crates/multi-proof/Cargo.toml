@@ -129,6 +129,16 @@ name = "schema_copies_tests"
 path = "tests/schema_copies_tests.rs"
 required-features = ["vbare"]
 
+[[test]]
+name = "audit_readable_probes"
+path = "tests/audit_readable_probes.rs"
+required-features = ["std", "serde", "multiformats", "mock-possession"]
+
+[[test]]
+name = "audit_sealed_probes"
+path = "tests/audit_sealed_probes.rs"
+required-features = ["std", "serde", "vbare"]
+
 [build-dependencies]
 # The BARE schema compiler of the crate's `schemas/vbare` directory. The
 # unconditional build dependency keeps the optional-build-dependency

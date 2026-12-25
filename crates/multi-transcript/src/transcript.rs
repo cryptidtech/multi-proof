@@ -79,20 +79,6 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// # Errors
     ///
-    /// Returns every rejection of [`Transcript::validate`] and
-    /// [`Error::InstructionNotInSet`].
-    /// Build a transcript with the maximum final depth of a prover run.
-    ///
-    /// The validation runs on the instructions of `S`: each one converts
-    /// to the full table through [`InstructionSet::to_instruction`], and
-    /// the role rules and the stack-shape check read the full table. The
-    /// prover validation accepts a final stack depth inside
-    /// `1..=max_proof_values`. The engine of the run selects the maximum
-    /// through its engine type; [`Transcript::new`]
-    /// uses the limit of one.
-    ///
-    /// # Errors
-    ///
     /// Returns every rejection of [`Transcript::validate`].
     pub fn with_proof_values(
         role: TranscriptRole,
@@ -133,20 +119,15 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::TooManyInstructions`], every rejection of
-    /// [`Transcript::validate`], and [`Error::InstructionNotInSet`] for
-    /// the first instruction outside the instruction set.
+    /// Returns every rejection of [`Transcript::validate`], which
+    /// carries [`Error::TooManyInstructions`] first, and
+    /// [`Error::InstructionNotInSet`] for the first instruction outside
+    /// the instruction set.
     pub fn from_table(
         role: TranscriptRole,
         instructions: Vec<Instruction>,
         max_proof_values: usize,
     ) -> Result<Self, Error> {
-        if instructions.len() > MAX_INSTRUCTIONS {
-            return Err(Error::TooManyInstructions {
-                count: instructions.len(),
-                max: MAX_INSTRUCTIONS,
-            });
-        }
         Self::validate(role, &instructions, max_proof_values)?;
         let owned = instructions
             .into_iter()
@@ -165,6 +146,9 @@ impl<S: InstructionSet> Transcript<S> {
     /// Apply the role rules and the static stack-shape check to one
     /// instruction list of the full table.
     ///
+    /// The instruction cap runs first: [`MAX_INSTRUCTIONS`] rejects an
+    /// instruction list above the cap before the role rules read it, so
+    /// an instruction count over the stack cap rejects by its name.
     /// The role rules: every instruction is inside the instruction set of
     /// the role, a prover carries at least one generation instruction, and
     /// a verifier carries at least one check instruction. The stack-shape
@@ -174,7 +158,9 @@ impl<S: InstructionSet> Transcript<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::RoleMismatch`, `ProverWithoutGeneration`,
+    /// Returns [`Error::TooManyInstructions`] when the instruction list
+    /// is above [`MAX_INSTRUCTIONS`], and one of
+    /// [`Error::RoleMismatch`, `ProverWithoutGeneration`,
     /// `VerifierWithoutCheck`, `StackUnderflow`, `StackDepthCap`, or
     /// `ProverEndDepth`] for the first violated rule.
     pub fn validate(
@@ -182,6 +168,12 @@ impl<S: InstructionSet> Transcript<S> {
         instructions: &[Instruction],
         max_proof_values: usize,
     ) -> Result<(), Error> {
+        if instructions.len() > MAX_INSTRUCTIONS {
+            return Err(Error::TooManyInstructions {
+                count: instructions.len(),
+                max: MAX_INSTRUCTIONS,
+            });
+        }
         let mut depth: usize = 0;
         for instruction in instructions {
             if !role.allows(*instruction) {
@@ -637,8 +629,10 @@ mod tests {
         let transcript =
             Transcript::<Instruction>::new(TranscriptRole::Prover, instructions).unwrap();
         assert_eq!(transcript.instructions().len(), 256);
-        // 257 instructions reject: the depth cap of 256 binds inside the
-        // shape check
+        // 257 instructions reject through the instruction cap: the cap
+        // of [`MAX_INSTRUCTIONS`] rejects an instruction list above the
+        // stack cap by its name, and the instruction cap implies the
+        // stack cap for the run-time stack of the Context
         let err = Transcript::<Instruction>::new(
             TranscriptRole::Prover,
             (0u32..257)
@@ -646,7 +640,7 @@ mod tests {
                 .collect(),
         )
         .unwrap_err();
-        assert!(matches!(err, Error::StackDepthCap { .. }));
+        assert!(matches!(err, Error::TooManyInstructions { .. }));
     }
 
     /// a transcript decoded alone leaves its trailing bytes in the rest

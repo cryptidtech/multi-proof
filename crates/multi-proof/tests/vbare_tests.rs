@@ -26,8 +26,8 @@ use multi_util::serde::vbare::WireError;
 struct Id(u8);
 
 impl VbareValue for Id {
-    fn seal(&self) -> Vec<u8> {
-        vec![0x01, 0x00, self.0]
+    fn seal(&self) -> Result<Vec<u8>, WireError> {
+        Ok(vec![0x01, 0x00, self.0])
     }
 
     fn open(bytes: &[u8]) -> Result<Self, WireError> {
@@ -206,7 +206,7 @@ fn test_the_envelope_decodes_the_seal() {
 #[test]
 fn test_the_wrapped_values_carry_their_sealed_forms() {
     // the purpose seals to the schema version and its value octet
-    assert_eq!(Id(1).seal(), PURPOSE_1);
+    assert_eq!(Id(1).seal().expect("the Id seals"), PURPOSE_1);
 
     // the open reads the same form back
     assert_eq!(Id::open(&PURPOSE_1).unwrap(), Id(1));

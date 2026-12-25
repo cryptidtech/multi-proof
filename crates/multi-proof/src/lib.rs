@@ -73,8 +73,11 @@
 //! ```
 //! use multi_proof::{Builder, Multiproof, PublicValue};
 //! use multi_transcript::{Instruction, ValueIndex};
+//! use multi_util::Varbytes;
 //!
-//! let multiproof = Builder::new(1u8, 0u8)
+//! let purpose = Varbytes::try_new(vec![1]).unwrap();
+//! let family = Varbytes::try_new(vec![0]).unwrap();
+//! let multiproof = Builder::new(purpose, family)
 //!     .public_values(vec![
 //!         PublicValue::Bytes(b"sign-message".to_vec()),
 //!         PublicValue::Bytes(b"handle".to_vec()),
@@ -96,7 +99,7 @@
 //! # #[cfg(feature = "multiformats")] {
 //! let bytes = multiproof.encode();
 //! assert_eq!(
-//!     Multiproof::<u8, u8>::try_decode_from(&bytes).unwrap().0,
+//!     Multiproof::<Varbytes, Varbytes>::try_decode_from(&bytes).unwrap().0,
 //!     multiproof
 //! );
 //! # }

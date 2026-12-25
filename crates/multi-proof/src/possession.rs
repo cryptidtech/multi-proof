@@ -27,6 +27,14 @@ use std::collections::BTreeMap;
 
 use multi_codec::Codec;
 
+// MP-05: the mock generator proves nothing, so a build that carries it
+// in a release binary accepts a mock proof as a proof of possession. A
+// release build rejects the feature.
+#[cfg(all(feature = "mock-possession", not(debug_assertions)))]
+compile_error!(
+    "the mock-possession feature is for development builds only; a release build must not carry it"
+);
+
 /// The maximum length of the `context` parameter of a provider call: 255
 /// octets, per the provider rules of the run semantics.
 pub const MAX_CONTEXT_LEN: usize = 255;
@@ -260,7 +268,7 @@ pub use self::mock::MockGenerator;
 ///
 /// A build without the feature carries nothing of the module, and a
 /// network that uses the generator gives no possession security: the
-/// generator serves the two ML-KEM public key codecs, its proof is
+/// generator serves the mock key codec of its sigil only, its proof is
 /// empty, and it always verifies. A consumer with a `fips` or `cnsa2`
 /// build rejects the generator also when the feature is on, and a
 /// production entry carries no proof of the generator.
@@ -278,8 +286,13 @@ mod mock {
         }
 
         fn key_codecs(&self) -> &[Codec] {
-            const ML_KEM_KEY_CODECS: [Codec; 2] = [Codec::Mlkem768Pub, Codec::Mlkem1024Pub];
-            &ML_KEM_KEY_CODECS
+            // MP-05: the mock generator binds to the mock key codec of
+            // its sigil only. A proof of the generator serves no real
+            // key, so a verifier that reads the key codecs of the
+            // generator never treats a mock proof as a proof of a real
+            // ML-KEM key.
+            const MOCK_KEY_CODECS: [Codec; 1] = [Codec::MockKemPop];
+            &MOCK_KEY_CODECS
         }
 
         fn prove(
@@ -326,7 +339,11 @@ mod mock {
             assert_eq!(mock.sigil(), Codec::MockKemPop);
             assert_eq!(u64::from(mock.sigil()), 0xd0_4018, "mock-kem-pop code");
             let codecs = mock.key_codecs();
-            assert_eq!(codecs, &[Codec::Mlkem768Pub, Codec::Mlkem1024Pub]);
+            assert_eq!(
+                codecs,
+                &[Codec::MockKemPop],
+                "the mock serves the mock key codec only"
+            );
         }
 
         /// a context above 255 octets rejects with the typed error

@@ -401,7 +401,8 @@ the run, and it never changes the rank.
 The run enforces the check-count cap. The wire layer enforces the
 instruction cap, the static shape check, the value cap on each public
 value and each reference name before a run, and, for a prover
-transcript, an end depth of exactly one value.
+transcript, an end depth of 1 to the
+`MAX_PROOF_VALUES` of the engine that decodes the enclosing container.
 
 ## 8. Run outcomes
 
@@ -416,10 +417,16 @@ A run of a verifier transcript gives one of:
 A run of a prover transcript gives one of:
 
 - the proof data: the run reached the end of a transcript that carries
-  no plain check, and the stack holds exactly one bytes value;
+  no plain check, and the stack holds 1 to the `MAX_PROOF_VALUES` of
+  the engine bytes values;
 - a stop in an error of one error kind. A run that reached a pass is
   the proof-data error, because a prover run produces proof data and
   does not check it.
+
+A no-pass outcome is not a pass. The result `None` of an exhausted run
+carries no authorization, and an interpreter that treats the no-pass
+outcome as success fails open. `provenance-log` requires the verified
+result of `Some` for its authorization and binding runs.
 
 ## 9. Error kinds
 

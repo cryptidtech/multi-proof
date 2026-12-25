@@ -787,6 +787,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "multi-base"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19cfcc4ca792ffb079411df05281b64b1d0513ec6cc981045f8660fc88c222e4"
+dependencies = [
+ "base-x",
+ "data-encoding",
+ "data-encoding-macro",
+ "thiserror",
+]
+
+[[package]]
 name = "multi-codec"
 version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,7 +807,24 @@ dependencies = [
  "anyhow",
  "convert_case",
  "csv",
- "multi-trait",
+ "multi-trait 1.1.0",
+ "serde",
+ "serde_derive",
+ "thiserror",
+ "vbare",
+ "vbare-compiler",
+]
+
+[[package]]
+name = "multi-codec"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8379cc448d097969789a4a1ec4048bb98d107a0996cd2a93d76be1247c95df5"
+dependencies = [
+ "anyhow",
+ "convert_case",
+ "csv",
+ "multi-trait 2.0.0",
  "serde",
  "serde_derive",
  "thiserror",
@@ -812,10 +841,10 @@ dependencies = [
  "anyhow",
  "blake3",
  "hex",
- "multi-base",
- "multi-codec",
- "multi-trait",
- "multi-util",
+ "multi-base 1.1.0",
+ "multi-codec 4.2.0",
+ "multi-trait 1.1.0",
+ "multi-util 3.0.0",
  "serde",
  "subtle",
  "thiserror",
@@ -831,12 +860,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f44605c3219078420ee131f84f992293e6ab080970772c8556ead2e6f8195ecb"
 dependencies = [
  "hex",
- "multi-base",
- "multi-codec",
+ "multi-base 1.1.0",
+ "multi-codec 4.2.0",
  "multi-hash",
  "multi-sig",
- "multi-trait",
- "multi-util",
+ "multi-trait 1.1.0",
+ "multi-util 3.0.0",
  "rand",
  "rand_core",
  "ssh-encoding",
@@ -853,7 +882,7 @@ version = "0.6.0"
 dependencies = [
  "criterion",
  "ml-kem",
- "multi-codec",
+ "multi-codec 4.2.0",
  "multi-hash",
  "multi-key",
  "sha3",
@@ -864,15 +893,15 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "ciborium",
- "multi-base",
- "multi-codec",
- "multi-trait",
+ "multi-base 2.0.0",
+ "multi-codec 5.0.0",
+ "multi-trait 2.0.0",
  "multi-transcript",
- "multi-util",
+ "multi-util 4.0.0",
  "postcard",
  "serde",
  "serde_bare",
@@ -891,10 +920,10 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3053566bbde1bc02ce139bb824823468283de415a236870022520cdd15907aa"
 dependencies = [
- "multi-base",
- "multi-codec",
- "multi-trait",
- "multi-util",
+ "multi-base 1.1.0",
+ "multi-codec 4.2.0",
+ "multi-trait 1.1.0",
+ "multi-util 3.0.0",
  "ssh-encoding",
  "ssh-key",
  "thiserror",
@@ -903,12 +932,12 @@ dependencies = [
 
 [[package]]
 name = "multi-sponge"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "blake2",
  "digest",
  "hex",
- "multi-codec",
+ "multi-codec 5.0.0",
  "sha2",
  "sha3",
 ]
@@ -924,14 +953,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "multi-trait"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93a0052deb1cc49d4c2ae89056e44f32efee5de02a38d416a5a22551bcbabc27"
+dependencies = [
+ "thiserror",
+ "unsigned-varint",
+]
+
+[[package]]
 name = "multi-transcript"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "ciborium",
- "multi-base",
- "multi-trait",
- "multi-util",
+ "multi-base 2.0.0",
+ "multi-trait 2.0.0",
+ "multi-util 4.0.0",
  "postcard",
  "serde",
  "serde_bare",
@@ -951,9 +990,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e1843e9b8b309c9295d4489717687563d4b7ba0d5a831b576c47c10627093bb"
 dependencies = [
  "anyhow",
- "multi-base",
- "multi-codec",
- "multi-trait",
+ "multi-base 1.1.0",
+ "multi-codec 4.2.0",
+ "multi-trait 1.1.0",
+ "serde",
+ "thiserror",
+ "vbare",
+]
+
+[[package]]
+name = "multi-util"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4fe4a45e00406b889c6f9131702f6e163385a27595d4ed5f3a2a132469e0eb9"
+dependencies = [
+ "anyhow",
+ "multi-base 2.0.0",
+ "multi-codec 5.0.0",
+ "multi-trait 2.0.0",
  "serde",
  "thiserror",
  "vbare",

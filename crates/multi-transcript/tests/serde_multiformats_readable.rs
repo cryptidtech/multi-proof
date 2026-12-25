@@ -186,7 +186,7 @@ fn test_serde_toml_restricted_set() {
 fn test_reject_trailing_octets() {
     let mut bytes = verifier().encode();
     bytes.push(0xff);
-    let s = encode(Base::Base58Btc, bytes);
+    let s = encode(Base::Base58Btc, bytes).expect("base58btc encoding is valid");
     let json = format!("{{\"role\":\"verifier\",\"transcript\":\"{s}\"}}");
     assert!(serde_json::from_str::<Transcript>(&json).is_err());
 }
@@ -196,7 +196,7 @@ fn test_reject_trailing_octets() {
 #[test]
 fn test_reject_unknown_role_name() {
     let bytes = verifier().encode();
-    let s = encode(Base::Base58Btc, bytes);
+    let s = encode(Base::Base58Btc, bytes).expect("base58btc encoding is valid");
     let json = format!("{{\"role\":\"presentation\",\"transcript\":\"{s}\"}}");
     assert!(serde_json::from_str::<Transcript>(&json).is_err());
 }

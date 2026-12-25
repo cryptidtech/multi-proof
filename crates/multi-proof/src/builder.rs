@@ -10,7 +10,7 @@
 
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::multiproof::{DEFAULT_HASH_SIGIL, Multiproof};
+use crate::multiproof::{DEFAULT_HASH_SIGIL, MAX_PUBLIC_VALUES, Multiproof};
 use crate::public_value::PublicValue;
 use multi_codec::Codec;
 use multi_transcript::{Transcript, TranscriptRole};
@@ -30,8 +30,9 @@ use multi_transcript::{Transcript, TranscriptRole};
 /// ```
 /// use multi_proof::{Builder, PublicValue, Reference};
 /// use multi_transcript::{Instruction, ValueIndex};
+/// use multi_util::Varbytes;
 ///
-/// let multiproof = Builder::new(1u8, 0u8)
+/// let multiproof = Builder::new(Varbytes::try_new(vec![1]).unwrap(), Varbytes::try_new(vec![0]).unwrap())
 ///     .public_values(vec![
 ///         PublicValue::Bytes(b"sign-message".to_vec()),
 ///         PublicValue::Bytes(b"handle".to_vec()),
@@ -216,18 +217,47 @@ impl<P, F, E: Engine> Builder<P, F, E> {
         Ok(multiproof)
     }
 
+    /// Build the Multiproof without the multiformats wire form.
+    ///
+    /// Under the `vbare` feature the build seals the container and
+    /// rejects a sealed wire above
+    /// [`MAX_DECODED_SIZE`](crate::MAX_DECODED_SIZE), as the multiformats
+    /// build rejects its wire. The value traits carry the sealed form of
+    /// the purpose and the family: the consumer's own
+    /// [`VbareValue`](multi_util::serde::vbare::VbareValue) contract, and
+    /// the build itself stores the values as they are.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `Builder::assemble`, and
+    /// [`Error::InputTooLarge`] when the sealed wire exceeds
+    /// [`MAX_DECODED_SIZE`](crate::MAX_DECODED_SIZE).
+    #[cfg(all(not(feature = "multiformats"), feature = "vbare"))]
+    pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error>
+    where
+        P: crate::serde::vbare::VbareValue,
+        F: crate::serde::vbare::VbareValue,
+    {
+        let multiproof = self.assemble()?;
+        let sealed = multiproof.seal()?;
+        if sealed.len() > crate::multiproof::MAX_DECODED_SIZE {
+            return Err(Error::InputTooLarge {
+                claimed: sealed.len(),
+                max: crate::multiproof::MAX_DECODED_SIZE,
+            });
+        }
+        Ok(multiproof)
+    }
+
     /// Build the Multiproof without a wire form.
     ///
-    /// The build runs the same rules of `Builder::assemble`; no
-    /// container-size check runs, because no form is compiled. The value
-    /// traits stay off: the sealed form of the purpose and the family is
-    /// the consumer's own [`VbareValue`](multi_util::serde::vbare::VbareValue)
-    /// contract, and the build itself stores the values as they are.
+    /// The build runs the same rules of `Builder::assemble`, and no
+    /// container-size check runs, because no form is compiled.
     ///
     /// # Errors
     ///
     /// The errors of `Builder::assemble`.
-    #[cfg(not(feature = "multiformats"))]
+    #[cfg(all(not(feature = "multiformats"), not(feature = "vbare")))]
     pub fn try_build(self) -> Result<Multiproof<P, F, E>, Error> {
         self.assemble()
     }
@@ -248,6 +278,15 @@ impl<P, F, E: Engine> Builder<P, F, E> {
     /// engine through [`Error::Transcript`], and
     /// [`Error::ValueIndexOutOfRange`].
     fn assemble(self) -> Result<Multiproof<P, F, E>, Error> {
+        // the cap of the value table runs before the builder copies the
+        // values into the wire table, so an input beyond the cap
+        // allocates no further
+        if self.public_values.len() > MAX_PUBLIC_VALUES {
+            return Err(Error::TooManyPublicValues {
+                count: self.public_values.len(),
+                max: MAX_PUBLIC_VALUES,
+            });
+        }
         let sigil_bytes = crate::multiproof::hash_sigil_bytes(self.hash_sigil)?;
         let mut table = Vec::with_capacity(self.public_values.len() + 1);
         table.push(PublicValue::Bytes(sigil_bytes));

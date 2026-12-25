@@ -1,6 +1,6 @@
 [package]
 name = "multi-proof"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -13,15 +13,15 @@ categories = ["cryptography", "encoding"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
-multi-base = { version = "1.1", default-features = false, optional = true }
+multi-base = { version = "2.0", default-features = false, optional = true }
 # The registry of the evidence sigil and the container tags. No default
 # features: the defaults of multi-codec carry its `serde` feature, and
 # the one-form rule of multi-codec rejects a build whose graph carries
 # that feature with both wire forms.
-multi-codec = { version = "4.1", default-features = false, features = ["std"] }
-multi-transcript = { path = "../multi-transcript", version = "0.6", default-features = false }
-multi-trait = { version = "1.1", default-features = false, optional = true }
-multi-util = { version = "3.0", default-features = false, optional = true }
+multi-codec = { version = "5", default-features = false, features = ["std"] }
+multi-transcript = { path = "../multi-transcript", version = "0.7", default-features = false }
+multi-trait = { version = "2.0", default-features = false, optional = true }
+multi-util = { version = "4.0", default-features = false, optional = true }
 # The sealed framing of a VBARE message: the version header, and the
 # shortest-form and trailing rules.
 vbare = { version = "0.2", optional = true }
@@ -128,6 +128,16 @@ required-features = ["serde", "multiformats"]
 name = "schema_copies_tests"
 path = "tests/schema_copies_tests.rs"
 required-features = ["vbare"]
+
+[[test]]
+name = "audit_readable_probes"
+path = "tests/audit_readable_probes.rs"
+required-features = ["std", "serde", "multiformats", "mock-possession"]
+
+[[test]]
+name = "audit_sealed_probes"
+path = "tests/audit_sealed_probes.rs"
+required-features = ["std", "serde", "vbare"]
 
 [build-dependencies]
 # The BARE schema compiler of the crate's `schemas/vbare` directory. The

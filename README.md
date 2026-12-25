@@ -5,7 +5,7 @@
 
 # Multi-Proof
 
-A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.9"` in `Cargo.toml`. Import it as `multi_proof` in Rust. Depend on the member crates as `multi-transcript = "0.6"`, `multi-sponge = "0.7"`, and `multi-mpcith = "0.6"`. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
+A Rust implementation of the multiformats `Multiproof` container: a generic, self-describing proof object that carries stack-machine transcripts. The crate is **`multi-proof`**. Depend on it as `multi-proof = "0.10"` in `Cargo.toml`. Import it as `multi_proof` in Rust. Depend on the member crates as `multi-transcript = "0.7"` and `multi-sponge = "0.8"`. Depend on `multi-mpcith` never: the engine crate is unsupported, and `crates/multi-mpcith/README.md` carries the notice and the open audit findings it lists. The member crates `multi-transcript`, `multi-sponge`, and `multi-mpcith` share this file, because their package manifests name it (`readme = "../../README.md"`).
 
 ## Table of Contents
 
@@ -25,7 +25,21 @@ A Rust implementation of the multiformats `Multiproof` container: a generic, sel
 
 ## Current Status
 
-This document describes the 0.9.0 design of `multi-proof`. The 0.7.0 redesign of the container (container version 66, the two transcripts, and the engine type parameter) carries over this release, and the 0.5.0 attribute table, the statement rules, the typed views, the suite registry, the program policy, and the executor left the crate with the 0.6.0 release.
+This document describes the 0.10.0 design of `multi-proof`. The 0.7.0
+redesign of the container (container version 66, the two transcripts,
+and the engine type parameter) carries over this release, and the 0.5.0
+attribute table, the statement rules, the typed views, the suite
+registry, the program policy, and the executor left the crate with the
+0.6.0 release.
+
+The 0.10.0 release is the security audit release, and no wire form
+changes: the decode and builder paths enforce every count and every
+length cap before untrusted input materializes, `Transcript::validate`
+carries the instruction cap, the mock possession generator serves only
+its own codec, and the multi-mpcith member is documented as unsupported
+in `crates/multi-mpcith/README.md`. The security policy
+(`SECURITY.md`) carries the full rule set, and the run semantics are
+`crates/multi-transcript/SEMANTICS.md`.
 
 The 0.9.0 release folds the workspace, and every wire form moves into the owner crate:
 
@@ -288,6 +302,11 @@ The workspace covers four crates:
 | `multi-sponge` | the `DigestTranscript` digest transcript and the `AnyTranscript` digest-function selection. No framing and no policy. |
 | `multi-mpcith` | the KKW18 MPC-in-the-head engine, the GGM seed tree, the circuit trait, and the ML-KEM-768/1024 key-generation circuits. No framing and no policy. The cross-form tests of the two wire forms live with the owners of the forms. |
 
+`multi-mpcith` is unsupported: the December 2026 audit carries open
+findings against the crate, and no release of the crate fixes them.
+`crates/multi-mpcith/README.md` carries the notice and the findings,
+and the workspace ships the crate to no registry.
+
 The sponge crate exposes `DigestTranscript<D>`: `new(domain)`, `absorb(label, data)`, and `squeeze(label)`. One squeeze returns one digest of 64 bytes. `AnyTranscript::from_codec(codec, domain)` builds the transcript over the hash function one `Codec` of the multi-codec table names: SHA2-512 (`Codec::Sha2512`) in every build, and SHA3-512 or BLAKE2b-512 (`Codec::Sha3512`, `Codec::Blake2B512`) when the build compiles them.
 
 The engine crate binds every proof to the caller-supplied `fs_seed` and `statement_digest` inputs. Its engine caps limit the installed circuits, `CAP_GATES` = 1,048,576 among them.
@@ -300,7 +319,7 @@ Three features of `multi-proof` select the serialization form. The `multiformats
 
 | Crate | Feature | Default | Description |
 |-------|---------|---------|-------------|
-| `multi-proof` | `mock-possession` | no | the mock generator for the ML-KEM public key codecs, for tests and development networks only. |
+| `multi-proof` | `mock-possession` | no | the mock generator of the private-use `mock-kem-pop` codec only, for tests and development networks; a build with the feature on without debug assertions is a compile error, and the real ML-KEM public key codecs reject. |
 | `multi-proof` | `multiformats` | yes | the multiformats wire of the container and the transcripts: the sigil frame, the value table, and the multibase string form. |
 | `multi-proof` | `serde` | yes | the serde traits of the container. Takes exactly one wire form. |
 | `multi-proof` | `vbare` | no | the sealed VBARE form: `Multiproof::seal()` and `Multiproof::open()`, with the schemas of the owner crates. |
@@ -320,7 +339,7 @@ The `serde` feature takes exactly one wire form. To use serde over the sealed VB
 
 ```toml
 [dependencies]
-multi-proof = { version = "0.9", default-features = false, features = ["std", "serde", "vbare"] }
+multi-proof = { version = "0.10", default-features = false, features = ["std", "serde", "vbare"] }
 ```
 
 The form features of every workspace crate forward to the same features of the family crates, so the graph unifies on one wire form.

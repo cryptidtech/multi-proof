@@ -32,7 +32,8 @@ impl<S: InstructionSet> ser::Serialize for Transcript<S> {
         Ser: ser::Serializer,
     {
         if serializer.is_human_readable() {
-            let transcript = Varbytes::encoded_new(Base::Base58Btc, self.encode());
+            let transcript = Varbytes::encoded_new(Base::Base58Btc, self.encode())
+                .expect("transcript is within the default cap");
             let mut ss = serializer.serialize_struct("transcript", 2)?;
             ss.serialize_field("role", &self.role().to_string())?;
             ss.serialize_field("transcript", &transcript)?;
@@ -71,7 +72,8 @@ impl<S: InstructionSet> ser::Serialize for Transcript<S> {
         Ser: ser::Serializer,
     {
         if serializer.is_human_readable() {
-            let transcript = Varbytes::encoded_new(Base::Base58Btc, self.seal());
+            let transcript = Varbytes::encoded_new(Base::Base58Btc, self.seal())
+                .expect("sealed transcript is within the default cap");
             let mut ss = serializer.serialize_struct("transcript", 2)?;
             ss.serialize_field("role", &self.role().to_string())?;
             ss.serialize_field("transcript", &transcript)?;

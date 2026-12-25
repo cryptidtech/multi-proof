@@ -86,10 +86,14 @@ pub trait Engine {
 /// ```
 /// use multi_proof::{Builder, FullSet, Multiproof, PublicValue};
 /// use multi_transcript::{Instruction, ValueIndex};
+/// use multi_util::Varbytes;
 ///
-/// // the builder of the default engine: `Multiproof<u8, u8>` means
-/// // `Multiproof<u8, u8, FullSet>`
-/// let multiproof = Builder::<u8, u8>::new(1u8, 0u8)
+/// // the builder of the default engine: `Multiproof<Varbytes, Varbytes>`
+/// // means `Multiproof<Varbytes, Varbytes, FullSet>`
+/// let multiproof = Builder::<Varbytes, Varbytes>::new(
+///     Varbytes::try_new(vec![1]).unwrap(),
+///     Varbytes::try_new(vec![0]).unwrap(),
+/// )
 ///     .public_values(vec![
 ///         PublicValue::Bytes(b"sign-message".to_vec()),
 ///         PublicValue::Bytes(b"digest-source".to_vec()),
@@ -103,8 +107,8 @@ pub trait Engine {
 ///     .try_build()
 ///     .unwrap();
 /// # #[cfg(feature = "multiformats")] {
-/// let other: Multiproof<u8, u8, FullSet> =
-///     Multiproof::<u8, u8, FullSet>::try_from(multiproof.encode().as_slice()).unwrap();
+/// let other: Multiproof<Varbytes, Varbytes, FullSet> =
+///     Multiproof::<Varbytes, Varbytes, FullSet>::try_from(multiproof.encode().as_slice()).unwrap();
 /// assert_eq!(other, multiproof);
 /// # }
 /// ```

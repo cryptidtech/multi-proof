@@ -72,7 +72,7 @@ fn verifier() -> Multiproof<u8, u8> {
 /// the multibase string of one byte string, the form of the readable
 /// byte fields
 fn multibase(bytes: &[u8]) -> String {
-    encode(Base::Base58Btc, bytes)
+    encode(Base::Base58Btc, bytes).expect("base58btc encoding is valid")
 }
 
 /// the readable json form pins the five field names, the field

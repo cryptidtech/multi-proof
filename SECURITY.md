@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.8.x   | :white_check_mark: |
-| < 0.8   | :x: |
+| 0.10.x  | :white_check_mark: |
+| < 0.10  | :x: |
 
 ## Reporting a Vulnerability
 
@@ -13,7 +13,7 @@ Report vulnerabilities by email to dwg@linuxprogrammer.org. Do not file public i
 
 ## Scope of This Document
 
-This document describes the security model of the 0.8.0 design of the
+This document describes the security model of the 0.10.0 design of the
 `multi-proof` workspace.
 
 The `multi-proof` crate gives the generic Multiproof container. A
@@ -26,7 +26,9 @@ The `multi-transcript` crate gives the stack instruction set, the prover
 and verifier transcript rules, the static stack-shape check, and the
 transcript wire. The
 `multi-sponge` crate gives the digest transcript. The `multi-mpcith`
-crate gives the MPC-in-the-head proof engine.
+crate gives the MPC-in-the-head proof engine; that crate is
+unsupported, and `crates/multi-mpcith/README.md` carries the notice and
+the open audit findings it lists.
 
 The crate `multi-proof` does not interpret a purpose, a family, or a
 reference. A Context implementation gives them meaning. `provenance-log`
@@ -46,7 +48,16 @@ CWE-400 (Uncontrolled Resource Consumption).
 - A reference holds at most 256 bytes of UTF-8.
 - `MAX_DECODED_SIZE` stays the bound on the total decoded size. The
   decoder checks it before it allocates, and the `Builder` checks it
-  before it builds.
+  before it builds: a sealed-form build seals the purpose and the
+  family and rejects a container above the cap.
+- The list counts bind before allocation. The reader of the sealed form
+  bounds its list preallocation by the remaining input, so a claimed
+  count never allocates beyond the bounded body, and the count caps of
+  the value table and of each transcript reject above 256 before the
+  open accepts the container.
+- The readable form rejects an encoded string above its encoded-size
+  cap before the base decode, and a readable table above its value
+  count before any entry decodes.
 - Four `CryptoProvider` calls take a `context` byte string of 0 to 255
   opaque bytes. The engine selects the context. A context above 255
   bytes is a typed error.
@@ -159,6 +170,23 @@ The committed-state rule is the main defense against key substitution. An
 attacker that writes a new key in an entry cannot use that key to
 authorize the same entry.
 
+## The Same-Run Squeeze Rule and Checks Without Context
+
+The provider checks of a container take no context argument. Nothing on
+the wire binds a check to one committed state: a check binds only to the
+data its operands carry. The binding duty is the same-run squeeze rule.
+A prover signs the challenge of its own run, and a verifier derives the
+same challenge from the transcript it runs, so every check of one run
+binds to whatever the consumer bound that run to. A check over operands
+that a different run produced binds to nothing.
+
+A Context implementation must resolve the names of a verifier run and
+the keys behind every key handle against one committed state, and it
+must not reuse the derived challenge of one run inside another run.
+`provenance-log` is the reference for that binding: its authorization
+and binding runs resolve under their committed lock and reject a check
+over a foreign message.
+
 ## The Squeeze-Only Sign Rule and Key Handles
 
 `sign` accepts only a value that a squeeze produced in the same run. The
@@ -203,6 +231,14 @@ highest rank.
 An instruction error or a stack violation is an evaluation error. A failure
 never changes into a pass.
 
+A no-pass outcome is not a pass. The result of a run that reached the
+end of its transcript without a passed check carries no authorization.
+`provenance-log` requires a verified result of `Some` for its
+authorization and binding runs; a caller that reads a no-pass outcome as
+success fails open. The run-semantics document of `multi-transcript`
+(`crates/multi-transcript/SEMANTICS.md`) carries the same rule and the
+full outcome contract.
+
 ## Unknown Instructions Fail Closed
 
 `Instruction` is `#[non_exhaustive]`. An unknown instruction tag rejects at
@@ -213,12 +249,16 @@ new instruction that an old interpreter does not know cannot pass.
 ## The Mock Possession Generator
 
 The `mock-possession` feature adds `MockGenerator`. Its sigil is the
-private-use multi-codec code `0x3fff00`. Its proof is empty, and its
-`verify` returns true for every input. The generator is for tests and
-for development networks only, and a default build does not include it.
-A consumer with a `fips` or `cnsa2` build rejects the mock generator
-even when `mock-possession` is on. A production log entry must never
-use a mock generator.
+private-use `mock-kem-pop` codec, `0xd04018` on the wire. Its proof is
+empty, and its `verify` returns true for every input. The generator
+serves only the mock codec: a key of a real ML-KEM public key codec
+rejects. The generator is for tests and for development networks only:
+a build with the feature on without debug assertions is a compile
+error, and a default build does not include it. The CI runs the
+mock-possession tests only in a debug build and rejects the feature in
+a release build. A consumer with a `fips` or `cnsa2` build rejects the
+mock generator even when `mock-possession` is on. A production log
+entry must never use a mock generator.
 
 ## Topics That Move to provenance-log
 
@@ -237,7 +277,13 @@ expresses policy above these checks.
 
 ## Memory Safety
 
-- No unsafe code. The manifests deny `unsafe_code` at compile time.
+- The workspace source carries no `unsafe` code, and the manifests deny
+  the lint at compile time. The generated schema code of the sealed
+  wire forms carries the `unsafe` trait implementations of the wire
+  markers; each generated module is one scoped
+  `#[allow(unsafe_code, missing_docs, clippy::all, clippy::pedantic,
+  clippy::nursery)]` exemption, and no hand-written code carries the
+  exemption.
 - Secrets never enter Multiproof values, Stack values, or logs. A
   Multiproof carries public values, a verifier transcript, and a prover
   transcript. A key handle names a secret key, but it does not contain

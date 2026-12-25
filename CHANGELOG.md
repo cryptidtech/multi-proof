@@ -5,6 +5,67 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-25
+
+The security audit release. The workspace applies the findings of the
+December 2026 audit: every count and every length cap of the decode and
+builder paths binds before the input materializes, the mock possession
+generator serves only its own codec, and the multi-mpcith member is
+documented as unsupported. No wire form changes: the known-answer pins
+of both forms stay byte-identical. The release ships in the
+`multi-sponge`, `multi-transcript`, `multi-proof` publish order, and
+`multi-mpcith` ships no release with findings open.
+
+### Changed
+
+#### multi-sponge (0.8.0)
+
+- **The dependency move.** The crate requires `multi-codec` 5, the
+  majors of the 4.x family, and rises to 0.8.0 with the workspace. The
+  digest transcript code changes in nothing, and its pins stay
+  byte-identical.
+
+#### multi-transcript (0.7.0)
+
+- **The instruction cap moves into `validate`.** The
+  `MAX_INSTRUCTIONS` check leaves `Transcript::new` and sits at the top
+  of `Transcript::validate`, so `new`, `with_proof_values`, `from_table`,
+  the builder assembly, and every wire decode enforce the cap in one
+  place. A transcript over 256 instructions rejects with
+  `TooManyInstructions` named by the instruction cap, where the same
+  rule used to surface as the depth cap of the run. The docs of
+  `validate` carry the error, and the run-semantics document states the
+  prover end depth of 1 to the `MAX_PROOF_VALUES` of the engine where
+  the text carried exactly one.
+
+#### multi-proof (0.10.0)
+
+- **The builder checks the count and the size.** The `Builder` rejects
+  a value table above `MAX_PUBLIC_VALUES` before it copies the values
+  into the wire table, and the vbare-only build seals the purpose and
+  the family and rejects a container above `MAX_DECODED_SIZE`.
+- **The readable caps bind before materialization.** The readable
+  decoders reject an encoded string above its encoded-size cap before
+  the base decode, in both wire forms, and reject a table whose value
+  count is over `MAX_PUBLIC_VALUES` before any entry decodes.
+- **The sealed caps bound the decoded body.** The open of the sealed
+  form rejects a value table and each transcript over the 256 cap; the
+  runtime reader of the sealed form bounds its list preallocation by
+  the remaining input, so no claimed count allocates beyond the
+  bounded body.
+- **The mock generator binds to the mock codec.** `MockGenerator`
+  serves only the private-use `mock-kem-pop` codec; the real ML-KEM
+  public key codecs reject. A build with `mock-possession` on without
+  debug assertions is a compile error, and the CI carries the debug
+  test and the release rejection of the feature.
+- **The doctests port to set-portable purposes.** The three doc
+  examples build over `Varbytes` purposes, so the examples compile on
+  every feature set the family workflow runs.
+- **The multi-mpcith member is unsupported.** The member keeps its
+  dependency majors and ships no release; its README carries the
+  unsupported notice and the open findings MP-01, MP-03, MP-08, MP-09,
+  MP-10, and MP-11, and the security policy carries the same notice.
+
 ## [0.9.1] - 2026-12-21
 
 ### Fixed

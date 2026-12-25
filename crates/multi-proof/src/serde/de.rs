@@ -25,7 +25,7 @@ use multi_transcript::{Transcript, TranscriptRole};
 use serde::de::DeserializeOwned;
 use serde::{
     Deserialize, Deserializer,
-    de::{Error, MapAccess, Visitor},
+    de::{Error, MapAccess, SeqAccess, Visitor},
 };
 
 /// the encoded-size cap of one readable value entry before its decode
@@ -109,6 +109,55 @@ where
         .into_iter()
         .map(map_public_value)
         .collect::<Result<Vec<_>, E>>()
+}
+
+/// the public-value list of the readable form under the count cap
+///
+/// The list carries the hash-sigil entry first, which the readable
+/// assembly strips and the builder re-adds, so the entry count of the
+/// list is the value count of the built container. The visitor is
+/// pull-driven: it pulls one entry at a time and rejects the first
+/// entry past [`MAX_PUBLIC_VALUES`], so a table over the cap
+/// materializes nothing beyond the entry over the cap and no entry
+/// past the cap reaches its base decode.
+/// [`map_readable_entries`] keeps its count check as the second line
+/// of defense.
+struct ReadableValueList(Vec<super::ReadableValue>);
+
+impl<'de> Deserialize<'de> for ReadableValueList {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ReadableValueListVisitor;
+
+        impl<'de> Visitor<'de> for ReadableValueListVisitor {
+            type Value = ReadableValueList;
+
+            fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt.write_str("the public-value list of the readable form")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut count = 0;
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element::<super::ReadableValue>()? {
+                    count += 1;
+                    if count > MAX_PUBLIC_VALUES {
+                        return Err(Error::custom(format!(
+                            "public value count {count} exceeds maximum {MAX_PUBLIC_VALUES}"
+                        )));
+                    }
+                    entries.push(entry);
+                }
+                Ok(ReadableValueList(entries))
+            }
+        }
+        deserializer.deserialize_seq(ReadableValueListVisitor)
+    }
 }
 
 /// strip the leading hash sigil entry of the readable table and return
@@ -345,8 +394,8 @@ impl<'de, P: MultiformatsValue, F: MultiformatsValue, E: Engine> Deserialize<'de
                             if public_values.is_some() {
                                 return Err(Error::duplicate_field("public_values"));
                             }
-                            let entries: Vec<super::ReadableValue> = map.next_value()?;
-                            public_values = Some(map_readable_entries(entries)?);
+                            let entries = map.next_value::<ReadableValueList>()?;
+                            public_values = Some(map_readable_entries(entries.0)?);
                         }
                         Field::Verifier => {
                             if verifier.is_some() {
@@ -507,8 +556,8 @@ impl<'de, P: VbareValue + DeserializeOwned, F: VbareValue + DeserializeOwned, E:
                             if public_values.is_some() {
                                 return Err(Error::duplicate_field("public_values"));
                             }
-                            let entries: Vec<super::ReadableValue> = map.next_value()?;
-                            public_values = Some(map_readable_entries(entries)?);
+                            let entries = map.next_value::<ReadableValueList>()?;
+                            public_values = Some(map_readable_entries(entries.0)?);
                         }
                         Field::Verifier => {
                             if verifier.is_some() {

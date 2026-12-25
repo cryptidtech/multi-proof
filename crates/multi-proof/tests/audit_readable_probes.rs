@@ -96,6 +96,39 @@ fn readable_table_stops_at_the_entry_cap() {
     assert!(err.to_string().contains("exceeds maximum"), "cap: {err}");
 }
 
+/// the readable table stops before decoding the entry over the cap
+/// (MP-15, MP-07)
+///
+/// The table carries the sigil entry and 255 filler entries, the
+/// maximum valid table, and one entry over the cap whose digits do not
+/// decode under base58btc. Before the counting visitor the readable
+/// list materialized whole before the count checked, so the decoder
+/// reached the base decode of the entry over the cap and surfaced a
+/// parse error. The counting visitor rejects the first entry past the
+/// cap without its decode, so the error is the cap.
+#[test]
+fn readable_table_stops_before_decoding_the_entry_over_the_cap() {
+    let sigil = multibase(&[SHA2_512_CODE]);
+    let filler = multibase(&[0x01]);
+    let mut json =
+        format!("{{\"purpose\":1,\"family\":0,\"public_values\":[{{\"bytes\":\"{sigil}\"}}");
+    for _ in 1..MAX_PUBLIC_VALUES {
+        json.push_str(",{\"bytes\":\"");
+        json.push_str(&filler);
+        json.push_str("\"}");
+    }
+    // the first entry over the cap: a structurally valid entry whose
+    // digits do not decode
+    json.push_str(",{\"bytes\":\"z0OIl\"}]");
+    json.push_str(&format!(
+        ",\"verifier\":\"{}\",\"prover\":null}}",
+        verifier_string()
+    ));
+    let err = serde_json::from_str::<Multiproof<u8, u8>>(&json)
+        .expect_err("the table over the cap rejects");
+    assert!(err.to_string().contains("exceeds maximum"), "cap: {err}");
+}
+
 /// the readable claim rejects an overlong encoded string (MP-07)
 #[test]
 fn readable_claim_rejects_an_overlong_encoded_string() {

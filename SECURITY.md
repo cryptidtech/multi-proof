@@ -28,7 +28,21 @@ transcript wire. The
 `multi-sponge` crate gives the digest transcript. The `multi-mpcith`
 crate gives the MPC-in-the-head proof engine; that crate is
 unsupported, and `crates/multi-mpcith/README.md` carries the notice and
-the open audit findings it lists.
+the open audit findings it lists. The open audit findings of the crate
+are:
+
+- MP-01 (High): the Fiat-Shamir transform of the crate does not bind
+  the statement and the circuit into the seed.
+- MP-03 (Medium): the `pqc` profile of the crate sits below the
+  post-quantum soundness target.
+- MP-08 (Low): the prover of the crate leaves its secret shares in
+  place after the protocol rounds.
+- MP-09 (Low): the prover of the crate carries secret-dependent
+  branches.
+- MP-10 (Low): the verifier of the crate performs all work before it
+  rejects.
+- MP-11 (Info): the hash framing of the protocol carries no length
+  prefix.
 
 The crate `multi-proof` does not interpret a purpose, a family, or a
 reference. A Context implementation gives them meaning. `provenance-log`

@@ -1,0 +1,66 @@
+[package]
+name = "multi-proof-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.99"
+
+[package.metadata]
+cargo-fuzz = true
+
+# The fuzz crate is its own workspace: the libFuzzer builds never join
+# the library workspace.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+# The fuzz targets drive the decode paths of the two container crates.
+# One wire form per build: the serde traits need exactly one wire form,
+# so the build carries both wire forms and no `serde` feature, the same
+# set the family workflow runs as BOTH_FORMS. The strict multiformats
+# decode target drives `u8` purposes through `MultiformatsValue`, the
+# sealed target drives `Varbytes` purposes through `VbareValue`.
+[dependencies.multi-proof]
+path = "../crates/multi-proof"
+default-features = false
+features = ["std", "multiformats", "vbare"]
+
+[dependencies.multi-transcript]
+path = "../crates/multi-transcript"
+default-features = false
+features = ["std", "multiformats"]
+
+[dependencies.multi-util]
+version = "4.0"
+default-features = false
+features = ["std", "vbare"]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[[bin]]
+name = "multiproof_decode"
+path = "fuzz_targets/multiproof_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multiproof_open"
+path = "fuzz_targets/multiproof_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_decode"
+path = "fuzz_targets/transcript_decode.rs"
+test = false
+doc = false
+bench = false

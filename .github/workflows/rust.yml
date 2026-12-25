@@ -7,6 +7,11 @@ on:
     branches: ["master"]
   workflow_dispatch:
 
+# XC-02: least privilege. Every workflow runs with read-only access to
+# the repository contents.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # The serde traits take exactly one wire form, so the workspace cannot
@@ -27,16 +32,22 @@ env:
   PQC: --features deprecated,legacy_chacha20_fallback,wasm,pqc
   PQC_MEMBERS: multi-sponge multi-mpcith
 
+# XC-01: every job below runs on a self-hosted runner, so every job
+# carries the fork-PR guard. Forked pull requests never execute on the
+# self-hosted pool.
 jobs:
   msrv:
     name: Verify MSRV (1.99.1)
     runs-on: [self-hosted, linux, x64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
+      # dtolnay/rust-toolchain 1.99.1
       - name: Install Rust Toolchain (1.99.1)
-        uses: dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c
 
       - name: Check
         run: |
@@ -59,13 +70,16 @@ jobs:
             rust: stable
             run-tests: true
     runs-on: [self-hosted, linux, x64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
+      # dtolnay/rust-toolchain stable
       - name: Install Rust Toolchain
         if: matrix.run-tests
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           components: rustfmt, clippy
 
@@ -120,6 +134,53 @@ jobs:
           cargo +${{ matrix.rust }} test --verbose -p multi-transcript $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
           cargo +${{ matrix.rust }} test --verbose -p multi-proof $BOTH_FORMS --test cross_form_tests --target ${{ matrix.target }}
 
+  # MP-14: the conformance vectors of the run semantics run on their own
+  # over the pure-data feature set, so the vectors stay alive without a
+  # wire form or a serde pass.
+  conformance:
+    needs: build_linux
+    name: Transcript Conformance Vectors
+    runs-on: [self-hosted, linux, x64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # dtolnay/rust-toolchain stable
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+
+      - name: Run tests (conformance)
+        run: cargo test --verbose -p multi-transcript --no-default-features --features std,conformance
+
+  # MP-05 and MP-14: the mock generator is a development feature only.
+  # The debug build runs the mock-possession tests and probes, and the
+  # release build must reject the feature at compile time.
+  mock-possession:
+    needs: build_linux
+    name: Mock Possession (debug tests, release reject)
+    runs-on: [self-hosted, linux, x64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # dtolnay/rust-toolchain stable
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+
+      - name: Run tests (mock-possession, debug)
+        run: cargo test --verbose -p multi-proof --no-default-features --features std,serde,multiformats,mock-possession
+
+      - name: A release build carries no mock-possession
+        run: |
+          if cargo build -p multi-proof --release --no-default-features --features std,serde,multiformats,mock-possession; then
+            echo "the mock-possession feature compiled in a release build" >&2
+            exit 1
+          fi
+
   build_macos:
     needs: msrv
     name: Build macOS
@@ -134,12 +195,16 @@ jobs:
             rust: stable
             run-tests: true
     runs-on: [self-hosted, macos, arm64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
+      # dtolnay/rust-toolchain stable
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        if: matrix.run-tests
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
@@ -204,12 +269,15 @@ jobs:
     needs: [build_linux, build_macos]
     name: PQC Profile
     runs-on: [self-hosted, linux, x64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
+      # dtolnay/rust-toolchain stable
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           components: rustfmt, clippy
 
@@ -224,20 +292,3 @@ jobs:
           for member in $PQC_MEMBERS; do
             cargo test --verbose -p $member $PQC
           done
-
-  audit:
-    needs: [build_linux, build_macos]
-    name: Security Audit
-    runs-on: [self-hosted, linux, x64]
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install cargo-audit
-        run: command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit
-
-      - name: Run cargo audit
-        run: cargo audit

@@ -1,0 +1,34 @@
+# cargo-deny configuration for the advisory, ban, and source gates that
+# .github/workflows/audit.yml runs (`cargo deny check advisories bans
+# sources`).
+#
+# Supply-chain note (plan 0005 XC-04): the workspace lock carries two
+# major versions of the shared family crates by design — the released
+# members multi-sponge 0.8.0, multi-transcript 0.7.0, and multi-proof
+# 0.10.0 take multi-codec 5 and multi-util 4.0, while multi-mpcith stays
+# on multi-codec 4.1, multi-hash 5.1, and multi-key 5.0 and is not
+# shipped. The dev-only serde_json chain via criterion was watched for
+# RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659; the lock
+# carries the fixed releases. No advisory or yank is currently allowed;
+# keep this list empty and pin fixes before release.
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[bans]
+# Duplicated transitive versions are tolerated for now (dev-dependency
+# chains such as criterion and proptest pull overlapping releases, and
+# the lock carries the two majors of the shared family crates on
+# purpose) so a warning documents them instead of failing builds.
+multiple-versions = "warn"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+unknown-registry = "deny"
+unknown-git = "deny"

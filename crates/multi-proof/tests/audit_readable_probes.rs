@@ -10,6 +10,8 @@
 //! `mock-possession` feature, which only a debug build compiles: the
 //! run is the `mock-possession` CI test.
 
+use core::fmt::Write as _;
+
 use multi_base::{Base, encode};
 use multi_codec::Codec;
 use multi_proof::possession::MockGenerator;
@@ -120,10 +122,12 @@ fn readable_table_stops_before_decoding_the_entry_over_the_cap() {
     // the first entry over the cap: a structurally valid entry whose
     // digits do not decode
     json.push_str(",{\"bytes\":\"z0OIl\"}]");
-    json.push_str(&format!(
+    write!(
+        json,
         ",\"verifier\":\"{}\",\"prover\":null}}",
         verifier_string()
-    ));
+    )
+    .expect("the verifier field formats");
     let err = serde_json::from_str::<Multiproof<u8, u8>>(&json)
         .expect_err("the table over the cap rejects");
     assert!(err.to_string().contains("exceeds maximum"), "cap: {err}");

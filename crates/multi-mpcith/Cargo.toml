@@ -10,17 +10,19 @@ readme = "../../README.md"
 license = "Apache-2.0"
 keywords = ["mpc-in-the-head", "zero-knowledge", "post-quantum", "ml-kem", "crypto"]
 categories = ["cryptography"]
+# the engine ships no release while its audit findings stay open
+publish = false
 
 # The family crates carry no defaults of their own: every form and the
 # std of the graph forward through the features of this crate, so the
 # unification of the container keeps the one-form rules of the graph.
 [dependencies]
-multi-codec = { version = "4.1", default-features = false }
+multi-codec = { version = "5", default-features = false }
 # The FS digests are blake3 multihash digests. The named algorithm
 # feature is the only named feature, so this build carries the codec
-# and the builder and no other digest. The `pqc` rise to 5.1 carries
+# and the builder and no other digest. multi-hash 6 carries
 # the `pqc` profile rule of the digest builder.
-multi-hash = { version = "5.1", default-features = false, features = ["blake3"] }
+multi-hash = { version = "6", default-features = false, features = ["blake3"] }
 thiserror = { version = "2.0" }
 zeroize = "1"
 
@@ -29,7 +31,7 @@ zeroize = "1"
 ml-kem = "0.3"
 # the `Multikey` data type and the view traits: the fixtures supply their
 # own implementations through `ViewBuilder::with_local_codec`
-multi-key = { version = "5.0", default-features = false }
+multi-key = { version = "6", default-features = false }
 # byte-level SHA-3 fixed-output oracle shared with the reference
 sha3 = "0.12"
 # byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here

@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-27
+
+The dependency patch release. The workspace merges its open
+dependabot updates and bumps the three published members to their
+patch versions. No code change rides: the member code, the wire
+forms, and every pinned vector stay byte-identical, and the
+multi-mpcith member takes its manifest port to the family majors
+under `## [Unreleased]` in its own changelog, with `publish = false`.
+
+### Dependencies
+
+- **The merged dependabot updates.** PR #10 updates the
+  `dtolnay/rust-toolchain` action requirement to
+  `e3de266d830a87de7ef0d2a8fd0427848d6e58f1`, and PR #11 updates
+  `actions/checkout` from 4.4.0 to 7.0.1. PR #4 bumps the indirect
+  dev-graph `walkdir` from 2.5.0 to 2.5.1, of the criterion bench
+  harness. PR #13 bumps the minor group: `multi-key` 5.0.0 to 5.1.0,
+  `cc` 1.10.0 to 1.16.0, `find-msvc-tools` 0.1.15 to 0.1.18,
+  `indexmap` 2.14.2 to 2.15.0, and `unicode-segmentation` 1.13.3 to
+  1.14.0.
+- **The member patches.** multi-sponge releases 0.8.1,
+  multi-transcript releases 0.7.1, and multi-proof releases 0.10.1;
+  the member changelogs record the same workspace updates, and the
+  `multi-mpcith` member stays unpublished with its manifest now on
+  `multi-codec` 5, `multi-hash` 6, and the dev dependency
+  `multi-key` 6.
+
 ## [0.10.0] - 2026-12-25
 
 The security audit release. The workspace applies the findings of the

@@ -776,18 +776,6 @@ dependencies = [
 
 [[package]]
 name = "multi-base"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a04a7d4bcbc88dff3e4bba93fef588444794a56516e8b0be9a061915aa752df2"
-dependencies = [
- "base-x",
- "data-encoding",
- "data-encoding-macro",
- "thiserror",
-]
-
-[[package]]
-name = "multi-base"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19cfcc4ca792ffb079411df05281b64b1d0513ec6cc981045f8660fc88c222e4"
@@ -800,23 +788,6 @@ dependencies = [
 
 [[package]]
 name = "multi-codec"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b140116a9a90c0527575ea54580b726c0cb0a8642a9f36ae9ef9b4fdf952e7d"
-dependencies = [
- "anyhow",
- "convert_case",
- "csv",
- "multi-trait 1.1.0",
- "serde",
- "serde_derive",
- "thiserror",
- "vbare",
- "vbare-compiler",
-]
-
-[[package]]
-name = "multi-codec"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8379cc448d097969789a4a1ec4048bb98d107a0996cd2a93d76be1247c95df5"
@@ -824,7 +795,7 @@ dependencies = [
  "anyhow",
  "convert_case",
  "csv",
- "multi-trait 2.0.0",
+ "multi-trait",
  "serde",
  "serde_derive",
  "thiserror",
@@ -834,17 +805,17 @@ dependencies = [
 
 [[package]]
 name = "multi-hash"
-version = "5.1.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07630bd810be1f6485754e5dae24aeb6d3cfe7902bcecb5902a7a921ad2b4bac"
+checksum = "709fa050d40d1b88df56d5484f26a9ef635f8073b28d397b015d77ad8c56bc47"
 dependencies = [
  "anyhow",
  "blake3",
  "hex",
- "multi-base 1.1.0",
- "multi-codec 4.2.0",
- "multi-trait 1.1.0",
- "multi-util 3.0.0",
+ "multi-base",
+ "multi-codec",
+ "multi-trait",
+ "multi-util",
  "serde",
  "subtle",
  "thiserror",
@@ -855,17 +826,17 @@ dependencies = [
 
 [[package]]
 name = "multi-key"
-version = "5.1.0"
+version = "6.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dacd80a8a795d828f60161bcad9f62ad1ca90422e1d6132d4858a60540d83de"
+checksum = "cc0d70a47a93102997e357519790ce42982a5d29d9aaa26ace75bfee14325275"
 dependencies = [
  "hex",
- "multi-base 1.1.0",
- "multi-codec 4.2.0",
+ "multi-base",
+ "multi-codec",
  "multi-hash",
  "multi-sig",
- "multi-trait 1.1.0",
- "multi-util 3.0.0",
+ "multi-trait",
+ "multi-util",
  "rand",
  "rand_core",
  "ssh-encoding",
@@ -882,7 +853,7 @@ version = "0.6.0"
 dependencies = [
  "criterion",
  "ml-kem",
- "multi-codec 4.2.0",
+ "multi-codec",
  "multi-hash",
  "multi-key",
  "sha3",
@@ -893,15 +864,15 @@ dependencies = [
 
 [[package]]
 name = "multi-proof"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "ciborium",
- "multi-base 2.0.0",
- "multi-codec 5.0.0",
- "multi-trait 2.0.0",
+ "multi-base",
+ "multi-codec",
+ "multi-trait",
  "multi-transcript",
- "multi-util 4.0.0",
+ "multi-util",
  "postcard",
  "serde",
  "serde_bare",
@@ -916,14 +887,14 @@ dependencies = [
 
 [[package]]
 name = "multi-sig"
-version = "4.1.0"
+version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3053566bbde1bc02ce139bb824823468283de415a236870022520cdd15907aa"
+checksum = "a47d947ac87bd76ba4ef025c15fb772bd3d93ab79581409b7ce71175c40e8199"
 dependencies = [
- "multi-base 1.1.0",
- "multi-codec 4.2.0",
- "multi-trait 1.1.0",
- "multi-util 3.0.0",
+ "multi-base",
+ "multi-codec",
+ "multi-trait",
+ "multi-util",
  "ssh-encoding",
  "ssh-key",
  "thiserror",
@@ -932,24 +903,14 @@ dependencies = [
 
 [[package]]
 name = "multi-sponge"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "blake2",
  "digest",
  "hex",
- "multi-codec 5.0.0",
+ "multi-codec",
  "sha2",
  "sha3",
-]
-
-[[package]]
-name = "multi-trait"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87e9b05062168dcec4308b6b2649c8f429d0a3f8dca560d219cc2d059d017a18"
-dependencies = [
- "thiserror",
- "unsigned-varint",
 ]
 
 [[package]]
@@ -964,13 +925,13 @@ dependencies = [
 
 [[package]]
 name = "multi-transcript"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "ciborium",
- "multi-base 2.0.0",
- "multi-trait 2.0.0",
- "multi-util 4.0.0",
+ "multi-base",
+ "multi-trait",
+ "multi-util",
  "postcard",
  "serde",
  "serde_bare",
@@ -985,29 +946,14 @@ dependencies = [
 
 [[package]]
 name = "multi-util"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e1843e9b8b309c9295d4489717687563d4b7ba0d5a831b576c47c10627093bb"
-dependencies = [
- "anyhow",
- "multi-base 1.1.0",
- "multi-codec 4.2.0",
- "multi-trait 1.1.0",
- "serde",
- "thiserror",
- "vbare",
-]
-
-[[package]]
-name = "multi-util"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4fe4a45e00406b889c6f9131702f6e163385a27595d4ed5f3a2a132469e0eb9"
 dependencies = [
  "anyhow",
- "multi-base 2.0.0",
- "multi-codec 5.0.0",
- "multi-trait 2.0.0",
+ "multi-base",
+ "multi-codec",
+ "multi-trait",
  "serde",
  "thiserror",
  "vbare",

@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-27
+
+The dependency patch release. The workspace merges its open
+dependabot updates and the registry dependency requests of this
+manifest keep their versions. No code change rides: the crate's
+code, wire forms, and every pinned vector stay byte-identical.
+
+### Dependencies
+
+- **The patched workspace.** The workspace lock picks up the merged
+  updates: the indirect dev-graph `walkdir` 2.5.1 (PR #4), the minor
+  group of `multi-key` 5.1.0, `cc` 1.16.0, `find-msvc-tools` 0.1.18,
+  `indexmap` 2.15.0, and `unicode-segmentation` 1.14.0 (PR #13), and
+  the CI action updates of `dtolnay/rust-toolchain` (PR #10) and
+  `actions/checkout` 7.0.1 (PR #11). This manifest pins no
+  one of them: the bump carries the workspace release.
+
+## [0.7.0] - 2026-12-25
+
+### Changed
+
+- **The instruction cap moves into `validate`.** The
+  `MAX_INSTRUCTIONS` check leaves `Transcript::new` and sits at the top
+  of `Transcript::validate`, so `new`, `with_proof_values`, `from_table`,
+  the builder assembly, and every wire decode enforce the cap in one
+  place. A transcript over 256 instructions rejects with
+  `TooManyInstructions` named by the instruction cap, where the same
+  rule used to surface as the depth cap of the run. The docs of
+  `validate` carry the error, and the run-semantics document states the
+  prover end depth of 1 to the `MAX_PROOF_VALUES` of the engine where
+  the text carried exactly one.
+
 ## [0.6.1] - 2026-12-21
 
 ### Fixed

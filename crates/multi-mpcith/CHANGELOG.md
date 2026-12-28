@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The family-major port.** The manifest rises `multi-codec` to 5,
+  `multi-hash` to 6, and the dev dependency `multi-key` to 6, each with
+  `default-features = false` as before and the `blake3` named feature
+  of the digest. The call sites change in nothing: the `Builder`
+  streaming surface of multi-hash 6 (`new`, `update`, `output_len`,
+  `try_build`, the `MAX_HASH_LENGTH` cap, and the
+  `hash_compute_failed` and `output_len_invalid` error constructors)
+  and the view builder of multi-key 6 (`ViewBuilder::with_local_codec`,
+  `Multikey`) keep the shapes the engine uses, so the port stays a
+  manifest edit and the proof logic changes in nothing. The lock
+  resolves one version of every family crate after the port.
+
+- **The unpublish of the engine.** The manifest takes
+  `publish = false`: the engine ships no release while its audit
+  findings stay open, and the workspace changelog records the member
+  as unsupported.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

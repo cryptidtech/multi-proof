@@ -57,9 +57,11 @@ pub const CONTAINER_VERSION: u64 = 66;
 pub const MAX_PUBLIC_VALUES: usize = 256;
 
 /// The maximum number of public values one container carries, as the
-/// unsigned wire arithmetic of the cap check
+/// unsigned wire arithmetic of the cap check. It derives from
+/// [`MAX_PUBLIC_VALUES`] through [`usize_as_u64`], so the wire gate and
+/// the maximum the error names cannot drift apart (MP-17).
 #[cfg(feature = "multiformats")]
-pub(crate) const MAX_PUBLIC_VALUES_WIRE: u64 = 256;
+pub(crate) const MAX_PUBLIC_VALUES_WIRE: u64 = usize_as_u64(MAX_PUBLIC_VALUES);
 
 /// The maximum length of one public value, in octets: one mebibyte.
 pub const MAX_PUBLIC_VALUE_LEN: usize = 1_048_576;
@@ -614,7 +616,8 @@ pub(crate) const fn usize_as_u64(len: usize) -> u64 {
 mod tests {
     #[cfg(feature = "multiformats")]
     use super::{
-        CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES, SIGIL,
+        CONTAINER_VERSION, MAX_DECODED_SIZE, MAX_PUBLIC_VALUE_LEN, MAX_PUBLIC_VALUES,
+        MAX_PUBLIC_VALUES_WIRE, SIGIL, usize_as_u64,
     };
     use super::{Codec, is_multihash_codec};
     #[cfg(feature = "multiformats")]
@@ -1625,10 +1628,17 @@ mod tests {
         assert!(matches!(error, Error::Transcript(_)));
     }
 
-    /// a count of public values above the cap rejects
+    /// a count of public values above the cap rejects, and the two cap
+    /// constants of the wire gate and of the error stay tied
     #[test]
     #[cfg(feature = "multiformats")]
     fn test_reject_too_many_values() {
+        // MP-17: the wire cap derives from the platform cap and back, so
+        // a one-sided tune of either constant fails to compile here
+        const {
+            assert!(MAX_PUBLIC_VALUES_WIRE == usize_as_u64(MAX_PUBLIC_VALUES));
+            assert!(usize_as_u64(MAX_PUBLIC_VALUES) as usize == MAX_PUBLIC_VALUES);
+        }
         let mut wire = canonical().encode();
         let count_at = Vec::<u8>::from(SIGIL).len() + 3;
         let count_rest = wire[count_at + 1..].to_vec();
@@ -1636,7 +1646,16 @@ mod tests {
         wire.extend(varuint((MAX_PUBLIC_VALUES as u64) + 1));
         wire.extend(count_rest);
         let error = crate::Multiproof::<u8, u8>::try_decode_from(&wire).unwrap_err();
-        assert!(matches!(error, Error::TooManyPublicValues { .. }));
+        assert!(
+            matches!(
+                error,
+                Error::TooManyPublicValues {
+                    count: 257,
+                    max: 256
+                }
+            ),
+            "cap: {error:?}"
+        );
     }
 
     /// a value length claim above the value cap rejects before the

@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-30
+
+The audit-fix patch release of the multi-proof workspace. The crate
+itself takes one code change: the crate root forbids unsafe code. The
+workspace-level changes ride in the root changelog.
+
+### Security
+
+- **XC-15.** `#![forbid(unsafe_code)]` at the crate root; the crate
+  carries no unsafe code and no generated opt-out.
+
 ## [0.8.1] - 2026-12-27
 
 The dependency patch release. The workspace merges its open

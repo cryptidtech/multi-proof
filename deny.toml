@@ -2,15 +2,19 @@
 # gates that .github/workflows/audit.yml runs (`cargo deny check
 # advisories bans licenses sources`).
 #
-# Supply-chain note (plan 0005 XC-04): the workspace lock carries two
-# major versions of the shared family crates by design — the released
-# members multi-sponge 0.8.0, multi-transcript 0.7.0, and multi-proof
-# 0.10.0 take multi-codec 5 and multi-util 4.0, while multi-mpcith stays
-# on multi-codec 4.1, multi-hash 5.1, and multi-key 5.0 and is not
-# shipped. The dev-only serde_json chain via criterion was watched for
-# RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659; the lock
-# carries the fixed releases. No advisory or yank is currently allowed;
-# keep this list empty and pin fixes before release.
+# Supply-chain note (plan 0005 XC-04): the lock holds one version of
+# each family crate — the released members multi-sponge 0.8.x,
+# multi-transcript 0.7.x, and multi-proof 0.10.x take multi-codec 5,
+# multi-util 4, and multi-trait 2, and multi-mpcith stays unshipped but
+# resolves through the same majors (multi-codec 5, multi-hash 6, and
+# multi-key 7 by its dev-dependency). The postcard dev-dependency sets
+# `default-features = false`, so the old informational warnings through
+# its chain (the unmaintained atomic-polyfill and the unsound heapless
+# 0.7.17) left the lock with the feature. The dev-only serde_json chain
+# via criterion was watched for RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+# and RUSTSEC-2026-0659; the lock carries the fixed releases. No
+# advisory or yank is currently allowed; keep this list empty and pin
+# fixes before release.
 
 [advisories]
 version = 2
@@ -33,9 +37,8 @@ allow = [
 
 [bans]
 # Duplicated transitive versions are tolerated for now (dev-dependency
-# chains such as criterion and proptest pull overlapping releases, and
-# the lock carries the two majors of the shared family crates on
-# purpose) so a warning documents them instead of failing builds.
+# chains such as criterion and proptest pull overlapping releases) so a
+# warning documents them instead of failing builds.
 multiple-versions = "warn"
 deny = []
 skip = []

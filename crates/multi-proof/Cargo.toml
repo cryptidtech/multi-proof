@@ -93,7 +93,7 @@ wasm = []
 [dev-dependencies]
 # the serde formats the family tests round-trip over
 ciborium = "0.2"
-postcard = { version = "1", features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde_bare = "0.5"
 serde_json = "1.0"
 toml = "1"

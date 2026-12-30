@@ -291,13 +291,18 @@ expresses policy above these checks.
 
 ## Memory Safety
 
-- The workspace source carries no `unsafe` code, and the manifests deny
-  the lint at compile time. The generated schema code of the sealed
-  wire forms carries the `unsafe` trait implementations of the wire
+- Unsafe code is denied and, on the default build, forbidden. The
+  workspace manifests set `unsafe_code = "deny"` in their
+  `[lints.rust]` tables, and without the `vbare` feature the crate
+  roots of `multi-proof` and `multi-transcript` additionally use
+  `#![forbid(unsafe_code)]`; `multi-sponge` forbids unconditionally.
+  The one deviation is the generated schema code of the sealed wire
+  forms, which carries the `unsafe` trait implementations of the wire
   markers; each generated module is one scoped
   `#[allow(unsafe_code, missing_docs, clippy::all, clippy::pedantic,
   clippy::nursery)]` exemption, and no hand-written code carries the
-  exemption.
+  exemption. The `vbare` build keeps the manifest `deny` and the
+  allowance scoped to the generated module.
 - Secrets never enter Multiproof values, Stack values, or logs. A
   Multiproof carries public values, a verifier transcript, and a prover
   transcript. A key handle names a secret key, but it does not contain

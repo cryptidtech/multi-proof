@@ -137,6 +137,7 @@
     clippy::single_char_pattern,
     clippy::needless_pass_by_value
 )]
+#![cfg_attr(not(feature = "vbare"), forbid(unsafe_code))]
 
 pub use error::Error;
 #[cfg(feature = "multiformats")]

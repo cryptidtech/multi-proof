@@ -1,6 +1,6 @@
 [package]
 name = "multi-transcript"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Dave Grantham <dwg@linuxprogrammer.org>"]
@@ -77,7 +77,7 @@ thiserror = { version = "2.0" }
 [dev-dependencies]
 # the serde formats the family tests round-trip over
 ciborium = "0.2"
-postcard = { version = "1", features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde_bare = "0.5"
 serde_json = "1.0"
 toml = "1"

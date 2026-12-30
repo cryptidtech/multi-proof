@@ -5,7 +5,12 @@
 | Version | Supported |
 | ------- | --------- |
 | 0.10.x  | :white_check_mark: |
-| < 0.10  | :x: |
+| 0.8.x   | :white_check_mark: |
+| 0.7.x   | :white_check_mark: |
+| older   | :x: |
+
+`0.10.x` is the line of `multi-proof`, `0.8.x` the line of
+`multi-sponge`, and `0.7.x` the line of `multi-transcript`.
 
 ## Reporting a Vulnerability
 
@@ -291,13 +296,19 @@ expresses policy above these checks.
 
 ## Memory Safety
 
-- The workspace source carries no `unsafe` code, and the manifests deny
-  the lint at compile time. The generated schema code of the sealed
-  wire forms carries the `unsafe` trait implementations of the wire
+- Unsafe code is denied and, on the default build, forbidden. The
+  workspace manifests set `unsafe_code = "deny"` in their
+  `[lints.rust]` tables, and without the `vbare` feature the crate
+  roots of `multi-proof` and `multi-transcript` additionally use
+  `#![forbid(unsafe_code)]`; `multi-sponge` forbids unconditionally,
+  and `multi-mpcith` keeps only the manifest `deny`.
+  The one deviation is the generated schema code of the sealed wire
+  forms, which carries the `unsafe` trait implementations of the wire
   markers; each generated module is one scoped
   `#[allow(unsafe_code, missing_docs, clippy::all, clippy::pedantic,
   clippy::nursery)]` exemption, and no hand-written code carries the
-  exemption.
+  exemption. The `vbare` build keeps the manifest `deny` and the
+  allowance scoped to the generated module.
 - Secrets never enter Multiproof values, Stack values, or logs. A
   Multiproof carries public values, a verifier transcript, and a prover
   transcript. A key handle names a secret key, but it does not contain
@@ -305,3 +316,12 @@ expresses policy above these checks.
 - Multiproof equality is not constant time. A Multiproof carries no secret
   material, so timing leakage over the comparison exposes nothing secret.
   Use `PartialEq` directly.
+
+## CI Trust Model
+
+The CI runs on self-hosted runners. Those runners execute code from
+branches of this same repository, so a pushed branch builds on them
+with repository-scoped permissions. The `if:` guards exclude forked
+pull requests: a fork pull request never runs on the self-hosted pool.
+The maintainers accept the remaining same-repository trust risk
+(this records the accepted risk of audit finding XC-11).

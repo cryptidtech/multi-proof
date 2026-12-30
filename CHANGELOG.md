@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] - 2026-12-30
+
+The audit-fix patch release. The workspace corrects MP-17, raises the
+multi-mpcith dev-dependency to multi-key 7 so the lock holds one
+version of each family crate, and lands the shared 2026-12 changes:
+the pinned msrv and fuzz toolchains, the licenses gate, the
+unsafe-code forbids on the default builds, the heapless-free postcard
+dev-dependency, the CI trust model, and the supported-lines table. No
+wire or KAT change rides: the derived wire cap stays 256, the
+mock-possession canary still refuses release builds, and the pinned
+vectors stay byte-identical. The published members move to
+multi-sponge 0.8.2, multi-transcript 0.7.2, and multi-proof 0.10.2.
+
+### Security
+
+- **MP-17.** The wire value cap derives from the in-memory cap through
+  the unsigned wire arithmetic, so the wire gate and the maximum the
+  error names cannot drift apart (multi-proof 0.10.2).
+- **XC-15.** The crate roots forbid unsafe code on the default build;
+  the generated vbare modules keep the scoped allowance under the
+  manifest deny (multi-proof and multi-transcript), and multi-sponge
+  forbids unconditionally.
+- **XC-17.** The postcard dev-dependency turns its default features
+  off, so the unsound heapless 0.7.17 chain and its unmaintained
+  atomic-polyfill dependency leave the lock.
+- The shared changes X4 (pinned msrv and fuzz toolchains), XC-16
+  (licenses gate), XC-11 (CI trust model), and XC-13 (supported
+  lines) land in this workspace with the members' 0.8.2 / 0.7.2 /
+  0.10.2.
+
 ## [0.10.1] - 2026-12-27
 
 The dependency patch release. The workspace merges its open

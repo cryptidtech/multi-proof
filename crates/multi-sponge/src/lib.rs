@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![no_std]
+#![forbid(unsafe_code)]
 //! # multi-sponge
 //!
 //! A digest transcript for proof protocols. One state of 64 bytes holds

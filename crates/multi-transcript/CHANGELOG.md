@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-30
+
+The audit-fix patch release of the multi-proof workspace. The crate
+takes one code change: the crate root forbids unsafe code on the
+default build, and the generated vbare modules keep the scoped
+allowance under the manifest deny.
+
+### Security
+
+- **XC-15.** `#![cfg_attr(not(feature = "vbare"), forbid(unsafe_code))]`
+  at the crate root; the manifest keeps `unsafe_code = "deny"` for the
+  vbare build.
+
 ## [0.7.1] - 2026-12-27
 
 The dependency patch release. The workspace merges its open

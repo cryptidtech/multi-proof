@@ -310,3 +310,12 @@ expresses policy above these checks.
 - Multiproof equality is not constant time. A Multiproof carries no secret
   material, so timing leakage over the comparison exposes nothing secret.
   Use `PartialEq` directly.
+
+## CI Trust Model
+
+The CI runs on self-hosted runners. Those runners execute code from
+branches of this same repository, so a pushed branch builds on them
+with repository-scoped permissions. The `if:` guards exclude forked
+pull requests: a fork pull request never runs on the self-hosted pool.
+The maintainers accept the remaining same-repository trust risk
+(this records the accepted risk of audit finding XC-11).

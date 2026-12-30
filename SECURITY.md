@@ -5,7 +5,12 @@
 | Version | Supported |
 | ------- | --------- |
 | 0.10.x  | :white_check_mark: |
-| < 0.10  | :x: |
+| 0.8.x   | :white_check_mark: |
+| 0.7.x   | :white_check_mark: |
+| older   | :x: |
+
+`0.10.x` is the line of `multi-proof`, `0.8.x` the line of
+`multi-sponge`, and `0.7.x` the line of `multi-transcript`.
 
 ## Reporting a Vulnerability
 

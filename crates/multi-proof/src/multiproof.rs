@@ -1633,8 +1633,10 @@ mod tests {
     #[test]
     #[cfg(feature = "multiformats")]
     fn test_reject_too_many_values() {
-        // MP-17: the wire cap derives from the platform cap and back, so
-        // a one-sided tune of either constant fails to compile here
+        // MP-17: the wire cap derives from the platform cap, so only a
+        // re-hardcoded wire constant trips the const guard here, and a
+        // one-sided tune of MAX_PUBLIC_VALUES fails the exact 257/256
+        // match below at test time
         const {
             assert!(MAX_PUBLIC_VALUES_WIRE == usize_as_u64(MAX_PUBLIC_VALUES));
             assert!(usize_as_u64(MAX_PUBLIC_VALUES) as usize == MAX_PUBLIC_VALUES);

@@ -300,7 +300,8 @@ expresses policy above these checks.
   workspace manifests set `unsafe_code = "deny"` in their
   `[lints.rust]` tables, and without the `vbare` feature the crate
   roots of `multi-proof` and `multi-transcript` additionally use
-  `#![forbid(unsafe_code)]`; `multi-sponge` forbids unconditionally.
+  `#![forbid(unsafe_code)]`; `multi-sponge` forbids unconditionally,
+  and `multi-mpcith` keeps only the manifest `deny`.
   The one deviation is the generated schema code of the sealed wire
   forms, which carries the `unsafe` trait implementations of the wire
   markers; each generated module is one scoped

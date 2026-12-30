@@ -31,7 +31,7 @@ zeroize = "1"
 ml-kem = "0.3"
 # the `Multikey` data type and the view traits: the fixtures supply their
 # own implementations through `ViewBuilder::with_local_codec`
-multi-key = { version = "6", default-features = false }
+multi-key = { version = "7", default-features = false }
 # byte-level SHA-3 fixed-output oracle shared with the reference
 sha3 = "0.12"
 # byte-level SHAKE oracle; the sha3 0.12 release moved its XOF types here
